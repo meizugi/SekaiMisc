@@ -3,7 +3,7 @@
 Render the official 3D **Project SEKAI: Colorful Stage!** gacha pull animation locally on your PC (GPU or CPU software OpenGL) using **Unity 2022.3 LTS** and **FFmpeg** — either interactively in Unity Play Mode or headlessly to an `.mp4` video with any custom 1-pull or 10-pull orb combination.
 
 > **No game assets or proprietary binaries are included in this repository.**
-> You must supply your own Project SEKAI APK/XAPK and decrypted asset bundles.
+> You must supply your own Project SEKAI `.apk`/`.xapk` and download/decrypt your own asset bundles.
 
 ---
 
@@ -16,122 +16,183 @@ Render the official 3D **Project SEKAI: Colorful Stage!** gacha pull animation l
 
 ---
 
-## Prerequisites
+## Step-by-Step Guide (From a Clean State)
 
-1. **Unity 2022.3 LTS** (verified on `2022.3.62f2`) installed via Unity Hub.
-2. **FFmpeg** installed and available on `PATH` (or passed via `--ffmpeg`).
-3. **Python 3.10+** (standard library only — no third-party Python packages needed for `patch_project.py` or `render_gacha.py`).
-4. **.NET 10 SDK** (for building/running ReSekai and `tools/RecoverGacha`).
-5. **External community tools (cloned separately):**
-   - [ReSekai](https://github.com/MetaSekaiLab/ReSekai) — reconstructs a Unity project and GLES3/OpenGLCore shaders from your game files.
-   - [sssekai](https://github.com/mos9527/sssekai) — downloads/decrypts your required on-demand asset bundles.
-6. **Your own Project SEKAI files:**
-   - Game `.apk` / `.xapk` containing `libil2cpp.so` (ARM64) and `global-metadata.dat` (verified on JP `7.1.1`).
-   - Decrypted on-demand asset bundles for the gacha scene and shaders (see Step 1 below).
+Everything below assumes an empty working folder (for example `mkdir sekai_gacha_work && cd sekai_gacha_work`) and runs in exact order.
+
+### Step 0 — Install Prerequisites
+
+Install these tools first and make sure they are on your `PATH`:
+
+1. **Unity 2022.3 LTS** via Unity Hub (verified on `2022.3.62f2`).
+2. **FFmpeg** (`ffmpeg` on `PATH`, or pass `--ffmpeg <path>` when rendering).
+3. **Python 3.10+** (standard library only for `patch_project.py` and `render_gacha.py`).
+4. **.NET 10 SDK** (`dotnet` on `PATH`, required by `ReSekai` and `RecoverGacha`).
+5. **Git**.
+6. Your own **Project SEKAI `.apk` or `.xapk`** placed in your working folder (e.g. `./com.sega.pjsekai.xapk`, verified on JP `7.1.1`).
 
 ---
 
-## Setup Guide (Supply Your Own Assets)
-
-### 1. Gather your game bundles
-
-Extract `libil2cpp.so` and `global-metadata.dat` from your APK/XAPK, and decrypt/collect the required on-demand bundles into one folder (e.g. `./bundles_decrypted/`) using `sssekai` (or from your own device):
-
-- **Gacha scene & effects:** `live_pv/sp/gacha/*` (including `main`, `effect`, `model`, `timeline`, `signal`)
-- **Shaders (required so materials do not render magenta):**
-  - `shader/common`
-  - `shader/extend_live`
-  - `shader/live`
-  - `shader/particles`
-  - `shader/rp_common`
-  - `shader/sandbox`
-  - `shader/unlit`
-
-### 2. Reconstruct the Unity project with ReSekai
-
-Run **ReSekai** on your APK/XAPK + decrypted bundles folder (with `--scripts stubs` first so ReSekai builds the project layout, assets, materials, and reconstructed GLSL shaders quickly):
+### Step 1 — Clone Repos & Install `sssekai`
 
 ```bash
-# Example (adjust paths to your ReSekai checkout, APK, and decrypted bundles)
-dotnet run --project /path/to/ReSekai/src/ReSekai -- \
-  --apk /path/to/pjsekai.xapk \
-  --bundles /path/to/bundles_decrypted \
-  --out /path/to/resekai_gacha \
+git clone https://github.com/MetaSekaiLab/ReSekai.git
+git clone https://github.com/meizugi/SekaiMisc.git
+
+# Install latest sssekai from MetaSekaiLab (or use `uv pip install ...` inside a venv)
+pip install --upgrade git+https://github.com/MetaSekaiLab/sssekai.git
+```
+
+---
+
+### Step 2 — Extract `appVersion` and `appHash` From Your APK/XAPK
+
+```bash
+sssekai apphash --apk-src ./com.sega.pjsekai.xapk
+```
+
+This prints `<app_version> <region> <app_hash>` (for example `7.1.1 jp <app_hash>`). Use those values in Step 3.
+
+---
+
+### Step 3 — Download All Required Gacha & Shader AssetBundles
+
+Run `sssekai abcache` to download and automatically deobfuscate all gacha scene bundles, character face common data, and the shader bundles needed so materials do not render magenta:
+
+```bash
+# Linux / macOS / Git Bash
+sssekai abcache \
+  --app-region jp \
+  --app-platform android \
+  --app-version <APP_VERSION> \
+  --app-appHash <APP_HASH> \
+  --download-dir ./bundles \
+  --download-ensure-deps \
+  --download-no-overwrite \
+  --download-filter "^(live_pv/sp/gacha/|live_pv/model/characterv2/face/common$|shader/(common|extend_live|live|particles|rp_common|sandbox|unlit)$)"
+```
+
+Windows PowerShell equivalent:
+
+```powershell
+sssekai abcache `
+  --app-region jp `
+  --app-platform android `
+  --app-version <APP_VERSION> `
+  --app-appHash <APP_HASH> `
+  --download-dir .\bundles `
+  --download-ensure-deps `
+  --download-no-overwrite `
+  --download-filter "^(live_pv/sp/gacha/|live_pv/model/characterv2/face/common$|shader/(common|extend_live|live|particles|rp_common|sandbox|unlit)$)"
+```
+
+> **Notes:**
+> - Replace `--app-region jp` with `en` / `tw` / `kr` / `cn` (and add `--app-abVersion` for ROW regions) if your APK is not JP.
+> - On JP/EN, if your server requires an AWS WAF token when registering a guest cache session, see `sssekai abcache --help` (`--waf-token` / `--app-asset-host` / `--app-asset-version` / `--app-asset-hash`).
+> - **Offline alternative (from your own Android device):** Copy the matching bundles out of `Android/data/<package>/files/data/` into `./bundles_raw/`, then decrypt them into `./bundles/` with:
+>   ```bash
+>   sssekai abdecrypt ./bundles_raw ./bundles
+>   ```
+> - **Keep `./bundles` strictly clean:** `ReSekai` scans every file in `--resources` and aborts if any non-UnityFS file (such as `.json`, `.txt`, or `.DS_Store`) is inside that directory.
+
+Exact bundle set downloaded for JP `7.1.1`:
+- `live_pv/sp/gacha/main`, `effect`, `model/character`, `model/stage`, `signal`, `timeline`
+- `live_pv/model/characterv2/face/common`
+- `shader/common`, `shader/extend_live`, `shader/live`, `shader/particles`, `shader/rp_common`, `shader/sandbox`, `shader/unlit`
+
+---
+
+### Step 4 — Reconstruct the Unity Project With `ReSekai`
+
+Export the Unity `2022.3` project with stub scripts first (fast; Step 5 recovers only the C# assemblies/types required for gacha rendering):
+
+```bash
+dotnet run --project ./ReSekai/src/ReSekai -c Release -- \
+  ./com.sega.pjsekai.xapk ./resekai_gacha \
+  --resources ./bundles \
   --scripts stubs
 ```
 
-Make sure `<unity_project>/.resekai/libil2cpp.so` and `<unity_project>/.resekai/global-metadata.dat` are present before Step 3.
-
-### 3. Recover the required C# assemblies & gacha types
-
-ReSekai's `--scripts stubs` leaves URP, Timeline, SpringBone, and gacha controller methods as `throw null;` stubs. Run `tools/RecoverGacha` (pointing `-p:ReSekaiSrc` at your local `ReSekai/src` directory) to decompile only the 11 engine/utility assemblies and ~240 targeted `Assembly-CSharp` types needed for the gacha animation:
-
-```bash
-dotnet run --project gacha-renderer/tools/RecoverGacha/RecoverGacha.csproj \
-  -p:ReSekaiSrc=/path/to/ReSekai/src -- \
-  --project /path/to/resekai_gacha \
-  --extra-types gacha-renderer/tools/extra_types.txt
-```
-
-### 4. Apply compatibility patches & install `GachaViewer`
-
-Run `patch_project.py` to copy `GachaViewer.cs` and `BuildGachaViewerScene.cs` into your Unity project and apply the minimal compile/runtime fixes (`TimelinePlayable` track isolation, `CharacterModel` offline guards, `NativeImports` visibility, `SpringBone` asmdef reference, and `Sekai.Extensions` helpers):
-
-```bash
-python gacha-renderer/tools/patch_project.py --project /path/to/resekai_gacha
-```
-
-> Use `--dry-run` first if you want to preview the files that will be copied or patched.
+This creates `./resekai_gacha/` along with `./resekai_gacha/.resekai/libil2cpp.so` and `./resekai_gacha/.resekai/global-metadata.dat`, reconstructed GLSL shaders, materials, prefabs, and animation timelines.
 
 ---
 
-## Usage
+### Step 5 — Recover Required C# Assemblies & Gacha Types
 
-### Option A — Headless MP4 Render (CLI)
-
-Close the Unity Editor if the project is open, then run `render_gacha.py`:
+ReSekai's `--scripts stubs` leaves URP, Timeline, SpringBone, and gacha controller methods as `throw null;` stubs. Run `RecoverGacha` to decompile only the 11 engine/utility assemblies and ~240 targeted `Assembly-CSharp` types needed by the gacha scene:
 
 ```bash
-# 1080p @ 60fps on GPU (1x 4* in slot 0, 1x 3* in slot 5, 8x 2* in the rest)
-python gacha-renderer/tools/render_gacha.py \
-  --project /path/to/resekai_gacha \
+dotnet run --project ./SekaiMisc/gacha-renderer/tools/RecoverGacha/RecoverGacha.csproj \
+  -p:ReSekaiSrc=./ReSekai/src -- \
+  --project ./resekai_gacha \
+  --extra-types ./SekaiMisc/gacha-renderer/tools/extra_types.txt
+```
+
+> On Windows PowerShell, pass an absolute path for `-p:ReSekaiSrc` if relative resolution fails (e.g. `-p:ReSekaiSrc="$PWD\ReSekai\src"`).
+
+---
+
+### Step 6 — Patch the Unity Project & Install `GachaViewer`
+
+Run `patch_project.py` to copy `GachaViewer.cs` and `BuildGachaViewerScene.cs` into `./resekai_gacha/Assets/` and apply the minimal compile/runtime fixes (`TimelinePlayable` per-track isolation, offline `CharacterModel` guards, `NativeImports` visibility, `SpringBone` asmdef reference, and `Sekai.Extensions` helpers):
+
+```bash
+python ./SekaiMisc/gacha-renderer/tools/patch_project.py --project ./resekai_gacha
+```
+
+> Pass `--dry-run` first if you want to preview changes without modifying files.
+
+---
+
+### Step 7 — Render the Gacha Animation
+
+#### Option A — Headless MP4 Render (CLI)
+
+Make sure Unity Editor does **not** have `./resekai_gacha` open, then run `render_gacha.py`:
+
+```bash
+# 1080p @ 60fps on GPU (slot 0 = 4*, slot 5 = 3*, others = 2*)
+python ./SekaiMisc/gacha-renderer/tools/render_gacha.py \
+  --project ./resekai_gacha \
   --pull "4,2,2,2,2,3,2,2,2,2" \
   --mode 4star \
   --width 1920 --height 1080 --fps 60 --crf 18 \
-  --output gacha_1080p60.mp4
+  --output ./gacha_1080p60.mp4
 ```
 
-Other examples:
+More examples:
 
 ```bash
 # 3* -> 4* fakeout flip at 720p @ 30fps
-python gacha-renderer/tools/render_gacha.py \
-  --project /path/to/resekai_gacha \
+python ./SekaiMisc/gacha-renderer/tools/render_gacha.py \
+  --project ./resekai_gacha \
   --pull "4,3,2,2,2,2,2,2,2,2" \
   --mode flip \
   --width 1280 --height 720 --fps 30 --crf 22 \
-  --output gacha_flip_720p30.mp4
+  --output ./gacha_flip_720p30.mp4
 
 # Single 4* pull
-python gacha-renderer/tools/render_gacha.py \
-  --project /path/to/resekai_gacha \
+python ./SekaiMisc/gacha-renderer/tools/render_gacha.py \
+  --project ./resekai_gacha \
   --pull "4" \
-  --output gacha_single_4star.mp4
+  --output ./gacha_single_4star.mp4
 ```
 
-### GPU vs. CPU Rendering Notes
+If Unity or FFmpeg is installed in a non-default location, pass `--unity <path/to/Unity>` and/or `--ffmpeg <path/to/ffmpeg>`.
+
+#### GPU vs. CPU Rendering Notes
 
 ReSekai reconstructs mobile **GLES3** shaders, so Unity **must** run with `-force-glcore` (OpenGL 4.5 Core). Unity's `-nographics` flag cannot render cameras to a `RenderTexture`, so rendering works in two ways:
 
 - **Hardware GPU (`--backend gpu`, default):** Uses your system OpenGL 4.5 GPU driver. Typical render time on a modern desktop GPU is ~30–60 seconds for a 19.4 s video (including Unity headless startup).
 - **CPU-only PC (`--backend cpu`):** Uses **Mesa3D `llvmpipe`** software OpenGL 4.5:
-  - **Linux:** Install `mesa-vulkan-drivers` / `libgl1-mesa-dri` and `xvfb`, then run with `--backend cpu`. The script automatically sets `LIBGL_ALWAYS_SOFTWARE=1` and wraps Unity with `xvfb-run` if `DISPLAY` is unset.
-  - **Windows:** Download a Windows Mesa3D `llvmpipe` build (`opengl32.dll` x64) and pass `--mesa-dir /path/to/mesa_x64` (or place `opengl32.dll` alongside `Unity.exe`), then run with `--backend cpu`.
-  - Expect CPU software rendering to be significantly slower than GPU (use `--width 1280 --height 720 --fps 30` for reasonable render times on CPU).
+  - **Linux:** Install `libgl1-mesa-dri` and `xvfb`, then run with `--backend cpu`. The script automatically sets `LIBGL_ALWAYS_SOFTWARE=1` and wraps Unity with `xvfb-run` if `DISPLAY` is unset.
+  - **Windows:** Download a Windows Mesa3D `llvmpipe` build (`opengl32.dll` x64) and pass `--mesa-dir <path/to/mesa_x64>` (or place `opengl32.dll` next to `Unity.exe`), then run with `--backend cpu`.
+  - CPU software rendering is much slower than GPU; use `--width 1280 --height 720 --fps 30` for reasonable render times.
 
-### Option B — Interactive Unity Play Mode
+#### Option B — Interactive Unity Play Mode
 
-1. Open your Unity project in **Unity 2022.3 LTS** (launched with `-force-glcore` on Windows so GLES3 shaders render instead of falling back to magenta on D3D11).
+1. Launch **Unity 2022.3 LTS** on `./resekai_gacha` with `-force-glcore` (required on Windows so GLES3 shaders render instead of falling back to magenta on D3D11).
 2. In the menu bar, click **ReSekai → Build Gacha Viewer Scene** (`Assets/GachaViewer.unity`).
 3. Press **Play**:
    - `1` / `2` / `3` / `4` — switch outcome (`2★ Blue`, `3★ Gold`, `4★ Rainbow`, `3★→4★ Flip`)
@@ -146,6 +207,6 @@ ReSekai reconstructs mobile **GLES3** shaders, so Unity **must** run with `-forc
 ## Known Limitations
 
 - **Video only (no audio yet):** The output MP4 has no BGM/SE audio track unless you mux your own extracted gacha audio with FFmpeg.
-- **OpenGLCore required:** On Windows, launching Unity with D3D11 will show broken/magenta shaders because ReSekai outputs GLSL (`GLSLPROGRAM`) shaders. Always use `-force-glcore`.
-- **SpringBone bangs:** `GachaViewer` defaults to `--spring-bones` off so Miku's front bangs stay cleanly aligned with the authored keyframe pose during the upside-down camera spin. Pass `--spring-bones` if you want live UTJ `SpringBone` simulation enabled.
+- **OpenGLCore required:** On Windows, opening the project under D3D11 renders magenta materials because ReSekai outputs GLSL (`GLSLPROGRAM`) shaders. Always use `-force-glcore`.
+- **SpringBone bangs:** `GachaViewer` defaults to `--spring-bones` off so Miku's front bangs stay cleanly aligned with the authored keyframe pose during the upside-down camera spin. Pass `--spring-bones` to enable UTJ `SpringBone` hair physics.
 - **Tested build:** Verified end-to-end on **Project SEKAI JP `7.1.1`** with **Unity `2022.3.62f2`**. Other game versions may require adjusting asset paths in `BuildGachaViewerScene.cs` or extra type names in `tools/extra_types.txt`.
