@@ -1,0 +1,240 @@
+"""Built-in anonymous sssekai AssetBundle downloader and abcache updater."""
+
+from __future__ import annotations
+
+import re
+import subprocess
+import sys
+import threading
+from pathlib import Path
+from typing import Callable
+
+from sssekai.abcache import AbCache, AbCacheConfig
+
+from .audio_decoder import decode_vocal_bundle_to_wav
+from .config import (
+    ABCACHE_PATH,
+    BUNDLES_DIR,
+    DEFAULT_PYTHON_EXE,
+    ensure_dirs,
+    load_cdn_config,
+)
+
+ProgressCallback = Callable[[dict], None]
+
+
+def _python_exe() -> str:
+    if DEFAULT_PYTHON_EXE.is_file():
+        return str(DEFAULT_PYTHON_EXE)
+    return sys.executable
+
+
+def _resolve_anonymous_asset_host(cfg: dict[str, str]) -> str:
+    """Resolve JP assetbundleHostHash anonymously via /api/signature + /game-version (no account needed)."""
+    try:
+        tmp = AbCache(
+            AbCacheConfig(
+                app_region=cfg["app_region"],
+                app_version=cfg["app_version"],
+                app_platform=cfg["app_platform"],
+                app_hash=cfg["app_hash"],
+            )
+        )
+        tmp.update_signatures()
+        tmp._update_gameversion_data()
+        gv = tmp.database.sekai_gameversion_data
+        if gv and gv.assetbundleHostHash:
+            return str(gv.assetbundleHostHash)
+    except Exception:
+        pass
+    return cfg["asset_host"]
+
+
+def refresh_abcache_signatures() -> bool:
+    """Refresh only the anonymous CloudFront signed cookie inside data/abcache.db (no user auth)."""
+    if not ABCACHE_PATH.is_file():
+        return False
+    try:
+        with open(ABCACHE_PATH, "rb") as f:
+            cache = AbCache.from_file(f)
+        cache.update_signatures()
+        tmp_path = ABCACHE_PATH.with_suffix(".db.tmp")
+        with open(tmp_path, "wb") as f:
+            cache.save(f)
+        tmp_path.replace(ABCACHE_PATH)
+        return True
+    except Exception:
+        return False
+
+
+def refresh_abcache(on_progress: ProgressCallback | None = None) -> dict:
+    """Rebuild data/abcache.db anonymously from JP CDN using public version metadata."""
+    ensure_dirs()
+    cfg = load_cdn_config()
+    if on_progress:
+        on_progress({"stage": "abcache", "percent": 15, "message": f"Resolving JP {cfg['app_version']} CDN host..."})
+
+    asset_host = _resolve_anonymous_asset_host(cfg)
+
+    if on_progress:
+        on_progress({"stage": "abcache", "percent": 35, "message": f"Refreshing JP {cfg['asset_version']} bundle index..."})
+
+    cmd = [
+        _python_exe(),
+        "-m",
+        "sssekai",
+        "abcache",
+        "--db",
+        str(ABCACHE_PATH),
+        "--app-region",
+        cfg["app_region"],
+        "--app-platform",
+        cfg["app_platform"],
+        "--app-version",
+        cfg["app_version"],
+        "--app-appHash",
+        cfg["app_hash"],
+        "--app-asset-host",
+        asset_host,
+        "--app-asset-version",
+        cfg["asset_version"],
+        "--app-asset-hash",
+        cfg["asset_hash"],
+    ]
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    if res.returncode != 0:
+        raise RuntimeError(f"sssekai abcache refresh failed (rc={res.returncode}): {(res.stderr or res.stdout)[-500:]}")
+    if on_progress:
+        on_progress({"stage": "abcache", "percent": 100, "message": "Bundle index refreshed."})
+    return {"ok": True, "path": str(ABCACHE_PATH), "assetHost": asset_host}
+
+
+def download_bundles(
+    bundle_names: list[str],
+    on_progress: ProgressCallback | None = None,
+    workers: int = 8,
+    cancel_event: threading.Event | None = None,
+) -> dict:
+    """Download missing bundles into data/bundles using sssekai abcache (auto-refreshes expired CDN cookies)."""
+    ensure_dirs()
+    missing = sorted({b for b in bundle_names if b and not (BUNDLES_DIR / b).is_file()})
+    if not missing:
+        if on_progress:
+            on_progress({"stage": "download", "percent": 100, "message": "All selected bundles already cached locally."})
+        return {"ok": True, "downloaded": 0, "skipped": len(bundle_names)}
+
+    if not ABCACHE_PATH.is_file():
+        refresh_abcache(on_progress)
+
+    batch_size = 80
+    total_missing = len(missing)
+    done_so_far = 0
+    cookie_refreshed = False
+
+    for i in range(0, total_missing, batch_size):
+        if cancel_event and cancel_event.is_set():
+            return {"ok": False, "cancelled": True, "downloaded": done_so_far}
+
+        batch = missing[i : i + batch_size]
+        pattern = "^(" + "|".join(re.escape(b) for b in batch) + ")$"
+        cmd = [
+            _python_exe(),
+            "-m",
+            "sssekai",
+            "abcache",
+            "--db",
+            str(ABCACHE_PATH),
+            "--no-update",
+            "--download-dir",
+            str(BUNDLES_DIR),
+            "--download-filter",
+            pattern,
+            "--download-workers",
+            str(workers),
+            "--download-no-overwrite",
+        ]
+
+        attempts = 0
+        while True:
+            attempts += 1
+            if on_progress:
+                pct = int(done_so_far * 100 / max(1, total_missing))
+                on_progress(
+                    {
+                        "stage": "download",
+                        "percent": pct,
+                        "message": f"Downloading batch {i // batch_size + 1}/{(total_missing + batch_size - 1) // batch_size} ({len(batch)} bundles)...",
+                    }
+                )
+
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            tail_lines: list[str] = []
+            saw_403 = False
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                if cancel_event and cancel_event.is_set():
+                    proc.terminate()
+                    return {"ok": False, "cancelled": True, "downloaded": done_so_far}
+                s = line.strip()
+                if s:
+                    if "403" in s or "Forbidden" in s:
+                        saw_403 = True
+                    tail_lines.append(s)
+                    if len(tail_lines) > 25:
+                        tail_lines.pop(0)
+                    m = re.search(r"(\d{1,3})%\|", s)
+                    if m and on_progress:
+                        batch_pct = int(m.group(1))
+                        overall = int((done_so_far + len(batch) * batch_pct / 100.0) * 100 / max(1, total_missing))
+                        on_progress(
+                            {
+                                "stage": "download",
+                                "percent": min(99, overall),
+                                "message": f"Downloading assets ({overall}%)...",
+                            }
+                        )
+
+            rc = proc.wait()
+            still_missing = [b for b in batch if not (BUNDLES_DIR / b).is_file()]
+            if rc == 0 and not still_missing:
+                break
+
+            if (saw_403 or still_missing) and not cookie_refreshed and attempts == 1:
+                cookie_refreshed = True
+                if on_progress:
+                    on_progress({"stage": "download", "percent": 5, "message": "Refreshing anonymous JP CDN signature..."})
+                if not refresh_abcache_signatures():
+                    refresh_abcache(on_progress)
+                continue
+
+            raise RuntimeError(
+                f"sssekai download failed (rc={rc}, remaining={len(still_missing)}): " + " | ".join(tail_lines[-5:])
+            )
+
+        done_so_far += len(batch)
+
+    # Decode any newly downloaded music/long/* vocal bundles automatically via vgmstream-cli
+    decoded_audio: list[str] = []
+    for b in bundle_names:
+        if b.startswith("music/long/"):
+            vocal_name = b.split("/")[-1]
+            if (BUNDLES_DIR / b).is_file():
+                try:
+                    if on_progress:
+                        on_progress({"stage": "audio", "percent": 98, "message": f"Decoding song audio {vocal_name}..."})
+                    _wav_p, dur = decode_vocal_bundle_to_wav(vocal_name)
+                    decoded_audio.append(f"{vocal_name} ({dur:.1f}s)")
+                except Exception as exc:
+                    if on_progress:
+                        on_progress({"stage": "audio", "percent": 99, "message": f"Audio decode warning: {exc}"})
+
+    if on_progress:
+        on_progress({"stage": "download", "percent": 100, "message": f"Downloaded {total_missing} bundle(s)."})
+    return {"ok": True, "downloaded": total_missing, "decodedAudio": decoded_audio}

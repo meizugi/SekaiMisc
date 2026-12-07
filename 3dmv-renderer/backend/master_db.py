@@ -1,0 +1,99 @@
+"""Facade combining AbcacheIndex, MvCatalog, and lazy CostumeCatalog."""
+
+from __future__ import annotations
+
+import json
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+from .abcache_index import AbcacheIndex
+from .config import MASTER_DB_BASE_URL, MASTER_DIR
+from .costume_catalog import CostumeCatalog
+from .mv_catalog import MvCatalog
+
+MASTER_FILES = [
+    "versions.json",
+    "musics.json",
+    "musicVocals.json",
+    "gameCharacters.json",
+    "gameCharacterUnits.json",
+    "outsideCharacters.json",
+    "costume3ds.json",
+    "costume3dModels.json",
+    "costume3dModelOptionals.json",
+    "costume3dModelDefaultHairs.json",
+]
+
+
+def download_master_file(fn: str) -> Path:
+    """Atomically download and JSON-validate a single master DB file."""
+    MASTER_DIR.mkdir(parents=True, exist_ok=True)
+    dst = MASTER_DIR / fn
+    tmp = MASTER_DIR / f"{fn}.tmp"
+    urllib.request.urlretrieve(MASTER_DB_BASE_URL + fn, tmp)
+    # Validate complete JSON before replacing the live file
+    json.loads(tmp.read_text(encoding="utf-8"))
+    tmp.replace(dst)
+    return dst
+
+
+def ensure_master_db(force: bool = False) -> None:
+    MASTER_DIR.mkdir(parents=True, exist_ok=True)
+    for fn in MASTER_FILES:
+        dst = MASTER_DIR / fn
+        if force or not dst.is_file() or dst.stat().st_size == 0:
+            download_master_file(fn)
+
+
+class MasterCatalog:
+    """Fast unified catalog for JP 3DMVs, characters, vocals, and lazy-loaded V2 costumes."""
+
+    def __init__(self) -> None:
+        self.abcache = AbcacheIndex()
+        self.costumes = CostumeCatalog(self.abcache)
+        self.mvs = MvCatalog(self.abcache, self.costumes)
+        self._loaded = False
+
+    def load(self, force_reload: bool = False) -> None:
+        if self._loaded and not force_reload:
+            return
+        ensure_master_db(force=False)
+        self.abcache.load(force_rebuild=force_reload)
+        self.mvs.load()
+        self.costumes.reset(self.mvs.characters)
+        self._loaded = True
+
+    @property
+    def bundle_sizes(self) -> dict[str, int]:
+        return self.abcache.sizes
+
+    @property
+    def characters(self) -> dict[int, dict[str, Any]]:
+        return self.mvs.characters
+
+    @property
+    def musics(self) -> dict[int, dict[str, Any]]:
+        return self.mvs.musics
+
+    @property
+    def vocals_by_music(self) -> dict[int, list[dict[str, Any]]]:
+        return self.mvs.vocals_by_music
+
+    @property
+    def mv_list(self) -> list[dict[str, Any]]:
+        return self.mvs.mv_list
+
+    def read_mv_data(self, mv_id: str) -> dict[str, Any] | None:
+        return self.mvs.read_mv_data(mv_id)
+
+    def collect_mv_bundles(
+        self,
+        mv_id: str,
+        slots: list[dict[str, Any]],
+        vocal_bundle: str | None = None,
+    ) -> dict[str, Any]:
+        return self.mvs.collect_mv_bundles(mv_id, slots, vocal_bundle)
+
+    def search_costumes(self, character_id: int, search: str = "", limit: int = 200) -> dict[str, Any]:
+        return self.costumes.search_for_char(character_id, search, limit)

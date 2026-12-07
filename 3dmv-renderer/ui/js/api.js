@@ -1,0 +1,88 @@
+/* Shared Studio namespace, state store, dual pywebview/HTTP bridge, and helpers */
+
+window.Studio = (() => {
+  const state = {
+    mvs: [],
+    mvFilter: "all",
+    characters: [],
+    charById: {},
+    presets: [],
+    renders: [],
+    settings: {
+      resolution: "1920x1080",
+      fps: 60,
+      crf: 18,
+      startSec: 0,
+      maxDurationSec: 0,
+      enableSpringBones: true,
+      theme: "light",
+    },
+    currentMv: null,
+    officialSlots: [],
+    slots: [],
+    slotFilter: "all",
+    swapSourceIdx: null,
+    modalSlotIdx: null,
+    modalTab: "body",
+    modalCatalog: null,
+    busy: false,
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  async function apiCall(method, ...args) {
+    if (window.pywebview && window.pywebview.api && typeof window.pywebview.api[method] === "function") {
+      return window.pywebview.api[method](...args);
+    }
+    if (window.location.protocol === "file:") {
+      throw new Error(`Desktop bridge method "${method}" is not ready.`);
+    }
+    const res = await fetch(`/api/${method}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ args }),
+    });
+    return res.json();
+  }
+
+  function fmtBytes(b) {
+    if (!b || b <= 0) return "0 B";
+    if (b < 1024 * 1024) return `${(b / 1024).toFixed(0)} KB`;
+    if (b < 1024 * 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(1)} MB`;
+    return `${(b / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  }
+
+  function setProgress(percent, message) {
+    const pct = Math.max(0, Math.min(100, Math.round(percent || 0)));
+    $("progressFill").style.width = `${pct}%`;
+    $("progressPct").textContent = `${pct}%`;
+    $("progressText").textContent = message || "";
+  }
+
+  function setBusy(busy) {
+    state.busy = busy;
+    $("btnWatchLive").disabled = busy || !state.currentMv;
+    $("btnExportMp4").disabled = busy || !state.currentMv;
+    $("btnDownloadSync").disabled = busy || !state.currentMv;
+    $("btnRefreshIndex").disabled = busy;
+  }
+
+  window.__onProgress = (payload) => {
+    if (!payload) return;
+    setProgress(payload.percent ?? 0, payload.message ?? "");
+  };
+
+  function thumbsBase() {
+    return window.location.protocol === "file:" ? "../data/thumbs" : "/thumbs";
+  }
+
+  function charThumbUrl(cid) {
+    return `${thumbsBase()}/char/${cid}.webp`;
+  }
+
+  function costumeThumbUrl(name) {
+    return name ? `${thumbsBase()}/costume/${name}.webp` : "";
+  }
+
+  return { state, $, apiCall, fmtBytes, setProgress, setBusy, charThumbUrl, costumeThumbUrl };
+})();

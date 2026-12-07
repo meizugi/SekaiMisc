@@ -21,6 +21,10 @@ Temp/
 Logs/
 UserSettings/
 .resekai/
+data/
+output/
+tools/vgmstream/*.exe
+tools/vgmstream/*.dll
 *.apk
 *.xapk
 *.so
@@ -29,3 +33,6 @@ UserSettings/
 *.mp4
 *.webm
 *.mkv
+*.wav
+*.msgpack
+*.db
