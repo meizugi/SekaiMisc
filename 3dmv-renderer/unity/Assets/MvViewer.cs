@@ -35,8 +35,18 @@ using UnityEditor;
 /// assembles modular V2 characters via the game's ModelUtility, binds all 6 timelines, and runs either
 /// interactive 60 fps Live Mode (with audio & scrub HUD) or deterministic FFmpeg MP4 export.
 /// </summary>
+[DefaultExecutionOrder(-500)]
 public class MvViewer : MonoBehaviour
 {
+    [DefaultExecutionOrder(20000)]
+    public class RenderEndHook : MonoBehaviour
+    {
+        public MvViewer Owner;
+        private void LateUpdate()
+        {
+            Owner?.OnLateRenderTick();
+        }
+    }
     [Serializable]
     public class SlotConfig
     {
@@ -112,6 +122,8 @@ public class MvViewer : MonoBehaviour
     private MethodInfo _charaUpdateMethod;
     private MethodInfo _musicItemStartMethod;
     private MethodInfo _musicItemLateUpdateMethod;
+    private MethodInfo _postEffectLateUpdateMethod;
+    private MethodInfo _camAdjLateUpdateMethod;
 
     private double _timelineDuration = 120.0;
     private double _audioOffsetSec = 0.0;
@@ -248,6 +260,8 @@ public class MvViewer : MonoBehaviour
         _charaUpdateMethod = typeof(CharacterModel).GetMethod("Update", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
         _musicItemStartMethod = typeof(MusicItemModel).GetMethod("Start", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
         _musicItemLateUpdateMethod = typeof(MusicItemModel).GetMethod("LateUpdate", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+        _postEffectLateUpdateMethod = typeof(PostEffectV2).GetMethod("LateUpdate", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+        _camAdjLateUpdateMethod = typeof(CameraAdjustment).GetMethod("LateUpdate", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
         _timelineDuration = 0.0;
         var directorArray = new PlayableDirector[TimelineNames.Length];
 
@@ -383,6 +397,7 @@ public class MvViewer : MonoBehaviour
             try
             {
                 _postEffect.Setup(mvData.PostEffectInfo, RenderingQuality.High);
+                _postEffect.Reset();
                 _postEffect.SetAntiAliasing(AntialiasingMode.None);
             }
             catch (Exception ex)
@@ -1329,11 +1344,20 @@ public class MvViewer : MonoBehaviour
 
         if (_renderMode)
         {
-            StepRenderFrame();
+            // Advance timeline at DefaultExecutionOrder(-500) so CameraAdjustment, PostEffectV2,
+            // MeshFlareParaController, HeightFogController, and all shader updaters execute
+            // their LateUpdate() for frame t BEFORE OnLateRenderTick() captures _mainCam.Render().
+            StepRenderEvaluate();
             return;
         }
 
         EvaluateAll(_currentTime);
+    }
+
+    internal void OnLateRenderTick()
+    {
+        if (!_ready || !_renderMode) return;
+        StepRenderCapture();
     }
 
     private void EvaluateAll(double t)
@@ -1481,6 +1505,8 @@ public class MvViewer : MonoBehaviour
 
         // Warm up at startSec and settle SpringBones so hair doesn't snap on mid-song start
         EvaluateAll(_renderStartSec);
+        try { _camAdjLateUpdateMethod?.Invoke(_camAdjustment, null); } catch { }
+        try { _postEffectLateUpdateMethod?.Invoke(_postEffect, null); } catch { }
         for (int i = 0; i < _characters.Count; i++)
         {
             if (_characters[i] != null)
@@ -1488,9 +1514,16 @@ public class MvViewer : MonoBehaviour
                 try { _characters[i].CalmDownSpringBone(); } catch { }
             }
         }
+
+        // Attach post-LateUpdate capture hook
+        var hookGo = new GameObject("RenderEndHook");
+        hookGo.transform.SetParent(_root.transform, false);
+        hookGo.AddComponent<RenderEndHook>().Owner = this;
     }
 
-    private void StepRenderFrame()
+    private double _pendingRenderTime;
+
+    private void StepRenderEvaluate()
     {
         if (_renderFinished) return;
 
@@ -1500,8 +1533,19 @@ public class MvViewer : MonoBehaviour
             return;
         }
 
-        double t = _renderStartSec + _renderedFrames / (double)Mathf.Clamp(_cfg.fps, 15, 60);
-        EvaluateAll(t);
+        _pendingRenderTime = _renderStartSec + _renderedFrames / (double)Mathf.Clamp(_cfg.fps, 15, 60);
+        EvaluateAll(_pendingRenderTime);
+    }
+
+    private void StepRenderCapture()
+    {
+        if (_renderFinished || _renderedFrames >= _totalRenderFrames) return;
+
+        // Also guarantee PostEffectV2 & CameraAdjustment have applied frame t even if component order varied
+        if (_camAdjustment != null) { try { _camAdjLateUpdateMethod?.Invoke(_camAdjustment, null); } catch { } }
+        if (_postEffect != null) { try { _postEffectLateUpdateMethod?.Invoke(_postEffect, null); } catch { } }
+
+        double t = _pendingRenderTime;
 
         var prevTarget = _mainCam.targetTexture;
         var prevActive = RenderTexture.active;
