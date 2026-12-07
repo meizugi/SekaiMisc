@@ -25,6 +25,7 @@ window.Studio = (() => {
     modalSlotIdx: null,
     modalTab: "body",
     modalCatalog: null,
+    lastAssetCheck: null,
     busy: false,
   };
 
@@ -63,7 +64,8 @@ window.Studio = (() => {
     state.busy = busy;
     $("btnWatchLive").disabled = busy || !state.currentMv;
     $("btnExportMp4").disabled = busy || !state.currentMv;
-    $("btnDownloadSync").disabled = busy || !state.currentMv;
+    $("btnDownloadSync").disabled = busy || !state.currentMv || Boolean(state.lastAssetCheck && state.lastAssetCheck.readyToPlay);
+    $("btnConfirmDownload").disabled = busy;
     $("btnRefreshIndex").disabled = busy;
   }
 

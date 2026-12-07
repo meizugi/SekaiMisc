@@ -262,7 +262,7 @@ class CostumeCatalog:
         self.ensure_loaded()
         return self._thumb_lookup.get((cid, part, asset_name), "")
 
-    def search_for_char(self, character_id: int, search: str = "", limit: int = 200) -> dict[str, Any]:
+    def search_for_char(self, character_id: int, search: str = "", limit: int = 0) -> dict[str, Any]:
         self.ensure_loaded()
         cid = int(character_id)
         cat = self._by_char.get(cid, {"body": [], "hair": [], "head": []})
@@ -281,7 +281,7 @@ class CostumeCatalog:
                 copy = dict(it)
                 copy["downloaded"] = (not b or b in local) and (not cb or cb in local)
                 out.append(copy)
-                if len(out) >= limit:
+                if limit > 0 and len(out) >= limit:
                     break
             return out
 

@@ -188,13 +188,6 @@
   flex: 1;
 }
 
-.stage-id-line {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 4px;
-}
-
 .mv-heading {
   margin: 0;
   font-family: var(--font-display);
@@ -217,13 +210,15 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
-  flex-shrink: 0;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .audio-controls {
   display: flex;
   align-items: center;
   gap: 7px;
+  flex-wrap: wrap;
 }
 
 .cast-toolbar {

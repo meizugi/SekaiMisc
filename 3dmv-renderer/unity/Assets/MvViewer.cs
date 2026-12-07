@@ -31,8 +31,8 @@ using UnityEditor;
 
 /// <summary>
 /// Offline Project SEKAI 3DMV Live Viewer & Deterministic MP4 Exporter.
-/// Reads mv_config.json (MV ID, 26-slot cast/position/costume/color/hair/accessory overrides, audio WAV, render settings),
-/// assembles modular V2 characters via the game's ModelUtility, binds all 6 timelines, and runs either
+/// Reads mv_config.json (MV ID, cast/costume overrides, optional World Link Cut-In scenes, audio WAV, render settings),
+/// assembles modular V2 characters via the game's ModelUtility, binds all 6 timelines per player, and runs either
 /// interactive 60 fps Live Mode (with audio & scrub HUD) or deterministic FFmpeg MP4 export.
 /// </summary>
 [DefaultExecutionOrder(-500)]
@@ -47,6 +47,7 @@ public class MvViewer : MonoBehaviour
             Owner?.OnLateRenderTick();
         }
     }
+
     [Serializable]
     public class SlotConfig
     {
@@ -87,8 +88,64 @@ public class MvViewer : MonoBehaviour
         public float startSec;
         public float maxDurationSec;
         public bool enableSpringBones = true;
+        public bool enableCutIn;
+        public string[] cutInChildIds;
+        public int[] officialSlotCharIds;
         public string outputMp4Path;
         public SlotConfig[] slots;
+    }
+
+    private sealed class MvPlayerContext
+    {
+        public string mvId;
+        public bool isCutIn;
+        public int cutInIndex;
+        public MusicVideoData mvData;
+        public SlotConfig[] slots;
+        public GameObject root;
+        public GameObject timelineFallbackRoot;
+        public GameObject contentRoot;
+        public GameObject effectRoot;
+        public LiveEffectTimelineManager effectTimelineManager;
+        public readonly List<PlayableDirector> directors = new List<PlayableDirector>();
+        public readonly List<CharacterModel> characters = new List<CharacterModel>();
+        public readonly List<MusicItemModel> musicItems = new List<MusicItemModel>();
+        public readonly List<SekaiCharacterHair> hairs = new List<SekaiCharacterHair>();
+        public readonly List<SpringManager> springManagers = new List<SpringManager>();
+        public readonly Dictionary<string, UnityEngine.Object> bindings = new Dictionary<string, UnityEngine.Object>();
+        public Camera cam;
+        public PostEffectV2 postEffect;
+        public CameraAdjustment camAdjustment;
+        public bool enablePlanarReflection;
+        public bool enablePlanarReflectionSorting;
+        public bool enableEffectDistortion;
+        public double timelineDuration;
+        public bool isWarming;
+
+        public void SetVisualActive(bool active)
+        {
+            if (contentRoot != null && contentRoot.activeSelf != active)
+                contentRoot.SetActive(active);
+            if (effectRoot != null && effectRoot.activeSelf != active)
+                effectRoot.SetActive(active);
+            if (effectTimelineManager != null)
+                effectTimelineManager.SetTimelineActive(active);
+        }
+    }
+
+    private sealed class CutInSegment
+    {
+        public int cutinIndex;
+        public double start;
+        public double duration;
+        public double end;
+        public float entryIn;
+        public float entryOut;
+        public float exitIn;
+        public float exitOut;
+        public Color entryColor;
+        public Color exitColor;
+        public MvPlayerContext player;
     }
 
     private const string OnDemandRoot = "Assets/Sekai/assetbundle/resources/ondemand/";
@@ -106,23 +163,18 @@ public class MvViewer : MonoBehaviour
 
     private MvConfig _cfg;
     private GameObject _root;
-    private readonly List<PlayableDirector> _directors = new List<PlayableDirector>();
-    private readonly List<CharacterModel> _characters = new List<CharacterModel>();
-    private readonly List<MusicItemModel> _musicItems = new List<MusicItemModel>();
-    private readonly List<SekaiCharacterHair> _hairs = new List<SekaiCharacterHair>();
-    private readonly List<SpringManager> _springManagers = new List<SpringManager>();
-    private readonly Dictionary<string, UnityEngine.Object> _bindings = new Dictionary<string, UnityEngine.Object>();
+    private MvPlayerContext _mainPlayer;
+    private MvPlayerContext _activePlayer;
+    private readonly List<MvPlayerContext> _players = new List<MvPlayerContext>();
+    private readonly List<CutInSegment> _cutInSegments = new List<CutInSegment>();
 
-    private Camera _mainCam;
-    private PostEffectV2 _postEffect;
-    private CameraAdjustment _camAdjustment;
     private AudioSource _audioSource;
     private AudioClip _audioClip;
-    private GameObject _timelineFallbackRoot;
     private MethodInfo _charaUpdateMethod;
     private MethodInfo _musicItemStartMethod;
     private MethodInfo _musicItemLateUpdateMethod;
     private MethodInfo _postEffectLateUpdateMethod;
+    private MethodInfo _applySekaiDofMethod;
     private MethodInfo _camAdjLateUpdateMethod;
 
     private double _timelineDuration = 120.0;
@@ -132,6 +184,11 @@ public class MvViewer : MonoBehaviour
     private bool _showHud = true;
     private bool _ready;
     private float _fpsSmooth = 60f;
+
+    // Cut-in transition overlay
+    private Color _cutInTransColor = Color.white;
+    private float _cutInTransAlpha;
+    private Material _transitionMat;
 
     // Render / FFmpeg state
     private bool _renderMode;
@@ -144,6 +201,7 @@ public class MvViewer : MonoBehaviour
     private int _totalRenderFrames;
     private double _renderStartSec;
     private double _renderEndSec;
+    private double _pendingRenderTime;
     private readonly HashSet<string> _loggedUnbound = new HashSet<string>();
 
     private void Start()
@@ -169,7 +227,7 @@ public class MvViewer : MonoBehaviour
         _renderMode = string.Equals(_cfg.mode, "render", StringComparison.OrdinalIgnoreCase);
         _showHud = !_renderMode;
 
-        Debug.Log($"[MvViewer] SETUP MV={_cfg.mvId} ({_cfg.title}) mode={_cfg.mode} slots={(_cfg.slots != null ? _cfg.slots.Length : 0)}");
+        Debug.Log($"[MvViewer] SETUP MV={_cfg.mvId} ({_cfg.title}) mode={_cfg.mode} slots={(_cfg.slots != null ? _cfg.slots.Length : 0)} cutIn={_cfg.enableCutIn}");
 
         try
         {
@@ -203,6 +261,11 @@ public class MvViewer : MonoBehaviour
     private void OnDestroy()
     {
         StopRenderResources();
+        if (_transitionMat != null)
+        {
+            Destroy(_transitionMat);
+            _transitionMat = null;
+        }
         if (_audioClip != null)
         {
             Destroy(_audioClip);
@@ -218,8 +281,8 @@ public class MvViewer : MonoBehaviour
     private void BuildSceneRuntime()
     {
         _root = new GameObject($"MV_{_cfg.mvId}");
+        _root.AddComponent<AudioListener>();
 
-        // 1. Load WaterEyePresetTable + MusicVideoData ScriptableObject
         try
         {
             var waterEyeTable = LoadAsset<WaterEyePresetTable>($"{OnDemandRoot}live_pv/model/character_settings/water_eye_preset/watereyepresettable.asset")
@@ -230,121 +293,81 @@ public class MvViewer : MonoBehaviour
                 WaterEyePresetLoader.LoadPresetTable();
         }
         catch { }
+
+        _charaUpdateMethod = typeof(CharacterModel).GetMethod("Update", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+        _musicItemStartMethod = typeof(MusicItemModel).GetMethod("Start", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+        _musicItemLateUpdateMethod = typeof(MusicItemModel).GetMethod("LateUpdate", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+        _postEffectLateUpdateMethod = typeof(PostEffectV2).GetMethod("LateUpdate", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+        _applySekaiDofMethod = typeof(PostEffectV2).GetMethod("ApplySekaiDoF", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+        _camAdjLateUpdateMethod = typeof(CameraAdjustment).GetMethod("LateUpdate", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+
         string mvDataPath = $"{OnDemandRoot}live_pv/mv_data/{_cfg.mvId}/data.asset";
-        MusicVideoData mvData = LoadAsset<MusicVideoData>(mvDataPath);
-        if (mvData == null)
+        MusicVideoData mainMvData = LoadAsset<MusicVideoData>(mvDataPath);
+        if (mainMvData == null)
         {
             throw new InvalidOperationException($"Missing MusicVideoData at {mvDataPath}");
         }
 
-        // Initialize MusicVideoModel.Instance so timeline tracks referencing MusicVideoModel.Instance work cleanly
-        var mvModel = new MusicVideoModel(0);
+        string[] cutInIds = (_cfg.enableCutIn && _cfg.cutInChildIds != null) ? _cfg.cutInChildIds : Array.Empty<string>();
+        var mvModel = new MusicVideoModel(cutInIds.Length);
         var instProp = typeof(MusicVideoModel).GetProperty("Instance", BindingFlags.Public | BindingFlags.Static);
         instProp?.SetValue(null, mvModel);
         var typeProp = typeof(MusicVideoModel).GetProperty("current3DType", BindingFlags.Public | BindingFlags.Instance);
         typeProp?.SetValue(mvModel, Sekai.Rendering.Setup3DUtility.SetupType.Setup3DType.MusicVideo);
 
-        // 2. Load Timelines first (matching Background3DPlayer order: Timeline -> Camera -> Light -> Stage -> Character -> Penlight)
-        var timelineRoot = new GameObject("Timeline").transform;
-        timelineRoot.SetParent(_root.transform, false);
-        _timelineFallbackRoot = timelineRoot.gameObject;
-        var effectRoot = new GameObject("Effect").transform;
-        effectRoot.SetParent(_root.transform, false);
+        _players.Clear();
+        _cutInSegments.Clear();
 
-        _directors.Clear();
-        _characters.Clear();
-        _musicItems.Clear();
-        _hairs.Clear();
-        _springManagers.Clear();
-        _bindings.Clear();
-        _charaUpdateMethod = typeof(CharacterModel).GetMethod("Update", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
-        _musicItemStartMethod = typeof(MusicItemModel).GetMethod("Start", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
-        _musicItemLateUpdateMethod = typeof(MusicItemModel).GetMethod("LateUpdate", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
-        _postEffectLateUpdateMethod = typeof(PostEffectV2).GetMethod("LateUpdate", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
-        _camAdjLateUpdateMethod = typeof(CameraAdjustment).GetMethod("LateUpdate", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
-        _timelineDuration = 0.0;
-        var directorArray = new PlayableDirector[TimelineNames.Length];
+        _mainPlayer = BuildPlayerContext(
+            mvId: _cfg.mvId,
+            mvData: mainMvData,
+            parentMvData: null,
+            slots: _cfg.slots ?? Array.Empty<SlotConfig>(),
+            isCutIn: false,
+            cutInIndex: 0,
+            mvModel: mvModel,
+            parentRoot: _root.transform
+        );
+        _players.Add(_mainPlayer);
+        _timelineDuration = _mainPlayer.timelineDuration;
 
-        for (int i = 0; i < TimelineNames.Length; i++)
+        // Build Cut-In contexts if enabled
+        var cutInPlayers = new MvPlayerContext[cutInIds.Length];
+        if (cutInIds.Length > 0)
         {
-            string tName = TimelineNames[i];
-            string tLower = tName.ToLowerInvariant();
-            var dirGo = new GameObject(tName + "Timeline");
-            dirGo.transform.SetParent(timelineRoot, false);
-            var dir = dirGo.AddComponent<PlayableDirector>();
-            dir.playOnAwake = false;
-            dir.timeUpdateMode = DirectorUpdateMode.Manual;
-
-            string assetPath = $"{OnDemandRoot}live_pv/timeline/{_cfg.mvId}/{tLower}/timeline.asset";
-            var tlAsset = LoadAsset<TimelineAsset>(assetPath);
-            if (tlAsset != null)
+            for (int c = 0; c < cutInIds.Length; c++)
             {
-                dir.playableAsset = tlAsset;
-                if (tlAsset.duration > _timelineDuration)
-                    _timelineDuration = tlAsset.duration;
+                string childId = cutInIds[c];
+                if (string.IsNullOrEmpty(childId)) continue;
+                string childPath = $"{OnDemandRoot}live_pv/mv_data/{childId}/data.asset";
+                var childMvData = LoadAsset<MusicVideoData>(childPath);
+                if (childMvData == null)
+                {
+                    Debug.LogWarning($"[MvViewer] Missing Cut-In MusicVideoData at {childPath}");
+                    continue;
+                }
 
-                foreach (var output in tlAsset.outputs)
-                {
-                    if (!_bindings.ContainsKey(output.streamName))
-                    {
-                        _bindings[output.streamName] = (tName == "Effect") ? effectRoot.gameObject : timelineRoot.gameObject;
-                    }
-                }
-            }
-            else
-            {
-                Debug.LogWarning($"[MvViewer] Optional timeline not found: {assetPath}");
-            }
-
-            if (tName == "Effect")
-            {
-                try
-                {
-                    var effMgr = dirGo.AddComponent<LiveEffectTimelineManager>();
-                    effMgr.IsSwitchExecutable = false;
-                    effMgr.Setup(false, 0);
-                }
-                catch (Exception ex)
-                {
-                    Debug.LogWarning($"[MvViewer] LiveEffectTimelineManager.Setup warning: {ex.Message}");
-                }
+                SlotConfig[] childSlots = BuildCutInSlots(childMvData);
+                var ctx = BuildPlayerContext(
+                    mvId: childId,
+                    mvData: childMvData,
+                    parentMvData: mainMvData,
+                    slots: childSlots,
+                    isCutIn: true,
+                    cutInIndex: c,
+                    mvModel: mvModel,
+                    parentRoot: _root.transform
+                );
+                ctx.SetVisualActive(false);
+                cutInPlayers[c] = ctx;
+                _players.Add(ctx);
             }
 
-            _directors.Add(dir);
-            directorArray[i] = dir;
+            LoadCutInSegments(_cfg.mvId, cutInPlayers);
+            Debug.Log($"[MvViewer] SETUP Cut-In enabled: children={cutInIds.Length}, segments={_cutInSegments.Count}");
         }
-        mvModel.RegisterMainTimelineModel(new MusicVideoTimelineModel(directorArray));
-        Debug.Log($"[MvViewer] SETUP Timelines loaded: maxDuration={_timelineDuration:F2}s");
 
-        // 3. Setup Camera
-        var camRoot = new GameObject("Camera").transform;
-        camRoot.SetParent(_root.transform, false);
-        SetupCamera(camRoot, mvData, mvModel);
-
-        // 4. Setup Lights
-        var lightRoot = new GameObject("Light").transform;
-        lightRoot.SetParent(_root.transform, false);
-        var lightModel = SetupLights(lightRoot, mvData, mvModel);
-
-        // 5. Setup Stage & Stage Decorations
-        var stageRoot = new GameObject("Stage").transform;
-        stageRoot.SetParent(_root.transform, false);
-        SetupStage(stageRoot, mvData, lightModel, mvModel);
-
-        // 6. Setup Modular V2 Characters
-        var charaRoot = new GameObject("Character").transform;
-        charaRoot.SetParent(_root.transform, false);
-        SetupCharacters(charaRoot, mvData, lightModel, mvModel);
-
-        // 7. Setup Penlight
-        var penRoot = new GameObject("Penlight").transform;
-        penRoot.SetParent(_root.transform, false);
-        SetupPenlight(penRoot, mvData, mvModel);
-
-        // 8. Bind all timelines
-        BindAllTimelines();
-
-        // 9. Disable shadows on all character SMRs & force matrix recalculation (prevents Hair/Face clipping!)
+        // Disable shadows on all character SMRs & force matrix recalculation across Main + Cut-In
         foreach (var smr in _root.GetComponentsInChildren<SkinnedMeshRenderer>(true))
         {
             if (smr.sharedMesh != null)
@@ -359,16 +382,236 @@ public class MvViewer : MonoBehaviour
             }
         }
 
-        // 10. Setup Audio Clip & Offset
         SetupAudio();
 
-        // Initial evaluation at t=0
+        _activePlayer = _mainPlayer;
+        ActivatePlayer(_mainPlayer);
         EvaluateAll(0.0);
-        Debug.Log($"[MvViewer] SETUP Complete: chars={_characters.Count}, musicItems={_musicItems.Count}, springs={_springManagers.Count}, audioDur={(_audioClip != null ? _audioClip.length : 0f):F2}s, audioOffset={_audioOffsetSec:F2}s");
+
+        Debug.Log($"[MvViewer] SETUP Complete: players={_players.Count}, chars={_mainPlayer.characters.Count}, musicItems={_mainPlayer.musicItems.Count}, audioDur={(_audioClip != null ? _audioClip.length : 0f):F2}s, audioOffset={_audioOffsetSec:F2}s");
     }
 
-    private void SetupCamera(Transform camRoot, MusicVideoData mvData, MusicVideoModel mvModel)
+    private SlotConfig[] BuildCutInSlots(MusicVideoData childMvData)
     {
+        var mainSlots = _cfg.slots ?? Array.Empty<SlotConfig>();
+        var officialIds = _cfg.officialSlotCharIds ?? Array.Empty<int>();
+        var mvInfos = childMvData.CharacterInfos ?? Array.Empty<Sekai.Core.CharacterInfo>();
+        if (mainSlots.Length == 0 || mvInfos.Length == 0)
+            return Array.Empty<SlotConfig>();
+
+        var result = new SlotConfig[mvInfos.Length];
+        for (int k = 0; k < mvInfos.Length; k++)
+        {
+            var ci = mvInfos[k];
+            int matchIdx = -1;
+            for (int p = 0; p < officialIds.Length && p < mainSlots.Length; p++)
+            {
+                if (officialIds[p] == ci.Id)
+                {
+                    matchIdx = p;
+                    break;
+                }
+            }
+            if (matchIdx < 0)
+            {
+                for (int p = 0; p < mainSlots.Length; p++)
+                {
+                    if (mainSlots[p].characterId == ci.Id)
+                    {
+                        matchIdx = p;
+                        break;
+                    }
+                }
+            }
+            if (matchIdx < 0)
+                matchIdx = Math.Min(k, mainSlots.Length - 1);
+
+            var src = mainSlots[matchIdx];
+            result[k] = new SlotConfig
+            {
+                slot = k,
+                characterId = src.characterId,
+                heightCm = src.heightCm,
+                isMale = src.isMale,
+                skinColor = src.skinColor,
+                skinShadow1 = src.skinShadow1,
+                skinShadow2 = src.skinShadow2,
+                bodyName = src.bodyName,
+                bodyType = src.bodyType,
+                bodyColorBundle = src.bodyColorBundle,
+                faceName = src.faceName,
+                headName = src.headName,
+                headColorBundle = src.headColorBundle,
+                isHeelOffset = ci.IsHeelOffset,
+                defaultHeelOffset = ci.DefaultHeelOffset,
+                useHairShadow = ci.UseHairShadow,
+                isInsertCharacter = ci.IsInsertCharacter,
+                prefabType = (int)ci.PrefabType,
+            };
+        }
+        return result;
+    }
+
+    private void LoadCutInSegments(string mainMvId, MvPlayerContext[] cutInPlayers)
+    {
+        string cutinPath = $"{OnDemandRoot}live_pv/timeline/{mainMvId}/cutin/timeline.asset";
+        var tl = LoadAsset<TimelineAsset>(cutinPath);
+        if (tl == null)
+        {
+            Debug.LogWarning($"[MvViewer] Cut-In timeline not found at {cutinPath}");
+            return;
+        }
+
+        foreach (var track in tl.GetOutputTracks())
+        {
+            foreach (var clip in track.GetClips())
+            {
+                var ci = clip.asset as CutInClip;
+                if (ci == null) continue;
+                int idx = ci.CutinIndex;
+                if (idx < 0 || idx >= cutInPlayers.Length || cutInPlayers[idx] == null)
+                    continue;
+                _cutInSegments.Add(new CutInSegment
+                {
+                    cutinIndex = idx,
+                    start = clip.start,
+                    duration = clip.duration,
+                    end = clip.end,
+                    entryIn = ci.EntryTransitionInDuration,
+                    entryOut = ci.EntryTransitionOutDuration,
+                    exitIn = ci.ExitTransitionInDuration,
+                    exitOut = ci.ExitTransitionOutDuration,
+                    entryColor = ci.EntryTransitionColor,
+                    exitColor = ci.ExitTransitionColor,
+                    player = cutInPlayers[idx],
+                });
+            }
+        }
+        _cutInSegments.Sort((a, b) => a.start.CompareTo(b.start));
+    }
+
+    private MvPlayerContext BuildPlayerContext(
+        string mvId,
+        MusicVideoData mvData,
+        MusicVideoData parentMvData,
+        SlotConfig[] slots,
+        bool isCutIn,
+        int cutInIndex,
+        MusicVideoModel mvModel,
+        Transform parentRoot)
+    {
+        var ctx = new MvPlayerContext
+        {
+            mvId = mvId,
+            isCutIn = isCutIn,
+            cutInIndex = cutInIndex,
+            mvData = mvData,
+            slots = slots,
+            root = new GameObject(isCutIn ? $"CutIn_{cutInIndex}_{mvId}" : "Main"),
+        };
+        ctx.root.transform.SetParent(parentRoot, false);
+
+        var timelineRoot = new GameObject("Timeline").transform;
+        timelineRoot.SetParent(ctx.root.transform, false);
+        ctx.timelineFallbackRoot = timelineRoot.gameObject;
+
+        // Visual container toggled on/off during Cut-In switches (Timeline stays active, matching Background3DPlayer)
+        ctx.contentRoot = new GameObject("Content");
+        ctx.contentRoot.transform.SetParent(ctx.root.transform, false);
+
+        var effectRoot = new GameObject("Effect").transform;
+        effectRoot.SetParent(ctx.contentRoot.transform, false);
+        ctx.effectRoot = effectRoot.gameObject;
+
+        // 1. Timelines
+        var directorArray = new PlayableDirector[TimelineNames.Length];
+        for (int i = 0; i < TimelineNames.Length; i++)
+        {
+            string tName = TimelineNames[i];
+            string tLower = tName.ToLowerInvariant();
+            var dirGo = new GameObject(tName + "Timeline");
+            dirGo.transform.SetParent(timelineRoot, false);
+            var dir = dirGo.AddComponent<PlayableDirector>();
+            dir.playOnAwake = false;
+            dir.timeUpdateMode = DirectorUpdateMode.Manual;
+
+            string assetPath = $"{OnDemandRoot}live_pv/timeline/{mvId}/{tLower}/timeline.asset";
+            var tlAsset = LoadAsset<TimelineAsset>(assetPath);
+            if (tlAsset != null)
+            {
+                dir.playableAsset = tlAsset;
+                if (tlAsset.duration > ctx.timelineDuration)
+                    ctx.timelineDuration = tlAsset.duration;
+
+                foreach (var output in tlAsset.outputs)
+                {
+                    if (!ctx.bindings.ContainsKey(output.streamName))
+                    {
+                        ctx.bindings[output.streamName] = (tName == "Effect") ? effectRoot.gameObject : timelineRoot.gameObject;
+                    }
+                }
+            }
+            else
+            {
+                Debug.LogWarning($"[MvViewer] Optional timeline not found: {assetPath}");
+            }
+
+            if (tName == "Effect")
+            {
+                try
+                {
+                    var effMgr = dirGo.AddComponent<LiveEffectTimelineManager>();
+                    effMgr.IsSwitchExecutable = false;
+                    effMgr.Setup(isCutIn, cutInIndex);
+                    ctx.effectTimelineManager = effMgr;
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogWarning($"[MvViewer] LiveEffectTimelineManager.Setup warning ({mvId}): {ex.Message}");
+                }
+            }
+
+            ctx.directors.Add(dir);
+            directorArray[i] = dir;
+        }
+
+        var timelineModel = new MusicVideoTimelineModel(directorArray);
+        if (isCutIn) mvModel.RegisterCutInTimelineModel(timelineModel, cutInIndex);
+        else mvModel.RegisterMainTimelineModel(timelineModel);
+
+        // 2. Camera
+        var camRoot = new GameObject("Camera").transform;
+        camRoot.SetParent(ctx.contentRoot.transform, false);
+        SetupCamera(ctx, camRoot, mvModel);
+
+        // 3. Lights
+        var lightRoot = new GameObject("Light").transform;
+        lightRoot.SetParent(ctx.contentRoot.transform, false);
+        var lightModel = SetupLights(ctx, lightRoot, mvModel);
+
+        // 4. Stage
+        var stageRoot = new GameObject("Stage").transform;
+        stageRoot.SetParent(ctx.contentRoot.transform, false);
+        SetupStage(ctx, stageRoot, parentMvData, lightModel, mvModel);
+
+        // 5. Characters & Props
+        var charaRoot = new GameObject("Character").transform;
+        charaRoot.SetParent(ctx.contentRoot.transform, false);
+        SetupCharacters(ctx, charaRoot, lightModel, mvModel);
+
+        // 6. Penlight
+        var penRoot = new GameObject("Penlight").transform;
+        penRoot.SetParent(ctx.contentRoot.transform, false);
+        SetupPenlight(ctx, penRoot, mvModel);
+
+        // 7. Bind timelines
+        BindAllTimelines(ctx);
+        return ctx;
+    }
+
+    private void SetupCamera(MvPlayerContext ctx, Transform camRoot, MusicVideoModel mvModel)
+    {
+        var mvData = ctx.mvData;
         var camPrefab = Resources.Load<GameObject>("Core/Common/Camera/MainCamera_MV");
         if (camPrefab == null)
         {
@@ -377,11 +620,11 @@ public class MvViewer : MonoBehaviour
         var mainCamRootObj = Instantiate(camPrefab, camRoot, true);
         mainCamRootObj.name = "MainCamera_MV";
 
-        _mainCam = mainCamRootObj.GetComponentInChildren<Camera>(true);
-        if (_mainCam == null)
+        ctx.cam = mainCamRootObj.GetComponentInChildren<Camera>(true);
+        if (ctx.cam == null)
             throw new InvalidOperationException("MainCamera_MV prefab has no Camera component");
 
-        var camData = _mainCam.GetUniversalAdditionalCameraData();
+        var camData = ctx.cam.GetUniversalAdditionalCameraData();
         if (camData != null)
         {
             camData.renderPostProcessing = false;
@@ -389,101 +632,94 @@ public class MvViewer : MonoBehaviour
             camData.SetRenderer(5); // SekaiRendererLive
         }
 
-        try { _mainCam.gameObject.AddComponent<Sekai.Rendering.Components.EnablePostEffectToCameraDecoration>(); } catch { }
+        try { ctx.cam.gameObject.AddComponent<Sekai.Rendering.Components.EnablePostEffectToCameraDecoration>(); } catch { }
 
-        _postEffect = mainCamRootObj.GetComponentInChildren<PostEffectV2>(true);
-        if (_postEffect != null)
+        ctx.postEffect = mainCamRootObj.GetComponentInChildren<PostEffectV2>(true);
+        if (ctx.postEffect != null)
         {
             try
             {
-                _postEffect.Setup(mvData.PostEffectInfo, RenderingQuality.High);
-                _postEffect.Reset();
-                _postEffect.SetAntiAliasing(AntialiasingMode.None);
+                ctx.postEffect.Setup(mvData.PostEffectInfo, RenderingQuality.High);
+                ctx.postEffect.Reset();
+                ctx.postEffect.SetAntiAliasing(AntialiasingMode.None);
             }
             catch (Exception ex)
             {
-                Debug.LogWarning($"[MvViewer] PostEffectV2.Setup warning: {ex.Message}");
+                Debug.LogWarning($"[MvViewer] PostEffectV2.Setup warning ({ctx.mvId}): {ex.Message}");
             }
         }
 
-        _mainCam.cullingMask = LayerID.GetMVMainCameraLayerMask();
-        _mainCam.targetTexture = null;
-        RenderConfig.lookAtTargetCamera = _mainCam;
-
-        // Add AudioListener on main camera
-        if (_mainCam.GetComponent<AudioListener>() == null)
-        {
-            _mainCam.gameObject.AddComponent<AudioListener>();
-        }
+        ctx.cam.cullingMask = LayerID.GetMVMainCameraLayerMask();
+        ctx.cam.targetTexture = null;
 
         SetLayerRecursive(mainCamRootObj, LayerID.LiveMV);
-        _bindings[mainCamRootObj.name] = mainCamRootObj;
-        _bindings["MainCamera"] = mainCamRootObj;
+        ctx.bindings[mainCamRootObj.name] = mainCamRootObj;
+        ctx.bindings["MainCamera"] = mainCamRootObj;
 
-        if (_postEffect != null)
+        if (ctx.postEffect != null)
         {
             foreach (string peTrack in PostEffectTrackNames)
-                _bindings[peTrack] = _postEffect;
+                ctx.bindings[peTrack] = ctx.postEffect;
         }
 
-        // Camera Decoration
         if (mvData.CameraInfo.HasCameraDecoration)
         {
-            string decoPath = $"{OnDemandRoot}live_pv/model/camera_decoration/{_cfg.mvId}/decoration.prefab";
+            string decoPath = $"{OnDemandRoot}live_pv/model/camera_decoration/{ctx.mvId}/decoration.prefab";
             var decoPrefab = LoadAsset<GameObject>(decoPath);
             if (decoPrefab != null)
             {
-                var decoObj = Instantiate(decoPrefab);
+                var decoObj = Instantiate(decoPrefab, camRoot, false);
                 decoObj.name = "CameraDecoration";
                 var cd = decoObj.GetComponent<CameraDecoration>() ?? decoObj.AddComponent<CameraDecoration>();
-                cd.Setup(_mainCam);
+                cd.Setup(ctx.cam);
                 SetLayerRecursive(decoObj, LayerID.CameraProp);
-                _bindings[decoObj.name] = decoObj;
+                ctx.bindings[decoObj.name] = decoObj;
                 foreach (var tmp in decoObj.GetComponentsInChildren<TextMeshPro>(true))
                 {
                     if (tmp.name.StartsWith("TextOverwrite", StringComparison.Ordinal))
-                        _bindings[tmp.gameObject.name] = tmp;
+                        ctx.bindings[tmp.gameObject.name] = tmp;
                 }
             }
         }
 
-        // MeshFlarePara (optional — bind if textures & prefab exist)
         if (mvData.PostEffectInfo.EnableMeshFlarePara)
         {
-            var texData = FindFirstAssetInFolder<MeshFlareParaTexData>($"{OnDemandRoot}live_pv/model/mesh_flare_para/textures/{_cfg.mvId}");
+            var texData = FindFirstAssetInFolder<MeshFlareParaTexData>($"{OnDemandRoot}live_pv/model/mesh_flare_para/textures/{ctx.mvId}");
             var flarePrefab = LoadAsset<GameObject>($"{OnDemandRoot}live_pv/model/mesh_flare_para/common/meshflarepara.prefab")
                            ?? FindFirstAssetInFolder<GameObject>($"{OnDemandRoot}live_pv/model/mesh_flare_para/common")
                            ?? Resources.Load<GameObject>("Core/Common/MeshFlarePara/MeshFlareParaController")
                            ?? Resources.Load<GameObject>("Core/Common/MeshFlareParaController");
             if (texData != null && flarePrefab != null)
             {
-                var flareObj = Instantiate(flarePrefab);
+                var flareObj = Instantiate(flarePrefab, camRoot, false);
                 var ctrl = flareObj.GetComponent<MeshFlareParaController>();
                 if (ctrl != null)
                 {
                     try
                     {
-                        ctrl.Setup(_mainCam, texData.Texture2Ds);
+                        ctrl.Setup(ctx.cam, texData.Texture2Ds);
                         SetLayerRecursive(flareObj, LayerID.MainCamera);
-                        _bindings["MeshFlareParaTrack"] = ctrl;
-                        Debug.Log("[MvViewer] SETUP MeshFlarePara initialized");
+                        ctx.bindings["MeshFlareParaTrack"] = ctrl;
                     }
                     catch (Exception ex)
                     {
-                        Debug.LogWarning($"[MvViewer] MeshFlarePara.Setup warning: {ex.Message}");
+                        Debug.LogWarning($"[MvViewer] MeshFlarePara.Setup warning ({ctx.mvId}): {ex.Message}");
                     }
                 }
             }
         }
 
-        _camAdjustment = mainCamRootObj.GetComponent<CameraAdjustment>();
-        var mainCamModel = new MusicVideoCameraModel.MusicVideoMainCameraModel(_mainCam, _camAdjustment);
-        mvModel.RegisterMainCameraModel(new MusicVideoCameraModel(mainCamModel, null));
+        ctx.camAdjustment = mainCamRootObj.GetComponent<CameraAdjustment>();
+        var mainCamModel = new MusicVideoCameraModel.MusicVideoMainCameraModel(ctx.cam, ctx.camAdjustment);
+        var wrappedCamModel = new MusicVideoCameraModel(mainCamModel, null);
+        if (ctx.isCutIn) mvModel.RegisterCutInCameraModel(wrappedCamModel, ctx.cutInIndex);
+        else mvModel.RegisterMainCameraModel(wrappedCamModel);
     }
 
-    private MusicVideoLightModel SetupLights(Transform lightRoot, MusicVideoData mvData, MusicVideoModel mvModel)
+    private MusicVideoLightModel SetupLights(MvPlayerContext ctx, Transform lightRoot, MusicVideoModel mvModel)
     {
-        int charCount = _cfg.slots != null ? _cfg.slots.Length : (mvData.CharacterInfos != null ? mvData.CharacterInfos.Length : 0);
+        var mvData = ctx.mvData;
+        int charCount = ctx.slots != null ? ctx.slots.Length : (mvData.CharacterInfos != null ? mvData.CharacterInfos.Length : 0);
 
         SekaiGlobalSettings globalSettings = null;
         try
@@ -493,11 +729,11 @@ public class MvViewer : MonoBehaviour
             {
                 globalSettings.name = "SekaiGlobalSettings";
                 globalSettings.Quality = SekaiGlobalSettings.GraphicsQuality.High;
-                _bindings["GlobalSettings"] = globalSettings.gameObject;
-                _bindings["SekaiGlobalSettings"] = globalSettings.gameObject;
+                ctx.bindings["GlobalSettings"] = globalSettings.gameObject;
+                ctx.bindings["SekaiGlobalSettings"] = globalSettings.gameObject;
             }
         }
-        catch (Exception ex) { Debug.LogWarning($"[MvViewer] GlobalSettings warning: {ex.Message}"); }
+        catch (Exception ex) { Debug.LogWarning($"[MvViewer] GlobalSettings warning ({ctx.mvId}): {ex.Message}"); }
 
         SekaiAmbientLight ambient = null;
         try
@@ -506,10 +742,10 @@ public class MvViewer : MonoBehaviour
             if (ambient != null)
             {
                 ambient.name = "AmbientLight";
-                _bindings["AmbientLight"] = ambient.gameObject;
+                ctx.bindings["AmbientLight"] = ambient.gameObject;
             }
         }
-        catch (Exception ex) { Debug.LogWarning($"[MvViewer] AmbientLight warning: {ex.Message}"); }
+        catch (Exception ex) { Debug.LogWarning($"[MvViewer] AmbientLight warning ({ctx.mvId}): {ex.Message}"); }
 
         SekaiDirectionalLight dirLight = null;
         try
@@ -518,10 +754,10 @@ public class MvViewer : MonoBehaviour
             if (dirLight != null)
             {
                 dirLight.name = "DirectionalLight";
-                _bindings["DirectionalLight"] = dirLight.gameObject;
+                ctx.bindings["DirectionalLight"] = dirLight.gameObject;
             }
         }
-        catch (Exception ex) { Debug.LogWarning($"[MvViewer] DirectionalLight warning: {ex.Message}"); }
+        catch (Exception ex) { Debug.LogWarning($"[MvViewer] DirectionalLight warning ({ctx.mvId}): {ex.Message}"); }
 
         SekaiGlobalSpotLight spotLight = null;
         try
@@ -530,10 +766,10 @@ public class MvViewer : MonoBehaviour
             if (spotLight != null)
             {
                 spotLight.name = "GlobalSpotLight";
-                _bindings["GlobalSpotLight"] = spotLight;
+                ctx.bindings["GlobalSpotLight"] = spotLight;
             }
         }
-        catch (Exception ex) { Debug.LogWarning($"[MvViewer] GlobalSpotLight warning: {ex.Message}"); }
+        catch (Exception ex) { Debug.LogWarning($"[MvViewer] GlobalSpotLight warning ({ctx.mvId}): {ex.Message}"); }
 
         SekaiGlobalCharacterShadowLight shadowLight = null;
         try
@@ -542,12 +778,11 @@ public class MvViewer : MonoBehaviour
             if (shadowLight != null)
             {
                 shadowLight.name = "SekaiGlobalCharacterShadowLight";
-                _bindings[shadowLight.name] = shadowLight.gameObject;
+                ctx.bindings[shadowLight.name] = shadowLight.gameObject;
             }
         }
-        catch (Exception ex) { Debug.LogWarning($"[MvViewer] ShadowLight warning: {ex.Message}"); }
+        catch (Exception ex) { Debug.LogWarning($"[MvViewer] ShadowLight warning ({ctx.mvId}): {ex.Message}"); }
 
-        // Per-character Ambient & Rim lights (game caps at 12 slots in SetupLightUtility)
         int lightSlots = Math.Min(charCount, 12);
         var ambArray = new SekaiCharacterAmbientLight[lightSlots];
         var rimArray = new SekaiCharacterRimLight[lightSlots];
@@ -555,8 +790,8 @@ public class MvViewer : MonoBehaviour
         int insertIdx = 0;
         for (int i = 0; i < lightSlots; i++)
         {
-            bool isInsert = (_cfg.slots != null && i < _cfg.slots.Length)
-                ? _cfg.slots[i].isInsertCharacter
+            bool isInsert = (ctx.slots != null && i < ctx.slots.Length)
+                ? ctx.slots[i].isInsertCharacter
                 : (mvData.CharacterInfos != null && i < mvData.CharacterInfos.Length && mvData.CharacterInfos[i].IsInsertCharacter);
             int trackNum = isInsert ? insertIdx++ : mainIdx++;
 
@@ -568,10 +803,10 @@ public class MvViewer : MonoBehaviour
                     cal.name = TimelineTrackNames.GetCharacterAmbientLightName(trackNum, isInsert);
                     cal.FormationId = i;
                     ambArray[i] = cal;
-                    _bindings[cal.name] = cal.gameObject;
+                    ctx.bindings[cal.name] = cal.gameObject;
                 }
             }
-            catch (Exception ex) { Debug.LogWarning($"[MvViewer] CharAmbient[{i}] warning: {ex.Message}"); }
+            catch (Exception ex) { Debug.LogWarning($"[MvViewer] CharAmbient[{i}] warning ({ctx.mvId}): {ex.Message}"); }
 
             try
             {
@@ -579,25 +814,35 @@ public class MvViewer : MonoBehaviour
                 if (crl != null)
                 {
                     crl.name = TimelineTrackNames.GetCharacterRimLightName(trackNum, isInsert);
-                    crl.Setup(i, _mainCam);
+                    crl.Setup(i, ctx.cam);
                     rimArray[i] = crl;
-                    _bindings[crl.name] = crl.gameObject;
+                    ctx.bindings[crl.name] = crl.gameObject;
                 }
             }
-            catch (Exception ex) { Debug.LogWarning($"[MvViewer] CharRim[{i}] warning: {ex.Message}"); }
+            catch (Exception ex) { Debug.LogWarning($"[MvViewer] CharRim[{i}] warning ({ctx.mvId}): {ex.Message}"); }
         }
 
         var lightModel = new MusicVideoLightModel(globalSettings, ambient, dirLight, spotLight, rimArray, ambArray, shadowLight, null, null);
-        mvModel.RegisterMainLightModel(lightModel);
+        if (ctx.isCutIn) mvModel.RegisterCutInLightModel(lightModel, ctx.cutInIndex);
+        else mvModel.RegisterMainLightModel(lightModel);
         return lightModel;
     }
 
-    private void SetupStage(Transform stageRoot, MusicVideoData mvData, MusicVideoLightModel lightModel, MusicVideoModel mvModel)
+    private void SetupStage(MvPlayerContext ctx, Transform stageRoot, MusicVideoData parentMvData, MusicVideoLightModel lightModel, MusicVideoModel mvModel)
     {
+        var mvData = ctx.mvData;
         var stageInfo = mvData.StageInfo;
+        bool inherit = stageInfo.InheritStage && parentMvData != null;
 
-        // Build CharacterAdjuster height table (matches StageNode.OnLoad)
-        var slots = _cfg.slots ?? Array.Empty<SlotConfig>();
+        int stageId = inherit ? parentMvData.StageInfo.Id : stageInfo.Id;
+        bool skipBaseStage = stageInfo.SkipBaseStageLoad;
+        bool enableLensFlare = inherit ? (parentMvData.StageInfo.EnableLensFlare || stageInfo.EnableLensFlare) : stageInfo.EnableLensFlare;
+        bool enableHeightFog = inherit ? (parentMvData.StageInfo.EnableHeightFog || stageInfo.EnableHeightFog) : stageInfo.EnableHeightFog;
+        ctx.enablePlanarReflection = stageInfo.EnablePlanarReflection;
+        ctx.enablePlanarReflectionSorting = stageInfo.EnablePlanarReflectionSorting;
+        ctx.enableEffectDistortion = inherit ? (parentMvData.StageInfo.EnableEffectDistortion || stageInfo.EnableEffectDistortion) : stageInfo.EnableEffectDistortion;
+
+        var slots = ctx.slots ?? Array.Empty<SlotConfig>();
         var mvInfos = mvData.CharacterInfos ?? Array.Empty<Sekai.Core.CharacterInfo>();
         int adjustCount = Math.Min(slots.Length, mvInfos.Length);
         var adjustDatas = new CharacterAdjuster.CharacterAdjustData[adjustCount];
@@ -606,39 +851,42 @@ public class MvViewer : MonoBehaviour
             adjustDatas[i] = new CharacterAdjuster.CharacterAdjustData(slots[i].characterId, Math.Max(100f, slots[i].heightCm));
         }
 
-        // Load stage override textures if enabled
-        Dictionary<string, Texture2D> overrideTexDict = null;
+        var overrideTexDict = new Dictionary<string, Texture2D>(StringComparer.OrdinalIgnoreCase);
+        if (inherit && parentMvData.StageInfo.OverrideTexture)
+        {
+            foreach (var kv in LoadOverrideTextureDict($"{OnDemandRoot}live_pv/model/stage_override_texture/{_cfg.mvId}"))
+                overrideTexDict[kv.Key] = kv.Value;
+        }
         if (stageInfo.OverrideTexture)
         {
-            overrideTexDict = LoadOverrideTextureDict($"{OnDemandRoot}live_pv/model/stage_override_texture/{_cfg.mvId}");
-            Debug.Log($"[MvViewer] SETUP Stage override textures loaded: {overrideTexDict.Count}");
+            foreach (var kv in LoadOverrideTextureDict($"{OnDemandRoot}live_pv/model/stage_override_texture/{ctx.mvId}"))
+                overrideTexDict[kv.Key] = kv.Value;
         }
 
         GameObject stageObj = null;
-        if (stageInfo.Id > 0 && !stageInfo.SkipBaseStageLoad)
+        if (stageId > 0 && !skipBaseStage)
         {
-            string stagePath = $"{OnDemandRoot}live_pv/model/stage/{stageInfo.Id:D4}/stage.prefab";
+            string stagePath = $"{OnDemandRoot}live_pv/model/stage/{stageId:D4}/stage.prefab";
             var prefab = LoadAsset<GameObject>(stagePath);
             if (prefab != null)
             {
                 stageObj = Instantiate(prefab, stageRoot, false);
                 stageObj.name = "Stage";
-                if (overrideTexDict != null && overrideTexDict.Count > 0)
+                if (overrideTexDict.Count > 0)
                     ApplyStageOverrideTextures(stageObj, overrideTexDict);
                 try { CharacterAdjuster.AdjustGameObjects(stageObj, adjustDatas, true); } catch { }
                 SetLayerRecursive(stageObj, LayerID.LiveMV);
-                _bindings[stageObj.name] = stageObj;
-                _bindings["stage"] = stageObj;
-                BindStageControlGroups(stageObj);
+                ctx.bindings[stageObj.name] = stageObj;
+                ctx.bindings["stage"] = stageObj;
+                BindStageControlGroups(ctx, stageObj);
             }
             else
             {
-                Debug.LogWarning($"[MvViewer] Stage prefab missing: {stagePath}");
+                Debug.LogWarning($"[MvViewer] Stage prefab missing ({ctx.mvId}): {stagePath}");
             }
         }
 
-        // Optional LensFlareManager
-        if (stageInfo.EnableLensFlare)
+        if (enableLensFlare)
         {
             try
             {
@@ -656,19 +904,22 @@ public class MvViewer : MonoBehaviour
                         lfMgr.Setup();
                     }
                     SetLayerRecursive(lfObj, LayerID.LiveMV);
-                    Debug.Log("[MvViewer] SETUP LensFlareManager initialized");
                 }
             }
-            catch (Exception ex) { Debug.LogWarning($"[MvViewer] LensFlareManager warning: {ex.Message}"); }
+            catch (Exception ex) { Debug.LogWarning($"[MvViewer] LensFlareManager warning ({ctx.mvId}): {ex.Message}"); }
         }
 
-        // Optional HeightFog
-        if (stageInfo.EnableHeightFog)
+        if (enableHeightFog)
         {
             try
             {
-                var fogPrefab = LoadAsset<GameObject>($"{OnDemandRoot}live_pv/model/height_fog/{_cfg.mvId}/heightfog.prefab")
+                var fogPrefab = LoadAsset<GameObject>($"{OnDemandRoot}live_pv/model/height_fog/{ctx.mvId}/heightfog.prefab")
+                             ?? FindFirstAssetInFolder<GameObject>($"{OnDemandRoot}live_pv/model/height_fog/{ctx.mvId}");
+                if (fogPrefab == null && inherit)
+                {
+                    fogPrefab = LoadAsset<GameObject>($"{OnDemandRoot}live_pv/model/height_fog/{_cfg.mvId}/heightfog.prefab")
                              ?? FindFirstAssetInFolder<GameObject>($"{OnDemandRoot}live_pv/model/height_fog/{_cfg.mvId}");
+                }
                 if (fogPrefab != null)
                 {
                     var fogObj = Instantiate(fogPrefab, stageRoot);
@@ -679,67 +930,28 @@ public class MvViewer : MonoBehaviour
                         Transform dirLightTf = (lightModel != null && lightModel.DirectionalLight != null)
                             ? lightModel.DirectionalLight.transform
                             : null;
-                        fogCtrl.Setup(_mainCam, dirLightTf);
-                        _bindings["HeightFog"] = fogCtrl;
-                        _bindings[fogObj.name] = fogCtrl;
+                        fogCtrl.Setup(ctx.cam, dirLightTf);
+                        ctx.bindings["HeightFog"] = fogCtrl;
+                        ctx.bindings[fogObj.name] = fogCtrl;
                     }
                     fogObj.layer = LayerID.MainCamera;
-                    Debug.Log("[MvViewer] SETUP HeightFog initialized");
                 }
             }
-            catch (Exception ex) { Debug.LogWarning($"[MvViewer] HeightFog warning: {ex.Message}"); }
+            catch (Exception ex) { Debug.LogWarning($"[MvViewer] HeightFog warning ({ctx.mvId}): {ex.Message}"); }
         }
 
         var decoList = new List<GameObject>();
         var decos = stageInfo.StageDecorationInfos;
         if (decos != null)
         {
-            for (int i = 0; i < decos.Length; i++)
-            {
-                int did = decos[i].Id;
-                if (did <= 0) continue;
-                string decoPath = $"{OnDemandRoot}live_pv/model/stage_decoration/{did:D4}/decoration.prefab";
-                var prefab = LoadAsset<GameObject>(decoPath);
-                if (prefab != null)
-                {
-                    var go = Instantiate(prefab, stageRoot, false);
-                    go.name = $"StageDecoration{i}";
-                    if (overrideTexDict != null && overrideTexDict.Count > 0)
-                        ApplyStageOverrideTextures(go, overrideTexDict);
-                    try { CharacterAdjuster.AdjustGameObjects(go, adjustDatas, true); } catch { }
-                    SetLayerRecursive(go, LayerID.LiveMV);
-                    _bindings[go.name] = go;
-                    if (i == 0) _bindings["StageDecoration"] = go;
-                    BindStageControlGroups(go);
-                    decoList.Add(go);
-                }
-                else
-                {
-                    Debug.LogWarning($"[MvViewer] StageDecoration prefab missing: {decoPath}");
-                }
-            }
+            InstantiateStageDecorations(ctx, stageRoot, decos, 0, overrideTexDict, adjustDatas, decoList);
         }
-
-        try
+        if (inherit && parentMvData.StageInfo.StageDecorationInfos != null)
         {
-            if (PlanarReflectionPass.Instance != null)
-            {
-                PlanarReflectionPass.Instance.EnablePlanarReflection = stageInfo.EnablePlanarReflection;
-                PlanarReflectionPass.Instance.SetShaderEnableKeyword(stageInfo.EnablePlanarReflection);
-                if (stageInfo.EnablePlanarReflection)
-                    PlanarReflectionPass.Instance.EnableObjectTransparentSorting = stageInfo.EnablePlanarReflectionSorting;
-            }
+            InstantiateStageDecorations(ctx, stageRoot, parentMvData.StageInfo.StageDecorationInfos, decoList.Count, overrideTexDict, adjustDatas, decoList);
         }
-        catch { }
 
-        try
-        {
-            if (EffectDistortionManager.Instance != null)
-                EffectDistortionManager.Instance.EnableUseEffectDistortion = stageInfo.EnableEffectDistortion;
-        }
-        catch { }
-
-        if (stageInfo.EnablePlanarReflection)
+        if (ctx.enablePlanarReflection)
         {
             WaterSurfaceController waterCtrl = stageObj != null ? stageObj.GetComponentInChildren<WaterSurfaceController>(true) : null;
             if (waterCtrl == null)
@@ -751,24 +963,62 @@ public class MvViewer : MonoBehaviour
                 }
             }
             if (waterCtrl != null)
-                _bindings["WaterSurface"] = waterCtrl;
+                ctx.bindings["WaterSurface"] = waterCtrl;
         }
 
-        mvModel.RegisterMainStageModel(new MusicVideoStageModel(stageObj, decoList.ToArray(), null));
+        var stageModel = new MusicVideoStageModel(stageObj, decoList.ToArray(), null);
+        if (ctx.isCutIn) mvModel.RegisterCutInStageModel(stageModel, ctx.cutInIndex);
+        else mvModel.RegisterMainStageModel(stageModel);
     }
 
-    private void BindStageControlGroups(GameObject rootObj)
+    private void InstantiateStageDecorations(
+        MvPlayerContext ctx,
+        Transform stageRoot,
+        StageDecorationInfo[] decos,
+        int baseIndex,
+        Dictionary<string, Texture2D> overrideTexDict,
+        CharacterAdjuster.CharacterAdjustData[] adjustDatas,
+        List<GameObject> decoList)
+    {
+        for (int i = 0; i < decos.Length; i++)
+        {
+            int did = decos[i].Id;
+            if (did <= 0) continue;
+            string decoPath = $"{OnDemandRoot}live_pv/model/stage_decoration/{did:D4}/decoration.prefab";
+            var prefab = LoadAsset<GameObject>(decoPath);
+            if (prefab != null)
+            {
+                int slotIdx = baseIndex + i;
+                var go = Instantiate(prefab, stageRoot, false);
+                go.name = $"StageDecoration{slotIdx}";
+                if (overrideTexDict != null && overrideTexDict.Count > 0)
+                    ApplyStageOverrideTextures(go, overrideTexDict);
+                try { CharacterAdjuster.AdjustGameObjects(go, adjustDatas, true); } catch { }
+                SetLayerRecursive(go, LayerID.LiveMV);
+                ctx.bindings[go.name] = go;
+                if (slotIdx == 0) ctx.bindings["StageDecoration"] = go;
+                BindStageControlGroups(ctx, go);
+                decoList.Add(go);
+            }
+            else
+            {
+                Debug.LogWarning($"[MvViewer] StageDecoration prefab missing ({ctx.mvId}): {decoPath}");
+            }
+        }
+    }
+
+    private static void BindStageControlGroups(MvPlayerContext ctx, GameObject rootObj)
     {
         foreach (var tmp in rootObj.GetComponentsInChildren<TextMeshPro>(true))
         {
             if (tmp.name.StartsWith("TypeWriter", StringComparison.Ordinal) || tmp.name.StartsWith("TextOverwrite", StringComparison.Ordinal))
-                _bindings[tmp.gameObject.name] = tmp;
+                ctx.bindings[tmp.gameObject.name] = tmp;
         }
         var selectCtrls = rootObj.GetComponentsInChildren<StageObjDrawCameraSelectController>(true);
         for (int i = 0; i < selectCtrls.Length; i++)
-            _bindings["StageObjDrawCameraSelectTrack" + i] = selectCtrls[i];
+            ctx.bindings["StageObjDrawCameraSelectTrack" + i] = selectCtrls[i];
         foreach (var cg in rootObj.GetComponentsInChildren<ControlGroupBase>(true))
-            _bindings[cg.name] = cg;
+            ctx.bindings[cg.name] = cg;
     }
 
     private static Dictionary<string, Texture2D> LoadOverrideTextureDict(string folderPath)
@@ -792,7 +1042,6 @@ public class MvViewer : MonoBehaviour
     private static void ApplyStageOverrideTextures(GameObject rootObj, Dictionary<string, Texture2D> overrideDict)
     {
         string[] propNames = { "_MainTex", "_ColorTex", "_LightMapTex", "_SubTex" };
-        int replaced = 0;
         foreach (var r in rootObj.GetComponentsInChildren<Renderer>(true))
         {
             var sharedMats = r.sharedMaterials;
@@ -826,10 +1075,7 @@ public class MvViewer : MonoBehaviour
                     if (!matInst.HasProperty(propNames[p])) continue;
                     var curTex = matInst.GetTexture(propNames[p]) as Texture2D;
                     if (curTex != null && overrideDict.TryGetValue(curTex.name, out var repl))
-                    {
                         matInst.SetTexture(propNames[p], repl);
-                        replaced++;
-                    }
                 }
                 cloned[m] = matInst;
                 changed = true;
@@ -837,29 +1083,24 @@ public class MvViewer : MonoBehaviour
             if (changed && cloned != null)
                 r.sharedMaterials = cloned;
         }
-        if (replaced > 0)
-            Debug.Log($"[MvViewer] SETUP Applied {replaced} override texture slot(s) on {rootObj.name}");
     }
 
-    private void SetupCharacters(Transform charaRoot, MusicVideoData mvData, MusicVideoLightModel lightModel, MusicVideoModel mvModel)
+    private void SetupCharacters(MvPlayerContext ctx, Transform charaRoot, MusicVideoLightModel lightModel, MusicVideoModel mvModel)
     {
-        var slots = _cfg.slots ?? Array.Empty<SlotConfig>();
+        var mvData = ctx.mvData;
+        var slots = ctx.slots ?? Array.Empty<SlotConfig>();
         var mvInfos = mvData.CharacterInfos ?? Array.Empty<Sekai.Core.CharacterInfo>();
         var charLightData = lightModel != null && lightModel.DirectionalLight != null
             ? new CharacterLightData(lightModel.DirectionalLight)
             : null;
 
-        if (_bindings.ContainsKey("ReflectionColorBlend"))
-            _bindings["ReflectionColorBlend"] = charaRoot.gameObject;
+        if (ctx.bindings.ContainsKey("ReflectionColorBlend"))
+            ctx.bindings["ReflectionColorBlend"] = charaRoot.gameObject;
 
         var modelArray = new CharacterModel[slots.Length];
         var heights = new float[slots.Length];
         var heelOffsets = new float[slots.Length];
         var defaultHeelOffsets = new float[slots.Length];
-
-        int mainCount = 0;
-        foreach (var s in slots)
-            if (!s.isInsertCharacter) mainCount++;
 
         int mainIdx = 0;
         int insertIdx = 0;
@@ -873,7 +1114,7 @@ public class MvViewer : MonoBehaviour
             CharacterModel cm = AssembleCharacterV2(s, heightMeters, charaRoot, charLightData);
             if (cm == null)
             {
-                Debug.LogError($"[MvViewer] Failed to assemble character for slot {i} (char={s.characterId}, body={s.bodyName}, face={s.faceName})");
+                Debug.LogError($"[MvViewer] Failed to assemble character ({ctx.mvId}) slot {i} (char={s.characterId}, body={s.bodyName}, face={s.faceName})");
                 continue;
             }
 
@@ -895,80 +1136,72 @@ public class MvViewer : MonoBehaviour
 
             SetLayerRecursive(cm.gameObject, LayerID.LiveMV);
             modelArray[i] = cm;
-            _characters.Add(cm);
+            ctx.characters.Add(cm);
 
             heights[i] = cm.Height > 0.1f ? cm.Height : heightMeters;
             heelOffsets[i] = cm.HeelOffset;
             defaultHeelOffsets[i] = s.defaultHeelOffset;
 
             var hair = cm.GetComponentInChildren<SekaiCharacterHair>(true);
-            if (hair != null) _hairs.Add(hair);
+            if (hair != null) ctx.hairs.Add(hair);
 
             foreach (var sm in cm.GetComponentsInChildren<SpringManager>(true))
             {
                 if (sm != null)
                 {
-                    sm.enabled = false; // We step SpringManagers explicitly in LateUpdate when enabled
-                    _springManagers.Add(sm);
+                    sm.enabled = false;
+                    ctx.springManagers.Add(sm);
                 }
             }
 
-            // Determine primary character track key (handles MotionType.Gender too!)
             string charKey = TimelineTrackNames.GetCharacterTrackName(trackCharIdx, s.isInsertCharacter);
             if (i < mvInfos.Length && mvInfos[i].MotionInfo.MotionType == MotionType.Gender)
             {
                 string genderKey = $"Character{i}_{(s.isMale ? "Male" : "Female")}";
-                if (_bindings.ContainsKey(genderKey) || _bindings.ContainsKey(genderKey + "_MV"))
+                if (ctx.bindings.ContainsKey(genderKey) || ctx.bindings.ContainsKey(genderKey + "_MV"))
                     charKey = genderKey;
             }
 
             bool isLoadInActive = i < mvInfos.Length && mvInfos[i].IsLoadInActive;
 
-            _bindings[charKey] = cm.gameObject;
-            _bindings[charKey + "_MV"] = cm.gameObject;
-            // Also bind gender variants as fallback if track uses them
-            _bindings[$"Character{i}_{(s.isMale ? "Male" : "Female")}"] = cm.gameObject;
-            _bindings[$"Character{i}_{(s.isMale ? "Male" : "Female")}_MV"] = cm.gameObject;
+            ctx.bindings[charKey] = cm.gameObject;
+            ctx.bindings[charKey + "_MV"] = cm.gameObject;
+            ctx.bindings[$"Character{i}_{(s.isMale ? "Male" : "Female")}"] = cm.gameObject;
+            ctx.bindings[$"Character{i}_{(s.isMale ? "Male" : "Female")}_MV"] = cm.gameObject;
 
-            _bindings[TimelineTrackNames.GetMeshOffTrackName(trackCharIdx, s.isInsertCharacter)] = cm;
+            ctx.bindings[TimelineTrackNames.GetMeshOffTrackName(trackCharIdx, s.isInsertCharacter)] = cm;
             if (cm.ShadowController != null)
-                _bindings[cm.ShadowController.name] = cm.ShadowController;
-            _bindings[TimelineTrackNames.GetReflectionOffTrackName(trackCharIdx, s.isInsertCharacter)] = cm;
-            _bindings["ReflectionOff_All"] = cm;
-            _bindings[TimelineTrackNames.GetHeelOffsetOffTrackName(trackCharIdx, s.isInsertCharacter)] = cm;
-            _bindings[TimelineTrackNames.GetHeightOverrideTrackName(trackCharIdx, s.isInsertCharacter)] = cm;
-            _bindings[TimelineTrackNames.GetWaterEyeTrackName(trackCharIdx, s.isInsertCharacter)] = cm;
-            _bindings[TimelineTrackNames.GetEyeFlipbookTrackName(trackCharIdx, s.isInsertCharacter)] = cm;
-            _bindings[TimelineTrackNames.GetDrawCameraSelectTrackName(trackCharIdx, s.isInsertCharacter)] = cm;
-            _bindings[TimelineTrackNames.GetSpringBoneSlowTrackName(trackCharIdx, s.isInsertCharacter)] = cm;
-            _bindings[TimelineTrackNames.GetSpringBoneControlTrackName(trackCharIdx, s.isInsertCharacter)] = cm;
-            _bindings[TimelineTrackNames.GetCharacterWindVolumeTrackName(trackCharIdx, s.isInsertCharacter)] = cm;
-            _bindings[TimelineTrackNames.GetCharacterPartsAmbientLight(trackCharIdx, s.isInsertCharacter)] = cm;
+                ctx.bindings[cm.ShadowController.name] = cm.ShadowController;
+            ctx.bindings[TimelineTrackNames.GetReflectionOffTrackName(trackCharIdx, s.isInsertCharacter)] = cm;
+            ctx.bindings["ReflectionOff_All"] = cm;
+            ctx.bindings[TimelineTrackNames.GetHeelOffsetOffTrackName(trackCharIdx, s.isInsertCharacter)] = cm;
+            ctx.bindings[TimelineTrackNames.GetHeightOverrideTrackName(trackCharIdx, s.isInsertCharacter)] = cm;
+            ctx.bindings[TimelineTrackNames.GetWaterEyeTrackName(trackCharIdx, s.isInsertCharacter)] = cm;
+            ctx.bindings[TimelineTrackNames.GetEyeFlipbookTrackName(trackCharIdx, s.isInsertCharacter)] = cm;
+            ctx.bindings[TimelineTrackNames.GetDrawCameraSelectTrackName(trackCharIdx, s.isInsertCharacter)] = cm;
+            ctx.bindings[TimelineTrackNames.GetSpringBoneSlowTrackName(trackCharIdx, s.isInsertCharacter)] = cm;
+            ctx.bindings[TimelineTrackNames.GetSpringBoneControlTrackName(trackCharIdx, s.isInsertCharacter)] = cm;
+            ctx.bindings[TimelineTrackNames.GetCharacterWindVolumeTrackName(trackCharIdx, s.isInsertCharacter)] = cm;
+            ctx.bindings[TimelineTrackNames.GetCharacterPartsAmbientLight(trackCharIdx, s.isInsertCharacter)] = cm;
 
             try { cm.UpdateMeshView(!isLoadInActive); } catch { }
         }
 
-        // Spawn & bind MusicItems (band instruments & handheld props — matching CharacterNode.SetupAndBindMusicItem)
-        SetupMusicItems(charaRoot, slots, mvInfos, heights, heelOffsets);
+        SetupMusicItems(ctx, charaRoot, slots, mvInfos, heights, heelOffsets);
 
-        // Register in MusicVideoModel & apply camera height offset adjustment
         var mvCharModel = new MusicVideoCharacterModel(modelArray, mvInfos);
-        mvModel.RegisterMainCharacterModel(mvCharModel);
-        try
-        {
-            SekaiCharacterReflectionOffSettings.SetMemberNum(slots.Length);
-            SekaiCharacterReflectionOffSettings.ClearCharacterReflection();
-        }
-        catch { }
+        if (ctx.isCutIn) mvModel.RegisterCutInCharacterModel(mvCharModel, ctx.cutInIndex);
+        else mvModel.RegisterMainCharacterModel(mvCharModel);
 
-        if (_camAdjustment != null && slots.Length > 0)
+        if (ctx.camAdjustment != null && slots.Length > 0)
         {
-            try { _camAdjustment.SetCharacterHeight(heights, heelOffsets, defaultHeelOffsets); }
-            catch (Exception ex) { Debug.LogWarning($"[MvViewer] CameraAdjustment.SetCharacterHeight warning: {ex.Message}"); }
+            try { ctx.camAdjustment.SetCharacterHeight(heights, heelOffsets, defaultHeelOffsets); }
+            catch (Exception ex) { Debug.LogWarning($"[MvViewer] CameraAdjustment.SetCharacterHeight warning ({ctx.mvId}): {ex.Message}"); }
         }
     }
 
     private void SetupMusicItems(
+        MvPlayerContext ctx,
         Transform charaRoot,
         SlotConfig[] slots,
         Sekai.Core.CharacterInfo[] mvInfos,
@@ -995,14 +1228,14 @@ public class MvViewer : MonoBehaviour
                 string uvKeyStd = baseKey + "_UvScroll";
                 string scaleKey = TimelineTrackNames.GetMusicItemScaleOverrideTrackName(i, m);
 
-                if (!_bindings.ContainsKey(baseKey) && !_bindings.ContainsKey(mvKey) && !_bindings.ContainsKey(opKey) && !_bindings.ContainsKey(opKeyStd))
+                if (!ctx.bindings.ContainsKey(baseKey) && !ctx.bindings.ContainsKey(mvKey) && !ctx.bindings.ContainsKey(opKey) && !ctx.bindings.ContainsKey(opKeyStd))
                     continue;
 
                 string itemDir = $"{OnDemandRoot}live_pv/model/music_item/{info.Id:D4}";
                 var prefab = LoadAsset<GameObject>(itemDir + "/item.prefab") ?? FindFirstAssetInFolder<GameObject>(itemDir);
                 if (prefab == null)
                 {
-                    Debug.LogWarning($"[MvViewer] Missing MusicItem prefab for id={info.Id:D4} (slot {i}, item {m}) at {itemDir}");
+                    Debug.LogWarning($"[MvViewer] Missing MusicItem prefab ({ctx.mvId}) id={info.Id:D4} at {itemDir}");
                     continue;
                 }
 
@@ -1017,27 +1250,23 @@ public class MvViewer : MonoBehaviour
                 }
                 catch (Exception ex)
                 {
-                    Debug.LogWarning($"[MvViewer] MusicItemModel.Setup warning ({baseKey}, id={info.Id:D4}): {ex.Message}");
+                    Debug.LogWarning($"[MvViewer] MusicItemModel.Setup warning ({ctx.mvId}/{baseKey}): {ex.Message}");
                 }
                 try { mim.SetUseNonDefaultShader(info.UseNonDefaultShader); } catch { }
                 try { mim.FormationId = i; } catch { }
                 SetLayerRecursive(itemGo, LayerID.LiveMV);
                 try { _musicItemStartMethod?.Invoke(mim, null); } catch { }
 
-                _musicItems.Add(mim);
-                _bindings[baseKey] = itemGo;
-                _bindings[mvKey] = itemGo;
-                _bindings[opKey] = mim;
-                _bindings[opKeyStd] = mim;
-                _bindings[uvKey] = mim;
-                _bindings[uvKeyStd] = mim;
-                _bindings[scaleKey] = mim;
+                ctx.musicItems.Add(mim);
+                ctx.bindings[baseKey] = itemGo;
+                ctx.bindings[mvKey] = itemGo;
+                ctx.bindings[opKey] = mim;
+                ctx.bindings[opKeyStd] = mim;
+                ctx.bindings[uvKey] = mim;
+                ctx.bindings[uvKeyStd] = mim;
+                ctx.bindings[scaleKey] = mim;
             }
         }
-
-        try { SekaiMusicItemSettings.ClearTransparentMusicItem(); } catch { }
-        if (_musicItems.Count > 0)
-            Debug.Log($"[MvViewer] SETUP MusicItems spawned: {_musicItems.Count}");
     }
 
     private static void CloneRendererMaterials(GameObject rootObj)
@@ -1055,7 +1284,6 @@ public class MvViewer : MonoBehaviour
 
     private CharacterModel AssembleCharacterV2(SlotConfig s, float heightMeters, Transform parent, CharacterLightData lightData)
     {
-        // Load body prefab (matching Sekai.Core.ModelPrefabType: 0=Default/body, 1=Sit/sit_body, 2=Guitar/guitar_body)
         string bodyDir = $"{OnDemandRoot}live_pv/model/characterv2/body/{s.bodyName}/{s.bodyType}/";
         string bodyPrefabName = s.prefabType == 1 ? "sit_body.prefab" : (s.prefabType == 2 ? "guitar_body.prefab" : "body.prefab");
         GameObject bodyPrefab = LoadAsset<GameObject>(bodyDir + bodyPrefabName) ?? LoadAsset<GameObject>(bodyDir + "body.prefab");
@@ -1084,7 +1312,6 @@ public class MvViewer : MonoBehaviour
             Body = new CharacterModelParts { Prefab = bodyPrefab },
         };
 
-        // Optional body color variation textures (tex_body_C / S / H)
         if (!string.IsNullOrEmpty(s.bodyColorBundle))
         {
             string colDir = OnDemandRoot + s.bodyColorBundle + "/";
@@ -1100,7 +1327,6 @@ public class MvViewer : MonoBehaviour
             }
         }
 
-        // Optional head accessory
         string accessoryPart = "";
         if (!string.IsNullOrEmpty(s.headName))
         {
@@ -1128,7 +1354,6 @@ public class MvViewer : MonoBehaviour
             }
         }
 
-        // Instantiate body & face and clone shared materials BEFORE ModelUtility mutates color variation textures
         var faceGo = Instantiate(facePrefab, parent);
         var bodyGo = Instantiate(bodyPrefab, parent);
 
@@ -1136,15 +1361,12 @@ public class MvViewer : MonoBehaviour
         {
             var bodySmr = bodyGo.GetComponentInChildren<SkinnedMeshRenderer>(true);
             if (bodySmr != null && bodySmr.sharedMaterial != null)
-            {
                 bodySmr.sharedMaterial = Instantiate(bodySmr.sharedMaterial);
-            }
         }
 
         var cm = bodyGo.AddComponent<CharacterModel>();
         ModelUtility.CreateCharacterGameObject(cm, bodyGo, faceGo, partsGroup, accessoryPart, heightMeters, combineMesh: false);
 
-        // Rebind Animator AFTER ModelCombineSetup swaps Neck/Head so all bone tracks bind to the merged Face/Hair skeleton
         var anim = bodyGo.GetComponent<Animator>();
         if (anim != null)
         {
@@ -1152,7 +1374,6 @@ public class MvViewer : MonoBehaviour
             anim.Update(0f);
         }
 
-        // Clone accessory material if color variation was applied so we don't dirty asset files
         Color skin0 = ParseHexColor(s.skinColor, new Color(1f, 0.96f, 0.91f));
         Color skin1 = ParseHexColor(s.skinShadow1, new Color(0.95f, 0.71f, 0.80f));
         Color skin2 = ParseHexColor(s.skinShadow2, new Color(0.91f, 0.51f, 0.65f));
@@ -1168,9 +1389,9 @@ public class MvViewer : MonoBehaviour
         return cm;
     }
 
-    private void SetupPenlight(Transform penRoot, MusicVideoData mvData, MusicVideoModel mvModel)
+    private void SetupPenlight(MvPlayerContext ctx, Transform penRoot, MusicVideoModel mvModel)
     {
-        int pid = mvData.StageInfo.PenlightInfo.Id;
+        int pid = ctx.mvData.StageInfo.PenlightInfo.Id;
         if (pid <= 0) return;
         string penPath = $"{OnDemandRoot}live_pv/model/penlight/{pid:D4}/penlight.prefab";
         var prefab = LoadAsset<GameObject>(penPath);
@@ -1184,50 +1405,50 @@ public class MvViewer : MonoBehaviour
             try { param.Initialize(); } catch { }
         }
         foreach (var t in go.GetComponentsInChildren<Transform>(true))
-        {
-            _bindings[t.name] = t.gameObject;
-        }
-        _bindings["penlight"] = go;
+            ctx.bindings[t.name] = t.gameObject;
+        ctx.bindings["penlight"] = go;
         SetLayerRecursive(go, LayerID.LiveMV);
-        mvModel.RegisterMainPenlightModel(new MusicVideoPenlightModel(go));
+        var penModel = new MusicVideoPenlightModel(go);
+        if (ctx.isCutIn) mvModel.RegisterCutInPenlightModel(penModel, ctx.cutInIndex);
+        else mvModel.RegisterMainPenlightModel(penModel);
     }
 
-    private void BindAllTimelines()
+    private void BindAllTimelines(MvPlayerContext ctx)
     {
         int totalBound = 0;
         int totalFallback = 0;
         int totalUnbound = 0;
-        foreach (var dir in _directors)
+        foreach (var dir in ctx.directors)
         {
             var tl = dir.playableAsset as TimelineAsset;
             if (tl == null) continue;
             bool isEffectDir = dir.name.StartsWith("Effect", StringComparison.OrdinalIgnoreCase);
             foreach (var output in tl.outputs)
             {
-                if (_bindings.TryGetValue(output.streamName, out var target) && target != null)
+                if (ctx.bindings.TryGetValue(output.streamName, out var target) && target != null)
                 {
-                    bool isFallback = !isEffectDir && target == _timelineFallbackRoot;
+                    bool isFallback = !isEffectDir && target == ctx.timelineFallbackRoot;
                     UnityEngine.Object resolved = ResolveBindingTarget(target, output.outputTargetType);
                     dir.SetGenericBinding(output.sourceObject, resolved);
                     totalBound++;
                     if (isFallback)
                     {
                         totalFallback++;
-                        if (_loggedUnbound.Add(output.streamName))
-                            Debug.Log($"[MvViewer] Fallback-bound track: '{output.streamName}' ({output.outputTargetType?.Name ?? "Object"}) in {dir.name}");
+                        if (_loggedUnbound.Add(ctx.mvId + ":" + output.streamName))
+                            Debug.Log($"[MvViewer] Fallback-bound track ({ctx.mvId}): '{output.streamName}' ({output.outputTargetType?.Name ?? "Object"}) in {dir.name}");
                     }
                 }
                 else
                 {
                     totalUnbound++;
-                    if (_loggedUnbound.Add(output.streamName))
-                        Debug.LogWarning($"[MvViewer] Unbound track: '{output.streamName}' in {dir.name}");
+                    if (_loggedUnbound.Add(ctx.mvId + ":" + output.streamName))
+                        Debug.LogWarning($"[MvViewer] Unbound track ({ctx.mvId}): '{output.streamName}' in {dir.name}");
                 }
             }
             dir.time = 0.0;
             dir.Evaluate();
         }
-        Debug.Log($"[MvViewer] SETUP Bound {totalBound} tracks across {_directors.Count} timelines (fallback={totalFallback}, unbound={totalUnbound})");
+        Debug.Log($"[MvViewer] SETUP Bound {totalBound} tracks across {ctx.directors.Count} timelines for {ctx.mvId} (fallback={totalFallback}, unbound={totalUnbound})");
     }
 
     private static UnityEngine.Object ResolveBindingTarget(UnityEngine.Object target, Type requiredType)
@@ -1264,18 +1485,8 @@ public class MvViewer : MonoBehaviour
         _audioClip = LoadWavClip(_cfg.audioWavPath);
         if (_audioClip == null) return;
 
-        // Determine audio alignment vs timeline duration:
-        // If WAV length matches timeline duration within 2s, both include the same lead-in (offset = 0).
-        // If WAV is longer by ~fillerSec, audio starts at fillerSec.
         double diff = _audioClip.length - _timelineDuration;
-        if (_cfg.fillerSec > 0.5f && Math.Abs(diff - _cfg.fillerSec) < 2.5)
-        {
-            _audioOffsetSec = _cfg.fillerSec;
-        }
-        else
-        {
-            _audioOffsetSec = 0.0;
-        }
+        _audioOffsetSec = (_cfg.fillerSec > 0.5f && Math.Abs(diff - _cfg.fillerSec) < 2.5) ? _cfg.fillerSec : 0.0;
 
         _audioSource = _root.AddComponent<AudioSource>();
         _audioSource.clip = _audioClip;
@@ -1320,7 +1531,6 @@ public class MvViewer : MonoBehaviour
 
         if (!_paused)
         {
-            // Keep locked to audio clock when playing so lipsync never drifts
             if (_audioSource != null && _audioSource.isPlaying)
             {
                 _currentTime = Math.Max(0.0, _audioSource.time - _audioOffsetSec);
@@ -1344,9 +1554,6 @@ public class MvViewer : MonoBehaviour
 
         if (_renderMode)
         {
-            // Advance timeline at DefaultExecutionOrder(-500) so CameraAdjustment, PostEffectV2,
-            // MeshFlareParaController, HeightFogController, and all shader updaters execute
-            // their LateUpdate() for frame t BEFORE OnLateRenderTick() captures _mainCam.Render().
             StepRenderEvaluate();
             return;
         }
@@ -1360,11 +1567,196 @@ public class MvViewer : MonoBehaviour
         StepRenderCapture();
     }
 
+    private void ActivatePlayer(MvPlayerContext next)
+    {
+        for (int i = 0; i < _players.Count; i++)
+        {
+            var p = _players[i];
+            if (p != null && p != next)
+                p.SetVisualActive(false);
+        }
+        if (next != null)
+        {
+            next.SetVisualActive(true);
+            RenderConfig.lookAtTargetCamera = next.cam;
+
+            try
+            {
+                if (PlanarReflectionPass.Instance != null)
+                {
+                    PlanarReflectionPass.Instance.EnablePlanarReflection = next.enablePlanarReflection;
+                    PlanarReflectionPass.Instance.SetShaderEnableKeyword(next.enablePlanarReflection);
+                    if (next.enablePlanarReflection)
+                        PlanarReflectionPass.Instance.EnableObjectTransparentSorting = next.enablePlanarReflectionSorting;
+                }
+            }
+            catch { }
+
+            try
+            {
+                if (EffectDistortionManager.Instance != null)
+                    EffectDistortionManager.Instance.EnableUseEffectDistortion = next.enableEffectDistortion;
+            }
+            catch { }
+
+            try
+            {
+                int slotCnt = next.slots != null ? next.slots.Length : 0;
+                SekaiCharacterReflectionOffSettings.SetMemberNum(slotCnt);
+                SekaiCharacterReflectionOffSettings.ClearCharacterReflection();
+            }
+            catch { }
+
+            try { SekaiMusicItemSettings.ClearTransparentMusicItem(); } catch { }
+        }
+        _activePlayer = next;
+    }
+
+    private CutInSegment FindActiveCutInSegment(double t)
+    {
+        CutInSegment hit = null;
+        double latestStart = double.MinValue;
+        for (int i = 0; i < _cutInSegments.Count; i++)
+        {
+            var seg = _cutInSegments[i];
+            if (t >= seg.start && t <= seg.end && seg.start >= latestStart)
+            {
+                latestStart = seg.start;
+                hit = seg;
+            }
+        }
+        return hit;
+    }
+
+    private void UpdateCutInTransition(double t)
+    {
+        _cutInTransAlpha = 0f;
+        _cutInTransColor = Color.white;
+        for (int i = 0; i < _cutInSegments.Count; i++)
+        {
+            var seg = _cutInSegments[i];
+            float a = 0f;
+            Color col = Color.white;
+
+            if (seg.entryIn > 0f && t >= seg.start - seg.entryIn && t < seg.start)
+            {
+                a = Mathf.Clamp01((float)((t - (seg.start - seg.entryIn)) / seg.entryIn));
+                col = seg.entryColor;
+            }
+            else if (seg.entryOut > 0f && t >= seg.start && t <= seg.start + seg.entryOut)
+            {
+                a = Mathf.Clamp01((float)(1.0 - (t - seg.start) / seg.entryOut));
+                col = seg.entryColor;
+            }
+
+            if (seg.exitIn > 0f && t >= seg.end - seg.exitIn && t <= seg.end)
+            {
+                float ea = Mathf.Clamp01((float)((t - (seg.end - seg.exitIn)) / seg.exitIn));
+                if (ea > a)
+                {
+                    a = ea;
+                    col = seg.exitColor;
+                }
+            }
+            else if (seg.exitOut > 0f && t > seg.end && t <= seg.end + seg.exitOut)
+            {
+                float ea = Mathf.Clamp01((float)(1.0 - (t - seg.end) / seg.exitOut));
+                if (ea > a)
+                {
+                    a = ea;
+                    col = seg.exitColor;
+                }
+            }
+
+            if (a > _cutInTransAlpha)
+            {
+                _cutInTransAlpha = a;
+                _cutInTransColor = col;
+            }
+        }
+    }
+
     private void EvaluateAll(double t)
     {
-        for (int i = 0; i < _directors.Count; i++)
+        CutInSegment activeSeg = _cutInSegments.Count > 0 ? FindActiveCutInSegment(t) : null;
+        MvPlayerContext targetPlayer = activeSeg != null && activeSeg.player != null ? activeSeg.player : _mainPlayer;
+
+        if (targetPlayer != _activePlayer)
         {
-            var dir = _directors[i];
+            ActivatePlayer(targetPlayer);
+        }
+        UpdateCutInTransition(t);
+
+        if (_activePlayer != null)
+        {
+            _activePlayer.isWarming = false;
+            EvaluatePlayerContext(_activePlayer, t, isOffscreen: false);
+        }
+
+        // Off-screen SpringBone simulation 2.0s ahead of Cut-In entry/exit (matching CutInClip.OFF_SCREEN_SIMULATE_DURATION)
+        if (_cutInSegments.Count > 0)
+        {
+            for (int i = 0; i < _cutInSegments.Count; i++)
+            {
+                var seg = _cutInSegments[i];
+                if (seg.player == null || seg.player == _activePlayer) continue;
+                bool shouldWarm = t >= seg.start - 2.0 && t < seg.start;
+                if (shouldWarm)
+                {
+                    if (!seg.player.isWarming)
+                    {
+                        seg.player.isWarming = true;
+                        for (int c = 0; c < seg.player.characters.Count; c++)
+                        {
+                            if (seg.player.characters[c] != null)
+                            {
+                                try { seg.player.characters[c].CalmDownSpringBone(); } catch { }
+                            }
+                        }
+                    }
+                    EvaluatePlayerContext(seg.player, t, isOffscreen: true);
+                }
+                else
+                {
+                    seg.player.isWarming = false;
+                }
+            }
+
+            if (_activePlayer != _mainPlayer && activeSeg != null)
+            {
+                bool shouldWarmMain = t >= activeSeg.end - 2.0 && t <= activeSeg.end;
+                if (shouldWarmMain)
+                {
+                    if (!_mainPlayer.isWarming)
+                    {
+                        _mainPlayer.isWarming = true;
+                        for (int c = 0; c < _mainPlayer.characters.Count; c++)
+                        {
+                            if (_mainPlayer.characters[c] != null)
+                            {
+                                try { _mainPlayer.characters[c].CalmDownSpringBone(); } catch { }
+                            }
+                        }
+                    }
+                    EvaluatePlayerContext(_mainPlayer, t, isOffscreen: true);
+                }
+                else
+                {
+                    _mainPlayer.isWarming = false;
+                }
+            }
+            else if (_mainPlayer == _activePlayer)
+            {
+                _mainPlayer.isWarming = false;
+            }
+        }
+    }
+
+    private void EvaluatePlayerContext(MvPlayerContext ctx, double t, bool isOffscreen)
+    {
+        for (int i = 0; i < ctx.directors.Count; i++)
+        {
+            var dir = ctx.directors[i];
             if (dir != null && dir.playableAsset != null)
             {
                 dir.time = t;
@@ -1374,41 +1766,55 @@ public class MvViewer : MonoBehaviour
 
         if (_cfg.enableSpringBones && !_paused)
         {
-            for (int i = 0; i < _springManagers.Count; i++)
+            for (int i = 0; i < ctx.springManagers.Count; i++)
             {
-                var sm = _springManagers[i];
-                if (sm != null && sm.gameObject.activeInHierarchy)
+                var sm = ctx.springManagers[i];
+                if (sm != null && (isOffscreen || sm.gameObject.activeInHierarchy))
                 {
                     try { sm.UpdateDynamics(); } catch { }
                 }
             }
         }
 
-        for (int i = 0; i < _musicItems.Count; i++)
+        if (isOffscreen) return;
+
+        for (int i = 0; i < ctx.musicItems.Count; i++)
         {
-            var mim = _musicItems[i];
+            var mim = ctx.musicItems[i];
             if (mim != null && mim.gameObject.activeInHierarchy)
             {
                 try { _musicItemLateUpdateMethod?.Invoke(mim, null); } catch { }
             }
         }
 
-        for (int i = 0; i < _characters.Count; i++)
+        for (int i = 0; i < ctx.characters.Count; i++)
         {
-            var cm = _characters[i];
+            var cm = ctx.characters[i];
             if (cm != null && cm.gameObject.activeInHierarchy)
             {
                 try { _charaUpdateMethod?.Invoke(cm, null); } catch { }
             }
         }
 
-        for (int i = 0; i < _hairs.Count; i++)
+        for (int i = 0; i < ctx.hairs.Count; i++)
         {
-            var h = _hairs[i];
+            var h = ctx.hairs[i];
             if (h != null && h.gameObject.activeInHierarchy)
             {
                 try { h.OnUpdate(); } catch { }
             }
+        }
+    }
+
+    private void SyncActiveCameraPostEffect()
+    {
+        var p = _activePlayer;
+        if (p == null) return;
+        if (p.camAdjustment != null) { try { _camAdjLateUpdateMethod?.Invoke(p.camAdjustment, null); } catch { } }
+        if (p.postEffect != null)
+        {
+            try { _postEffectLateUpdateMethod?.Invoke(p.postEffect, null); } catch { }
+            try { _applySekaiDofMethod?.Invoke(p.postEffect, null); } catch { }
         }
     }
 
@@ -1426,6 +1832,18 @@ public class MvViewer : MonoBehaviour
     {
         _currentTime = Math.Max(0.0, Math.Min(_timelineDuration - 0.01, newTime));
         EvaluateAll(_currentTime);
+        for (int p = 0; p < _players.Count; p++)
+        {
+            var pl = _players[p];
+            if (pl == null) continue;
+            for (int c = 0; c < pl.characters.Count; c++)
+            {
+                if (pl.characters[c] != null)
+                {
+                    try { pl.characters[c].CalmDownSpringBone(); } catch { }
+                }
+            }
+        }
         if (!_paused) StartAudioAt(_currentTime);
         else if (_audioSource != null && _audioClip != null)
         {
@@ -1503,25 +1921,25 @@ public class MvViewer : MonoBehaviour
         _ffmpeg.BeginErrorReadLine();
         _ffmpegIn = _ffmpeg.StandardInput.BaseStream;
 
-        // Warm up at startSec and settle SpringBones so hair doesn't snap on mid-song start
         EvaluateAll(_renderStartSec);
-        try { _camAdjLateUpdateMethod?.Invoke(_camAdjustment, null); } catch { }
-        try { _postEffectLateUpdateMethod?.Invoke(_postEffect, null); } catch { }
-        for (int i = 0; i < _characters.Count; i++)
+        SyncActiveCameraPostEffect();
+        for (int p = 0; p < _players.Count; p++)
         {
-            if (_characters[i] != null)
+            var pl = _players[p];
+            if (pl == null) continue;
+            for (int c = 0; c < pl.characters.Count; c++)
             {
-                try { _characters[i].CalmDownSpringBone(); } catch { }
+                if (pl.characters[c] != null)
+                {
+                    try { pl.characters[c].CalmDownSpringBone(); } catch { }
+                }
             }
         }
 
-        // Attach post-LateUpdate capture hook
         var hookGo = new GameObject("RenderEndHook");
         hookGo.transform.SetParent(_root.transform, false);
         hookGo.AddComponent<RenderEndHook>().Owner = this;
     }
-
-    private double _pendingRenderTime;
 
     private void StepRenderEvaluate()
     {
@@ -1541,21 +1959,22 @@ public class MvViewer : MonoBehaviour
     {
         if (_renderFinished || _renderedFrames >= _totalRenderFrames) return;
 
-        // Also guarantee PostEffectV2 & CameraAdjustment have applied frame t even if component order varied
-        if (_camAdjustment != null) { try { _camAdjLateUpdateMethod?.Invoke(_camAdjustment, null); } catch { } }
-        if (_postEffect != null) { try { _postEffectLateUpdateMethod?.Invoke(_postEffect, null); } catch { } }
+        SyncActiveCameraPostEffect();
+        Camera activeCam = _activePlayer != null ? _activePlayer.cam : null;
+        if (activeCam == null) return;
 
         double t = _pendingRenderTime;
-
-        var prevTarget = _mainCam.targetTexture;
+        var prevTarget = activeCam.targetTexture;
         var prevActive = RenderTexture.active;
-        _mainCam.targetTexture = _recordRT;
-        _mainCam.Render();
+        activeCam.targetTexture = _recordRT;
+        activeCam.Render();
+        if (_cutInTransAlpha > 0.001f)
+            DrawTransitionOverlayToRT(_recordRT, _cutInTransColor, _cutInTransAlpha);
         RenderTexture.active = _recordRT;
         _readTex.ReadPixels(new Rect(0, 0, _recordRT.width, _recordRT.height), 0, 0, false);
         _readTex.Apply(false, false);
         RenderTexture.active = prevActive;
-        _mainCam.targetTexture = prevTarget;
+        activeCam.targetTexture = prevTarget;
 
         byte[] raw = _readTex.GetRawTextureData();
         _ffmpegIn.Write(raw, 0, raw.Length);
@@ -1574,6 +1993,36 @@ public class MvViewer : MonoBehaviour
         {
             FinishRender();
         }
+    }
+
+    private void DrawTransitionOverlayToRT(RenderTexture rt, Color col, float alpha)
+    {
+        if (alpha <= 0.001f) return;
+        if (_transitionMat == null)
+        {
+            var shader = Shader.Find("Hidden/Internal-Colored");
+            if (shader == null) return;
+            _transitionMat = new Material(shader) { hideFlags = HideFlags.HideAndDontSave };
+            _transitionMat.SetInt("_SrcBlend", (int)BlendMode.SrcAlpha);
+            _transitionMat.SetInt("_DstBlend", (int)BlendMode.OneMinusSrcAlpha);
+            _transitionMat.SetInt("_Cull", (int)CullMode.Off);
+            _transitionMat.SetInt("_ZWrite", 0);
+            _transitionMat.SetInt("_ZTest", (int)CompareFunction.Always);
+        }
+        Color drawCol = new Color(col.r, col.g, col.b, Mathf.Clamp01(alpha));
+        _transitionMat.SetColor("_Color", drawCol);
+        RenderTexture.active = rt;
+        GL.PushMatrix();
+        GL.LoadOrtho();
+        _transitionMat.SetPass(0);
+        GL.Begin(GL.QUADS);
+        GL.Color(Color.white);
+        GL.Vertex3(0f, 0f, 0f);
+        GL.Vertex3(0f, 1f, 0f);
+        GL.Vertex3(1f, 1f, 0f);
+        GL.Vertex3(1f, 0f, 0f);
+        GL.End();
+        GL.PopMatrix();
     }
 
     private void FinishRender()
@@ -1607,7 +2056,11 @@ public class MvViewer : MonoBehaviour
         }
         if (_recordRT != null)
         {
-            if (_mainCam != null && _mainCam.targetTexture == _recordRT) _mainCam.targetTexture = null;
+            for (int i = 0; i < _players.Count; i++)
+            {
+                var cam = _players[i]?.cam;
+                if (cam != null && cam.targetTexture == _recordRT) cam.targetTexture = null;
+            }
             _recordRT.Release();
             Destroy(_recordRT);
             _recordRT = null;
@@ -1621,11 +2074,20 @@ public class MvViewer : MonoBehaviour
     }
 
     // =========================================================================
-    // Interactive On-Screen HUD (Live Mode)
+    // Interactive On-Screen HUD & Cut-In Flash (Live Mode)
     // =========================================================================
     private void OnGUI()
     {
-        if (!_ready || !_showHud || _renderMode) return;
+        if (!_ready || _renderMode) return;
+
+        if (_cutInTransAlpha > 0.001f)
+        {
+            GUI.color = new Color(_cutInTransColor.r, _cutInTransColor.g, _cutInTransColor.b, Mathf.Clamp01(_cutInTransAlpha));
+            GUI.DrawTexture(new Rect(0f, 0f, Screen.width, Screen.height), Texture2D.whiteTexture);
+            GUI.color = Color.white;
+        }
+
+        if (!_showHud) return;
 
         float barH = 66f;
         float margin = 16f;
@@ -1639,9 +2101,9 @@ public class MvViewer : MonoBehaviour
         float x = margin + 12f;
         float y = barY + 8f;
 
-        // Top row: Title, time, FPS, buttons
+        string cutTag = (_activePlayer != null && _activePlayer.isCutIn) ? $" [CUT-IN {_activePlayer.mvId}]" : "";
         string timeStr = $"{FormatTime(_currentTime)} / {FormatTime(_timelineDuration)}";
-        GUI.Label(new Rect(x, y, 420f, 22f), $"<b>{_cfg.mvId} — {_cfg.title}</b>   |   {timeStr}   |   {_fpsSmooth:F0} fps");
+        GUI.Label(new Rect(x, y, 480f, 22f), $"<b>{_cfg.mvId} — {_cfg.title}{cutTag}</b>   |   {timeStr}   |   {_fpsSmooth:F0} fps");
 
         float bx = margin + barW - 360f;
         if (GUI.Button(new Rect(bx, y, 76f, 24f), _paused ? "Play" : "Pause")) TogglePause();
@@ -1654,7 +2116,6 @@ public class MvViewer : MonoBehaviour
         }
         if (GUI.Button(new Rect(bx + 270f, y, 76f, 24f), "Hide [H]")) _showHud = false;
 
-        // Bottom row: timeline scrub slider
         float sliderVal = (float)_currentTime;
         float newVal = GUI.HorizontalSlider(new Rect(x, barY + 38f, barW - 24f, 20f), sliderVal, 0f, (float)Math.Max(0.1, _timelineDuration));
         if (Math.Abs(newVal - sliderVal) > 0.05f)
@@ -1706,7 +2167,6 @@ public class MvViewer : MonoBehaviour
             tex = AssetDatabase.LoadAssetAtPath<Texture2D>(folderPath + stem.ToLowerInvariant() + ext);
             if (tex != null) return tex;
         }
-        // Fallback: search folder for matching stem case-insensitively
         string trimmed = folderPath.TrimEnd('/');
         if (AssetDatabase.IsValidFolder(trimmed))
         {

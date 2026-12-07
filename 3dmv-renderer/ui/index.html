@@ -70,10 +70,6 @@
         <section class="stage-hero">
           <div class="stage-hero-top">
             <div class="stage-title-wrap">
-              <div class="stage-id-line">
-                <span id="mvIdTag" class="id-pill">0000</span>
-                <span id="mvStageSpec" class="spec-line">Select a 3DMV from the library</span>
-              </div>
               <h1 id="mvTitleHeading" class="mv-heading">Loading catalog...</h1>
               <div id="mvComposer" class="mv-composer"></div>
             </div>
@@ -85,6 +81,10 @@
                 <label class="check-chip" title="Mute audio in Live mode and omit audio in MP4">
                   <input id="muteToggle" type="checkbox" />
                   <span>Mute</span>
+                </label>
+                <label id="cutInWrap" class="check-chip hidden" title="Play Another 3DMV Cut-In scenes during this 3DMV">
+                  <input id="cutInToggle" type="checkbox" />
+                  <span>Cut-In</span>
                 </label>
               </div>
             </div>
@@ -123,39 +123,19 @@
         <section id="slotGrid" class="slot-grid" aria-label="Position and costume assignments"></section>
       </main>
 
-      <!-- Right Inspector: On-Demand Assets, Big Export CTA & Recent Renders -->
+      <!-- Right Inspector: Assets Status, Big Export CTA & Recent Renders -->
       <aside class="rail-inspector">
         <section class="insp-section">
           <div class="insp-head">
-            <span class="eyebrow">ON-DEMAND ASSETS</span>
+            <span class="eyebrow">3DMV ASSETS</span>
             <span id="assetBadge" class="status-pill pill-warn">Checking</span>
           </div>
 
-          <div class="stat-grid">
-            <div class="stat-cell">
-              <span class="stat-k">Required</span>
-              <strong id="statTotalBundles" class="stat-v">-</strong>
-            </div>
-            <div class="stat-cell">
-              <span class="stat-k">Missing</span>
-              <strong id="statMissingBundles" class="stat-v">-</strong>
-            </div>
-            <div class="stat-cell">
-              <span class="stat-k">To Sync</span>
-              <strong id="statUnsyncedBundles" class="stat-v">-</strong>
-            </div>
-            <div class="stat-cell">
-              <span class="stat-k">Download</span>
-              <strong id="statMissingSize" class="stat-v">-</strong>
-            </div>
-          </div>
+          <div id="assetAlertText" class="asset-status-msg">Checking local assets...</div>
 
-          <div class="insp-actions">
-            <button id="btnDownloadSync" class="btn btn-primary btn-full" type="button" disabled>Download &amp; Sync Missing</button>
-            <button id="btnRefreshIndex" class="btn btn-ghost btn-full" type="button">Refresh JP CDN Index</button>
+          <div id="assetDownloadRow" class="insp-actions hidden">
+            <button id="btnDownloadSync" class="btn btn-primary btn-full" type="button" disabled>Download</button>
           </div>
-
-          <div id="missingListPreview" class="missing-preview"></div>
         </section>
 
         <!-- Primary Export Action (settings live inside Settings modal) -->
@@ -223,6 +203,20 @@
       </div>
 
       <div id="costumeList" class="costume-list"></div>
+
+      <div id="costumeVariantOverlay" class="variant-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="variantModalTitle">
+        <div id="variantBackdrop" class="variant-backdrop"></div>
+        <div class="variant-box">
+          <div class="variant-head">
+            <div class="variant-head-copy">
+              <div id="variantAssetMeta" class="variant-asset-meta"></div>
+              <h3 id="variantModalTitle">Choose Color Variant</h3>
+            </div>
+            <button id="btnCloseVariant" class="btn btn-xs btn-ghost" type="button">Close</button>
+          </div>
+          <div id="variantGrid" class="variant-grid"></div>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -291,6 +285,40 @@
             <div class="hotkey-row"><kbd>Esc</kbd><span>Close studio dialogs</span></div>
           </div>
         </section>
+
+        <section class="settings-group">
+          <div class="eyebrow">LIBRARY CATALOG</div>
+          <div class="settings-action-row">
+            <span class="cdn-note">Check the JP CDN for newly added songs or costume bundles.</span>
+            <button id="btnRefreshIndex" class="btn btn-sm btn-ghost" type="button">Refresh Index</button>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <!-- Download Confirmation Dialog -->
+  <div id="downloadModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="downloadModalTitle">
+    <div class="modal-backdrop" id="downloadModalBackdrop"></div>
+    <div class="modal-box modal-box-sm">
+      <div class="modal-head">
+        <div>
+          <span class="eyebrow">3DMV DOWNLOAD</span>
+          <h2 id="downloadModalTitle">Download Assets</h2>
+        </div>
+        <button id="btnCloseDownloadModal" class="btn btn-xs btn-ghost" type="button">Close</button>
+      </div>
+      <div class="download-modal-body">
+        <div id="dlModalSong" class="dl-song-name">Selected 3DMV</div>
+        <div class="dl-size-box">
+          <span class="dl-size-label">Download size</span>
+          <strong id="dlModalSize" class="dl-size-value">0 MB</strong>
+        </div>
+        <p id="dlModalDesc" class="dl-desc">Missing files for this 3DMV and selected outfits will be downloaded and prepared on your computer.</p>
+        <div class="dl-actions">
+          <button id="btnCancelDownload" class="btn btn-ghost" type="button">Cancel</button>
+          <button id="btnConfirmDownload" class="btn btn-primary" type="button">Download</button>
+        </div>
       </div>
     </div>
   </div>

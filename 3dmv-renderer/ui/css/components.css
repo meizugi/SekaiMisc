@@ -162,22 +162,11 @@
 }
 
 .mono-count,
-.mono-muted,
-.spec-line {
+.mono-muted {
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
-}
-
-.id-pill {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 600;
-  padding: 2px 7px;
-  background: var(--sekai-teal);
-  color: var(--sekai-teal-ink);
-  clip-path: polygon(0 0, calc(100% - 4px) 0, 100% 4px, 100% 100%, 4px 100%, 0 calc(100% - 4px));
 }
 
 .check-chip {
@@ -567,32 +556,25 @@
   color: var(--sekai-sky);
 }
 
-.stat-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px;
+.pill-danger {
+  background: var(--sekai-rose-soft);
+  color: var(--sekai-rose);
 }
 
-.stat-cell {
-  background: var(--surface-2);
-  border: 1px solid var(--line);
-  border-radius: var(--r-sm);
-  padding: 7px 9px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.stat-k {
-  font-size: 10.5px;
+.asset-status-msg {
+  font-size: 12.5px;
+  line-height: 1.4;
   color: var(--muted);
 }
 
-.stat-v {
-  font-family: var(--font-mono);
-  font-size: 13.5px;
+.asset-status-msg.is-ok {
+  color: var(--sekai-teal);
   font-weight: 600;
-  font-variant-numeric: tabular-nums;
+}
+
+.asset-status-msg.is-missing {
+  color: var(--sekai-rose);
+  font-weight: 600;
 }
 
 .insp-actions {
@@ -604,17 +586,6 @@
 .cdn-note {
   font-size: 11px;
   color: var(--muted);
-}
-
-.missing-preview {
-  max-height: 76px;
-  overflow-y: auto;
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  line-height: 1.45;
-  color: var(--muted);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
 }
 
 .export-spec-row {

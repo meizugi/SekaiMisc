@@ -142,6 +142,8 @@ class DesktopApi:
         if not default_vocal and vocals:
             default_vocal = vocals[0]["assetbundleName"]
 
+        has_cutin = bool(mv_data.get("cutInChildIds")) and f"live_pv/timeline/{mv_id}/cutin" in self.catalog.bundle_sizes
+
         return {
             "ok": True,
             "mvId": mv_id,
@@ -150,15 +152,30 @@ class DesktopApi:
             "fillerSec": float(m.get("fillerSec", 0.0) or 0.0),
             "durationEst": float(m.get("secForMusicScoreMaker", 120.0) or 120.0),
             "jacketAsset": m.get("assetbundleName") or "",
+            "hasCutIn": has_cutin,
             "mvData": mv_data,
             "vocals": vocals,
             "defaultVocal": default_vocal,
         }
 
-    def get_char_costumes(self, character_id: int, search: str = "", limit: int = 200) -> dict[str, Any]:
+    def get_char_costumes(self, character_id: int, search: str = "", limit: int = 0) -> dict[str, Any]:
         self.catalog.load()
         res = self.catalog.search_costumes(character_id, search, limit)
-        thumbs = [it["thumb"] for tab in ("body", "hair", "head") for it in res.get(tab, ()) if it.get("thumb")]
+        # Pre-warm first 60 unique base costumes per tab so the initial grouped view renders immediately
+        thumbs: list[str] = []
+        for tab in ("body", "hair", "head"):
+            seen_assets: set[str] = set()
+            for it in res.get(tab, ()):
+                t = it.get("thumb")
+                if not t:
+                    continue
+                ab = it.get("assetName") or t
+                if ab in seen_assets:
+                    continue
+                seen_assets.add(ab)
+                thumbs.append(t)
+                if len(seen_assets) >= 60:
+                    break
         thumbnail_store.ensure_costume_thumbs(thumbs)
         return res
 
@@ -189,10 +206,10 @@ class DesktopApi:
             "faceThumb": face_thumb,
         }
 
-    def check_assets(self, mv_id: str, slots: list[dict[str, Any]], vocal_ab: str = "") -> dict[str, Any]:
+    def check_assets(self, mv_id: str, slots: list[dict[str, Any]], vocal_ab: str = "", enable_cutin: bool = False) -> dict[str, Any]:
         self.catalog.load()
         vocal_bundle = f"music/long/{vocal_ab}" if vocal_ab else None
-        req = self.catalog.collect_mv_bundles(mv_id, slots, vocal_bundle)
+        req = self.catalog.collect_mv_bundles(mv_id, slots, vocal_bundle, enable_cutin=bool(enable_cutin))
         unsynced = get_unsynced_bundles(req["all"])
         disk = compute_disk_stats()
         return {
@@ -208,7 +225,7 @@ class DesktopApi:
             "downloadedBytes": disk["downloadedBytes"],
         }
 
-    def download_and_sync(self, mv_id: str, slots: list[dict[str, Any]], vocal_ab: str = "") -> dict[str, Any]:
+    def download_and_sync(self, mv_id: str, slots: list[dict[str, Any]], vocal_ab: str = "", enable_cutin: bool = False) -> dict[str, Any]:
         with self._lock:
             if self._busy:
                 return {"ok": False, "error": "Another operation is already running."}
@@ -217,7 +234,7 @@ class DesktopApi:
         try:
             self.catalog.load()
             vocal_bundle = f"music/long/{vocal_ab}" if vocal_ab else None
-            req = self.catalog.collect_mv_bundles(mv_id, slots, vocal_bundle)
+            req = self.catalog.collect_mv_bundles(mv_id, slots, vocal_bundle, enable_cutin=bool(enable_cutin))
             dl_res = download_bundles(req["all"], on_progress=self._emit_progress, workers=8, cancel_event=self._cancel_event)
             if dl_res.get("cancelled"):
                 self._emit_progress({"stage": "idle", "percent": 0, "message": "Download cancelled."})
@@ -254,16 +271,28 @@ class DesktopApi:
             with self._lock:
                 self._busy = False
 
+    def _resolve_cutin_run_opts(self, mv_id: str, enable_cutin: bool) -> dict[str, Any]:
+        if not enable_cutin:
+            return {"enableCutIn": False, "cutInChildIds": [], "officialSlotCharIds": []}
+        mv_data = self.catalog.read_mv_data(mv_id) or {}
+        return {
+            "enableCutIn": bool(mv_data.get("cutInChildIds")),
+            "cutInChildIds": mv_data.get("cutInChildIds") or [],
+            "officialSlotCharIds": [int(s["characterId"]) for s in (mv_data.get("slots") or [])],
+        }
+
     def launch_live(self, payload: dict[str, Any]) -> dict[str, Any]:
         mv_id = str(payload["mvId"])
         slots = self._enrich_slots(list(payload["slots"]))
         vocal_ab = str(payload.get("vocalAssetName") or "")
-        check = self.check_assets(mv_id, slots, vocal_ab)
+        enable_cutin = bool(payload.get("enableCutIn", False))
+        check = self.check_assets(mv_id, slots, vocal_ab, enable_cutin=enable_cutin)
         if not check["readyToPlay"]:
-            dl = self.download_and_sync(mv_id, slots, vocal_ab)
+            dl = self.download_and_sync(mv_id, slots, vocal_ab, enable_cutin=enable_cutin)
             if not dl.get("ok"):
                 return dl
 
+        cutin_opts = self._resolve_cutin_run_opts(mv_id, enable_cutin)
         cfg = write_mv_config(
             mv_id=mv_id,
             title=str(payload.get("title") or f"MV {mv_id}"),
@@ -272,7 +301,10 @@ class DesktopApi:
             vocal_assetbundle_name=vocal_ab or None,
             mute_audio=bool(payload.get("muteAudio", False)),
             mode="live",
-            export_opts={"enableSpringBones": bool(payload.get("enableSpringBones", True))},
+            export_opts={
+                "enableSpringBones": bool(payload.get("enableSpringBones", True)),
+                **cutin_opts,
+            },
         )
         res = self.runner.launch_live(on_progress=self._emit_progress)
         return {"ok": True, "runner": res, "config": cfg}
@@ -287,10 +319,11 @@ class DesktopApi:
             mv_id = str(payload["mvId"])
             slots = self._enrich_slots(list(payload["slots"]))
             vocal_ab = str(payload.get("vocalAssetName") or "")
+            enable_cutin = bool(payload.get("enableCutIn", False))
 
             self.catalog.load()
             vocal_bundle = f"music/long/{vocal_ab}" if vocal_ab else None
-            req = self.catalog.collect_mv_bundles(mv_id, slots, vocal_bundle)
+            req = self.catalog.collect_mv_bundles(mv_id, slots, vocal_bundle, enable_cutin=enable_cutin)
             if req["missingCount"] > 0:
                 dl = download_bundles(req["all"], on_progress=self._emit_progress, workers=8, cancel_event=self._cancel_event)
                 if dl.get("cancelled"):
@@ -298,6 +331,7 @@ class DesktopApi:
                     return {"ok": False, "cancelled": True, "error": "Export cancelled during download."}
             sync_bundles_to_unity(req["all"], req["all"], on_progress=self._emit_progress)
 
+            cutin_opts = self._resolve_cutin_run_opts(mv_id, enable_cutin)
             cfg = write_mv_config(
                 mv_id=mv_id,
                 title=str(payload.get("title") or f"MV {mv_id}"),
@@ -314,6 +348,7 @@ class DesktopApi:
                     "startSec": float(payload.get("startSec", 0.0) or 0.0),
                     "maxDurationSec": float(payload.get("maxDurationSec", 0.0) or 0.0),
                     "enableSpringBones": bool(payload.get("enableSpringBones", True)),
+                    **cutin_opts,
                 },
             )
             res = self.runner.render_mp4(cfg["outputMp4Path"], on_progress=self._emit_progress)

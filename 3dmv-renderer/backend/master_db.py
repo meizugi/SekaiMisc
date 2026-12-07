@@ -92,8 +92,9 @@ class MasterCatalog:
         mv_id: str,
         slots: list[dict[str, Any]],
         vocal_bundle: str | None = None,
+        enable_cutin: bool = False,
     ) -> dict[str, Any]:
-        return self.mvs.collect_mv_bundles(mv_id, slots, vocal_bundle)
+        return self.mvs.collect_mv_bundles(mv_id, slots, vocal_bundle, enable_cutin=enable_cutin)
 
-    def search_costumes(self, character_id: int, search: str = "", limit: int = 200) -> dict[str, Any]:
+    def search_costumes(self, character_id: int, search: str = "", limit: int = 0) -> dict[str, Any]:
         return self.costumes.search_for_char(character_id, search, limit)

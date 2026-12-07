@@ -72,11 +72,13 @@
       state.swapSourceIdx = null;
       S.updateSwapBanner();
 
-      $("mvIdTag").textContent = res.mvId;
       $("mvTitleHeading").textContent = res.title;
       $("mvComposer").textContent = res.composer || "Project SEKAI 3DMV";
-      $("mvStageSpec").textContent =
-        `${res.mvData.slotCount} positions · Stage ${String(res.mvData.stageId).padStart(4, "0")} · Lead-in ${res.fillerSec.toFixed(2)}s`;
+
+      const cutInWrap = $("cutInWrap");
+      const cutInToggle = $("cutInToggle");
+      if (cutInToggle) cutInToggle.checked = false;
+      if (cutInWrap) cutInWrap.classList.toggle("hidden", !res.hasCutIn);
 
       const vsel = $("vocalSelect");
       vsel.innerHTML = "";

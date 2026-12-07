@@ -62,6 +62,9 @@ def write_mv_config(
         "maxDurationSec": float(exp.get("maxDurationSec", 0.0)),
         "startSec": float(exp.get("startSec", 0.0)),
         "enableSpringBones": bool(exp.get("enableSpringBones", True)),
+        "enableCutIn": bool(exp.get("enableCutIn", False)),
+        "cutInChildIds": [str(x) for x in (exp.get("cutInChildIds") or [])],
+        "officialSlotCharIds": [int(x) for x in (exp.get("officialSlotCharIds") or [])],
         "outputMp4Path": out_mp4,
         "slots": [
             {

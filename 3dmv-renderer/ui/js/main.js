@@ -4,36 +4,65 @@
   const S = window.Studio;
   const { state, $, apiCall, fmtBytes, setProgress, setBusy } = S;
 
+  function isCutInChecked() {
+    return Boolean(state.currentMv && state.currentMv.hasCutIn && $("cutInToggle") && $("cutInToggle").checked);
+  }
+
   async function refreshAssetCheck() {
     if (!state.currentMv) return;
     const vocal = $("vocalSelect").value || "";
-    const res = await apiCall("check_assets", state.currentMv.mvId, state.slots, vocal);
+    const res = await apiCall("check_assets", state.currentMv.mvId, state.slots, vocal, isCutInChecked());
     if (!res.ok) return;
 
-    $("statTotalBundles").textContent = String(res.totalCount);
-    $("statMissingBundles").textContent = String(res.missingCount);
-    $("statUnsyncedBundles").textContent = String(res.unsyncedCount);
-    $("statMissingSize").textContent = fmtBytes(res.missingBytes);
+    state.lastAssetCheck = res;
     if (typeof res.downloadedBytes === "number") {
       $("cacheDiskBadge").textContent = `${fmtBytes(res.downloadedBytes)} cached`;
     }
 
     const badge = $("assetBadge");
+    const alertText = $("assetAlertText");
+    const downloadRow = $("assetDownloadRow");
+    const downloadBtn = $("btnDownloadSync");
+
     if (res.readyToPlay) {
       badge.className = "status-pill pill-ok";
-      badge.textContent = "READY";
-    } else if (res.missingCount > 0) {
-      badge.className = "status-pill pill-warn";
-      badge.textContent = `${res.missingCount} MISSING`;
+      badge.textContent = "Ready";
+      alertText.className = "asset-status-msg is-ok";
+      alertText.textContent = "Ready on this computer.";
+      downloadRow.classList.add("hidden");
+      downloadBtn.disabled = true;
     } else {
-      badge.className = "status-pill pill-sky";
-      badge.textContent = `${res.unsyncedCount} TO SYNC`;
+      badge.className = "status-pill pill-danger";
+      badge.textContent = "Missing";
+      alertText.className = "asset-status-msg is-missing";
+      alertText.textContent =
+        res.missingCount > 0
+          ? "Missing assets for this 3DMV."
+          : "Assets cached, needs setup for this 3DMV.";
+      downloadRow.classList.remove("hidden");
+      downloadBtn.disabled = state.busy;
+      downloadBtn.textContent = "Download";
     }
+  }
 
-    $("missingListPreview").textContent =
-      res.missing && res.missing.length > 0
-        ? res.missing.join("\n")
-        : "All bundles for this lineup are cached locally.";
+  function openDownloadModal() {
+    if (!state.currentMv || state.busy) return;
+    const check = state.lastAssetCheck || {};
+    const bytes = Math.max(0, Number(check.missingBytes || 0));
+    const sizeText = bytes > 0 ? `${(bytes / (1024 * 1024)).toFixed(bytes >= 10 * 1024 * 1024 ? 1 : 2)} MB` : "0 MB (local setup)";
+
+    $("dlModalSong").textContent = state.currentMv.title || `MV ${state.currentMv.mvId}`;
+    $("dlModalSize").textContent = sizeText;
+    $("dlModalDesc").textContent =
+      bytes > 0
+        ? "Missing files for this 3DMV and selected outfits will be downloaded and prepared on your computer."
+        : "Files are already cached on disk and only need to be prepared for playback.";
+    $("btnConfirmDownload").textContent = bytes > 0 ? `Download (${sizeText})` : "Prepare Assets";
+    $("downloadModal").classList.remove("hidden");
+  }
+
+  function closeDownloadModal() {
+    $("downloadModal").classList.add("hidden");
   }
 
   function renderRendersList(renders) {
@@ -70,6 +99,7 @@
       fillerSec: state.currentMv.fillerSec,
       vocalAssetName: $("vocalSelect").value || "",
       muteAudio: $("muteToggle").checked,
+      enableCutIn: isCutInChecked(),
       slots: state.slots,
       width: w || 1920,
       height: h || 1080,
@@ -119,12 +149,19 @@
 
   function wireActions() {
     $("vocalSelect").addEventListener("change", refreshAssetCheck);
+    $("cutInToggle").addEventListener("change", refreshAssetCheck);
 
-    $("btnDownloadSync").addEventListener("click", async () => {
-      if (!state.currentMv) return;
+    $("btnDownloadSync").addEventListener("click", openDownloadModal);
+    $("btnCloseDownloadModal").addEventListener("click", closeDownloadModal);
+    $("btnCancelDownload").addEventListener("click", closeDownloadModal);
+    $("downloadModalBackdrop").addEventListener("click", closeDownloadModal);
+
+    $("btnConfirmDownload").addEventListener("click", async () => {
+      if (!state.currentMv || state.busy) return;
+      closeDownloadModal();
       setBusy(true);
       try {
-        const res = await apiCall("download_and_sync", state.currentMv.mvId, state.slots, $("vocalSelect").value || "");
+        const res = await apiCall("download_and_sync", state.currentMv.mvId, state.slots, $("vocalSelect").value || "", isCutInChecked());
         if (!res.ok) setProgress(0, `Error: ${res.error}`);
         await refreshAssetCheck();
       } finally {
@@ -133,6 +170,7 @@
     });
 
     $("btnRefreshIndex").addEventListener("click", async () => {
+      S.closeSettingsModal?.();
       setBusy(true);
       try {
         const res = await apiCall("refresh_cdn_index");
@@ -177,9 +215,17 @@
 
     window.addEventListener("keydown", (ev) => {
       if (ev.key === "Escape") {
-        $("costumeModal").classList.add("hidden");
+        const varOverlay = $("costumeVariantOverlay");
+        if (varOverlay && !varOverlay.classList.contains("hidden")) {
+          if (S.closeVariantOverlay) S.closeVariantOverlay();
+          else varOverlay.classList.add("hidden");
+          return;
+        }
+        if (S.closeCostumeModal) S.closeCostumeModal();
+        else $("costumeModal").classList.add("hidden");
         $("settingsModal").classList.add("hidden");
         $("presetModal").classList.add("hidden");
+        $("downloadModal").classList.add("hidden");
       }
     });
   }

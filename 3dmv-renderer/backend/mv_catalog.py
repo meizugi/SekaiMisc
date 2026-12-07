@@ -162,12 +162,21 @@ class MvCatalog:
         for b in mv_bundles:
             mv_id = b.split("/")[-1]
             music_id = int(mv_id) if mv_id.isdigit() else -1
-            m = self.musics.get(music_id, {})
+            m = self.musics.get(music_id)
+            if not m:
+                continue
             tl_bundles = [
                 f"live_pv/timeline/{mv_id}/{t}"
                 for t in ("character", "camera", "stage", "effect", "light", "penlight")
                 if f"live_pv/timeline/{mv_id}/{t}" in sizes
             ]
+            has_cutin = (
+                f"live_pv/timeline/{mv_id}/cutin" in sizes
+                and (
+                    f"live_pv/mv_data/1{mv_id}0" in sizes
+                    or f"live_pv/mv_data/2{mv_id}0" in sizes
+                )
+            )
             mvs.append(
                 {
                     "mvId": mv_id,
@@ -181,6 +190,7 @@ class MvCatalog:
                     "timelineBytes": sum(sizes.get(tb, 0) for tb in tl_bundles),
                     "mvDataDownloaded": b in local,
                     "timelinesDownloaded": bool(tl_bundles) and all(tb in local for tb in tl_bundles),
+                    "hasCutIn": has_cutin,
                     "vocals": self.vocals_by_music.get(music_id, []),
                     "featured": mv_id in ("0730", "0585"),
                 }
@@ -282,12 +292,19 @@ class MvCatalog:
             )
             cam_info = tree.get("cameraInfo", {})
             post_info = tree.get("postEffectInfo", {})
+            cutin_info = tree.get("cutinInfo") or {}
+            child_ids = [
+                f"{int(cid):06d}"
+                for cid in (cutin_info.get("ChildIds") or [])
+                if int(cid) > 0
+            ]
             return {
                 "mvId": mv_id,
                 "slotCount": len(slots),
                 "slots": slots,
                 "stageId": int(stage_info.get("id", 0) or 0),
                 "overrideTexture": bool(stage_info.get("overrideTexture", 0)),
+                "inheritStage": bool(stage_info.get("inheritStage", 0)),
                 "stageDecorationIds": stage_decos,
                 "musicItemIds": music_item_ids,
                 "penlightId": int((stage_info.get("penlightInfo") or {}).get("id", 0) or 0),
@@ -300,70 +317,95 @@ class MvCatalog:
                 "hasCameraDecoration": bool(cam_info.get("hasCameraDecoration", 0)),
                 "useSubCamera": bool(cam_info.get("useSubCamera", 0)),
                 "enableMeshFlarePara": bool(post_info.get("enableMeshFlarePara", 0)),
+                "cutInChildIds": child_ids,
             }
         return None
 
-    def collect_mv_bundles(
-        self,
-        mv_id: str,
-        slots: list[dict[str, Any]],
-        vocal_bundle: str | None = None,
-    ) -> dict[str, Any]:
-        """Compute all required bundles + transitive dependencies for an MV setup."""
+    def _add_mv_scene_roots(self, mv_id: str, mv_data: dict[str, Any] | None, roots: list[str]) -> None:
         sizes = self._ab.sizes
-        roots: list[str] = list(BASE_SHADER_BUNDLES)
         roots.append(f"live_pv/mv_data/{mv_id}")
         for tl in ("character", "camera", "stage", "effect", "light", "penlight"):
             b = f"live_pv/timeline/{mv_id}/{tl}"
             if b in sizes:
                 roots.append(b)
 
+        if not mv_data:
+            return
+        if mv_data["stageId"] > 0 and not mv_data.get("skipBaseStageLoad"):
+            roots.append(f"live_pv/model/stage/{mv_data['stageId']:04d}")
+        for did in mv_data["stageDecorationIds"]:
+            roots.append(f"live_pv/model/stage_decoration/{did:04d}")
+        if mv_data.get("overrideTexture"):
+            b = f"live_pv/model/stage_override_texture/{mv_id}"
+            if b in sizes:
+                roots.append(b)
+        for mid in mv_data.get("musicItemIds", []):
+            b = f"live_pv/model/music_item/{mid:04d}"
+            if b in sizes:
+                roots.append(b)
+        if mv_data["penlightId"] > 0:
+            b = f"live_pv/model/penlight/{mv_data['penlightId']:04d}"
+            if b in sizes:
+                roots.append(b)
+        if mv_data["hasCameraDecoration"]:
+            b = f"live_pv/model/camera_decoration/{mv_id}"
+            if b in sizes:
+                roots.append(b)
+        if mv_data["enableMeshFlarePara"]:
+            for b in (
+                "live_pv/model/mesh_flare_para/common",
+                f"live_pv/model/mesh_flare_para/textures/{mv_id}",
+            ):
+                if b in sizes:
+                    roots.append(b)
+        if mv_data.get("enableHeightFog"):
+            b = f"live_pv/model/height_fog/{mv_id}"
+            if b in sizes:
+                roots.append(b)
+        if mv_data.get("enableLensFlare"):
+            for b in (
+                "live_pv/model/sekai_lens_flare/presets/mega_presets/mega_atlas",
+                "live_pv/model/sekai_lens_flare/presets/mega_presets/flare_presets",
+                "live_pv/model/sekai_lens_flare/presets/controlgroup_lensflare_presets",
+                f"live_pv/model/sekai_lens_flare/{mv_id}",
+            ):
+                if b in sizes:
+                    roots.append(b)
+        if mv_data.get("enableWaterCaustics"):
+            b = "live_pv/model/water_caustics"
+            if b in sizes:
+                roots.append(b)
+
+    def collect_mv_bundles(
+        self,
+        mv_id: str,
+        slots: list[dict[str, Any]],
+        vocal_bundle: str | None = None,
+        enable_cutin: bool = False,
+    ) -> dict[str, Any]:
+        """Compute all required bundles + transitive dependencies for an MV setup."""
+        sizes = self._ab.sizes
+        roots: list[str] = list(BASE_SHADER_BUNDLES)
         mv_data = self.read_mv_data(mv_id)
-        if mv_data:
-            if mv_data["stageId"] > 0 and not mv_data.get("skipBaseStageLoad"):
-                roots.append(f"live_pv/model/stage/{mv_data['stageId']:04d}")
-            for did in mv_data["stageDecorationIds"]:
-                roots.append(f"live_pv/model/stage_decoration/{did:04d}")
-            if mv_data.get("overrideTexture"):
-                b = f"live_pv/model/stage_override_texture/{mv_id}"
-                if b in sizes:
-                    roots.append(b)
-            for mid in mv_data.get("musicItemIds", []):
-                b = f"live_pv/model/music_item/{mid:04d}"
-                if b in sizes:
-                    roots.append(b)
-            if mv_data["penlightId"] > 0:
-                b = f"live_pv/model/penlight/{mv_data['penlightId']:04d}"
-                if b in sizes:
-                    roots.append(b)
-            if mv_data["hasCameraDecoration"]:
-                b = f"live_pv/model/camera_decoration/{mv_id}"
-                if b in sizes:
-                    roots.append(b)
-            if mv_data["enableMeshFlarePara"]:
-                for b in (
-                    "live_pv/model/mesh_flare_para/common",
-                    f"live_pv/model/mesh_flare_para/textures/{mv_id}",
-                ):
-                    if b in sizes:
-                        roots.append(b)
-            if mv_data.get("enableHeightFog"):
-                b = f"live_pv/model/height_fog/{mv_id}"
-                if b in sizes:
-                    roots.append(b)
-            if mv_data.get("enableLensFlare"):
-                for b in (
-                    "live_pv/model/sekai_lens_flare/presets/mega_presets/mega_atlas",
-                    "live_pv/model/sekai_lens_flare/presets/mega_presets/flare_presets",
-                    "live_pv/model/sekai_lens_flare/presets/controlgroup_lensflare_presets",
-                    f"live_pv/model/sekai_lens_flare/{mv_id}",
-                ):
-                    if b in sizes:
-                        roots.append(b)
-            if mv_data.get("enableWaterCaustics"):
-                b = "live_pv/model/water_caustics"
-                if b in sizes:
-                    roots.append(b)
+        self._add_mv_scene_roots(mv_id, mv_data, roots)
+
+        if enable_cutin and mv_data and mv_data.get("cutInChildIds"):
+            cutin_tl = f"live_pv/timeline/{mv_id}/cutin"
+            if cutin_tl in sizes:
+                roots.append(cutin_tl)
+            child_ids = mv_data["cutInChildIds"]
+            missing_child_meta = [
+                f"live_pv/mv_data/{cid}"
+                for cid in child_ids
+                if not (BUNDLES_DIR / "live_pv" / "mv_data" / cid).is_file() and f"live_pv/mv_data/{cid}" in sizes
+            ]
+            if missing_child_meta:
+                from .downloader import download_bundles
+
+                download_bundles(missing_child_meta, workers=4)
+            for cid in child_ids:
+                child_mv = self.read_mv_data(cid)
+                self._add_mv_scene_roots(cid, child_mv, roots)
 
         for s in slots:
             cid = int(s["characterId"])
