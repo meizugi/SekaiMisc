@@ -19,6 +19,8 @@ from .config import (
     OUTPUT_DIR,
     UNITY_PROJECT_DIR,
     ensure_dirs,
+    find_ffmpeg_exe,
+    find_standalone_player,
 )
 
 ProgressCallback = Callable[[dict], None]
@@ -33,6 +35,7 @@ def write_mv_config(
     mute_audio: bool,
     mode: str,
     export_opts: dict[str, Any] | None = None,
+    bundle_files: list[str] | None = None,
 ) -> dict[str, Any]:
     """Decode song audio (if requested) and write data/mv_config.json for Unity."""
     ensure_dirs()
@@ -62,9 +65,12 @@ def write_mv_config(
         "maxDurationSec": float(exp.get("maxDurationSec", 0.0)),
         "startSec": float(exp.get("startSec", 0.0)),
         "enableSpringBones": bool(exp.get("enableSpringBones", True)),
+        "enableDof": bool(exp.get("enableDof", False)),
         "enableCutIn": bool(exp.get("enableCutIn", False)),
         "cutInChildIds": [str(x) for x in (exp.get("cutInChildIds") or [])],
         "officialSlotCharIds": [int(x) for x in (exp.get("officialSlotCharIds") or [])],
+        "bundleFiles": [str(Path(p).resolve()) for p in (bundle_files or []) if Path(p).is_file()],
+        "ffmpegPath": find_ffmpeg_exe(),
         "outputMp4Path": out_mp4,
         "slots": [
             {
@@ -119,47 +125,59 @@ class UnityRunner:
             return False
 
     def launch_live(self, on_progress: ProgressCallback | None = None) -> dict[str, Any]:
-        """Launch Unity Editor with -force-glcore directly into maximized Play Mode."""
-        if not DEFAULT_UNITY_EXE.is_file():
-            raise FileNotFoundError(f"Unity Editor not found at {DEFAULT_UNITY_EXE}")
-        if not (UNITY_PROJECT_DIR / "Assets").is_dir():
-            raise FileNotFoundError(f"Unity project not initialized at {UNITY_PROJECT_DIR}")
+        """Launch standalone SekaiMvPlayer.exe (preferred) or Unity Editor in Live mode."""
+        player_exe = find_standalone_player()
+        if player_exe is None:
+            if not DEFAULT_UNITY_EXE.is_file():
+                raise FileNotFoundError(f"Neither standalone SekaiMvPlayer.exe nor Unity Editor ({DEFAULT_UNITY_EXE}) found.")
+            if not (UNITY_PROJECT_DIR / "Assets").is_dir():
+                raise FileNotFoundError(f"Unity project not initialized at {UNITY_PROJECT_DIR}")
 
         self.stop()
         log_path = DATA_DIR / "unity_live.log"
         env = os.environ.copy()
         env["SEKAI_MV_CONFIG"] = str(CONFIG_PATH.resolve())
 
-        cmd = [
-            str(DEFAULT_UNITY_EXE),
-            "-projectPath",
-            str(UNITY_PROJECT_DIR),
-            "-force-glcore",
-            "-executeMethod",
-            "BuildMvScene.LaunchLive",
-            "-logFile",
-            str(log_path),
-        ]
+        if player_exe is not None:
+            cmd = [
+                str(player_exe),
+                "-force-glcore",
+                "-logFile",
+                str(log_path),
+            ]
+        else:
+            cmd = [
+                str(DEFAULT_UNITY_EXE),
+                "-projectPath",
+                str(UNITY_PROJECT_DIR),
+                "-force-glcore",
+                "-executeMethod",
+                "BuildMvScene.LaunchLive",
+                "-logFile",
+                str(log_path),
+            ]
         if on_progress:
-            on_progress({"stage": "live", "percent": 50, "message": "Launching Unity 3DMV live window..."})
+            on_progress({"stage": "live", "percent": 50, "message": "Launching 3DMV live window..."})
 
         proc = subprocess.Popen(cmd, env=env)
         with self._lock:
             self._proc = proc
         if on_progress:
-            on_progress({"stage": "live", "percent": 100, "message": f"Unity live viewer started (PID {proc.pid})."})
-        return {"ok": True, "pid": proc.pid, "logPath": str(log_path)}
+            on_progress({"stage": "live", "percent": 100, "message": f"3DMV live viewer started (PID {proc.pid})."})
+        return {"ok": True, "pid": proc.pid, "logPath": str(log_path), "standalone": player_exe is not None}
 
     def render_mp4(
         self,
         output_mp4: str,
         on_progress: ProgressCallback | None = None,
     ) -> dict[str, Any]:
-        """Run deterministic MP4 export via Unity + FFmpeg and stream frame progress."""
-        if not DEFAULT_UNITY_EXE.is_file():
-            raise FileNotFoundError(f"Unity Editor not found at {DEFAULT_UNITY_EXE}")
-        if not (UNITY_PROJECT_DIR / "Assets").is_dir():
-            raise FileNotFoundError(f"Unity project not initialized at {UNITY_PROJECT_DIR}")
+        """Run deterministic MP4 export via standalone Player (preferred) or Unity Editor + FFmpeg."""
+        player_exe = find_standalone_player()
+        if player_exe is None:
+            if not DEFAULT_UNITY_EXE.is_file():
+                raise FileNotFoundError(f"Neither standalone SekaiMvPlayer.exe nor Unity Editor ({DEFAULT_UNITY_EXE}) found.")
+            if not (UNITY_PROJECT_DIR / "Assets").is_dir():
+                raise FileNotFoundError(f"Unity project not initialized at {UNITY_PROJECT_DIR}")
 
         self.stop()
         Path(output_mp4).parent.mkdir(parents=True, exist_ok=True)
@@ -173,19 +191,33 @@ class UnityRunner:
         env = os.environ.copy()
         env["SEKAI_MV_CONFIG"] = str(CONFIG_PATH.resolve())
 
-        cmd = [
-            str(DEFAULT_UNITY_EXE),
-            "-projectPath",
-            str(UNITY_PROJECT_DIR),
-            "-force-glcore",
-            "-executeMethod",
-            "BuildMvScene.RenderMp4",
-            "-logFile",
-            str(log_path),
-        ]
+        if player_exe is not None:
+            cmd = [
+                str(player_exe),
+                "-force-glcore",
+                "-screen-width",
+                "640",
+                "-screen-height",
+                "360",
+                "-screen-fullscreen",
+                "0",
+                "-logFile",
+                str(log_path),
+            ]
+        else:
+            cmd = [
+                str(DEFAULT_UNITY_EXE),
+                "-projectPath",
+                str(UNITY_PROJECT_DIR),
+                "-force-glcore",
+                "-executeMethod",
+                "BuildMvScene.RenderMp4",
+                "-logFile",
+                str(log_path),
+            ]
 
         if on_progress:
-            on_progress({"stage": "render", "percent": 2, "message": "Starting Unity renderer..."})
+            on_progress({"stage": "render", "percent": 2, "message": "Starting 3DMV renderer..."})
 
         proc = subprocess.Popen(cmd, env=env)
         with self._lock:

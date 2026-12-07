@@ -4,10 +4,18 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import sys
 from pathlib import Path
 
-APP_ROOT = Path(__file__).resolve().parents[1]
+IS_FROZEN = bool(getattr(sys, "frozen", False))
+APP_ROOT = Path(sys.executable).resolve().parent if IS_FROZEN else Path(__file__).resolve().parents[1]
 WORKSPACE_ROOT = APP_ROOT.parent
+UI_DIR = (
+    (APP_ROOT / "ui")
+    if (APP_ROOT / "ui" / "index.html").is_file()
+    else (Path(getattr(sys, "_MEIPASS", APP_ROOT)) / "ui")
+)
 
 DATA_DIR = APP_ROOT / "data"
 BUNDLES_DIR = DATA_DIR / "bundles"
@@ -25,6 +33,44 @@ TOOLS_DIR = APP_ROOT / "tools"
 RECOVER_3DMV_DLL = TOOLS_DIR / "Recover3DMV" / "bin" / "Release" / "net10.0" / "Recover3DMV.dll"
 PATCH_PROJECT_PY = TOOLS_DIR / "patch_project.py"
 VGMSTREAM_CLI_EXE = TOOLS_DIR / "vgmstream" / "vgmstream-cli.exe"
+
+
+def find_standalone_player() -> Path | None:
+    """Locate the compiled standalone Windows Unity Player (SekaiMvPlayer.exe)."""
+    if os.environ.get("SEKAI_FORCE_UNITY_EDITOR") == "1":
+        return None
+    candidates: list[Path] = []
+    env_p = os.environ.get("SEKAI_PLAYER_EXE")
+    if env_p:
+        candidates.append(Path(env_p))
+    candidates.extend([
+        APP_ROOT / "player" / "SekaiMvPlayer.exe",
+        APP_ROOT / "dist" / "player" / "SekaiMvPlayer.exe",
+        APP_ROOT / "SekaiMvPlayer.exe",
+    ])
+    for c in candidates:
+        if c.is_file():
+            return c.resolve()
+    return None
+
+
+def use_standalone_player() -> bool:
+    return find_standalone_player() is not None
+
+
+def find_ffmpeg_exe() -> str:
+    """Locate bundled portable ffmpeg.exe first, falling back to PATH."""
+    env_p = os.environ.get("SEKAI_FFMPEG_EXE")
+    if env_p and Path(env_p).is_file():
+        return str(Path(env_p).resolve())
+    for c in (
+        APP_ROOT / "tools" / "ffmpeg" / "ffmpeg.exe",
+        APP_ROOT / "ffmpeg.exe",
+    ):
+        if c.is_file():
+            return str(c.resolve())
+    found = shutil.which("ffmpeg")
+    return found or "ffmpeg"
 
 # External tool locations on this machine (overridable via app_settings.json or env vars)
 DEFAULT_UNITY_EXE = Path(os.environ.get("SEKAI_UNITY_EXE", r"E:\2022.3.62f2\Editor\Unity.exe"))
@@ -99,6 +145,7 @@ DEFAULT_EXPORT_SETTINGS = {
     "startSec": 0.0,
     "maxDurationSec": 0.0,
     "enableSpringBones": True,
+    "enableDof": False,
     "theme": "light",
 }
 

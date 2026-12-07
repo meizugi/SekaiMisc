@@ -15,8 +15,10 @@ window.Studio = (() => {
       startSec: 0,
       maxDurationSec: 0,
       enableSpringBones: true,
+      enableDof: false,
       theme: "light",
     },
+    thumbsBaseUrl: "",
     currentMv: null,
     officialSlots: [],
     slots: [],
@@ -75,7 +77,9 @@ window.Studio = (() => {
   };
 
   function thumbsBase() {
-    return window.location.protocol === "file:" ? "../data/thumbs" : "/thumbs";
+    if (window.location.protocol !== "file:") return "/thumbs";
+    if (state.thumbsBaseUrl) return state.thumbsBaseUrl.replace(/\/+$/, "");
+    return window.location.pathname.includes("/_internal/ui/") ? "../../data/thumbs" : "../data/thumbs";
   }
 
   function charThumbUrl(cid) {

@@ -28,6 +28,7 @@
     $("expStart").value = String(state.settings.startSec || 0);
     $("expDur").value = String(state.settings.maxDurationSec || 0);
     $("expSpring").checked = state.settings.enableSpringBones !== false;
+    $("expDof").checked = Boolean(state.settings.enableDof);
     if (cfg.theme) applyTheme(cfg.theme, false);
     updateExportSummary();
   }
@@ -39,6 +40,7 @@
     state.settings.startSec = Math.max(0, parseFloat($("expStart").value) || 0);
     state.settings.maxDurationSec = Math.max(0, parseFloat($("expDur").value) || 0);
     state.settings.enableSpringBones = $("expSpring").checked;
+    state.settings.enableDof = $("expDof").checked;
     updateExportSummary();
     apiCall("save_settings", state.settings).catch(() => {});
   }
@@ -79,7 +81,7 @@
     $("btnCloseSettings").addEventListener("click", closeSettingsModal);
     $("settingsModalBackdrop").addEventListener("click", closeSettingsModal);
 
-    for (const id of ["expRes", "expFps", "expCrf", "expStart", "expDur", "expSpring"]) {
+    for (const id of ["expRes", "expFps", "expCrf", "expStart", "expDur", "expSpring", "expDof"]) {
       $(id).addEventListener("change", readSettingsFromUi);
     }
   }

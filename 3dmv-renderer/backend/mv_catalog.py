@@ -26,6 +26,15 @@ BASE_SHADER_BUNDLES = [
 ]
 
 
+def resolve_music_id(mv_id: str) -> int:
+    """Resolve the 4-digit musicId in musics.json for both base 4-digit and 6-digit variant MVs."""
+    if not mv_id or not mv_id.isdigit():
+        return -1
+    if len(mv_id) == 6 and mv_id[0] in ("1", "2", "3"):
+        return int(mv_id[1:5])
+    return int(mv_id)
+
+
 class MvCatalog:
     """Indexes characters, musics, vocals, 3DMVs, and per-MV bundle dependency trees."""
 
@@ -159,12 +168,16 @@ class MvCatalog:
 
         mv_bundles = sorted(b for b in sizes if b.startswith("live_pv/mv_data/"))
         mvs: list[dict[str, Any]] = []
+        base_mv_ids: set[str] = set()
         for b in mv_bundles:
             mv_id = b.split("/")[-1]
-            music_id = int(mv_id) if mv_id.isdigit() else -1
+            if len(mv_id) != 4 or not mv_id.isdigit():
+                continue
+            music_id = int(mv_id)
             m = self.musics.get(music_id)
             if not m:
                 continue
+            base_mv_ids.add(mv_id)
             tl_bundles = [
                 f"live_pv/timeline/{mv_id}/{t}"
                 for t in ("character", "camera", "stage", "effect", "light", "penlight")
@@ -177,10 +190,15 @@ class MvCatalog:
                     or f"live_pv/mv_data/2{mv_id}0" in sizes
                 )
             )
+            solo_vl_cand = f"3{mv_id}0"
+            solo_vl_mv_id = solo_vl_cand if f"live_pv/mv_data/{solo_vl_cand}" in sizes else ""
             mvs.append(
                 {
                     "mvId": mv_id,
                     "musicId": music_id,
+                    "baseMvId": mv_id,
+                    "soloVlMvId": solo_vl_mv_id,
+                    "isSoloVl": False,
                     "title": m.get("title") or f"MV {mv_id}",
                     "composer": m.get("composer") or "",
                     "fillerSec": float(m.get("fillerSec", 0.0) or 0.0),
@@ -196,12 +214,51 @@ class MvCatalog:
                 }
             )
 
-        def sort_key(item: dict[str, Any]) -> tuple[int, str]:
+        # Include Solo Virtual Live 3DMVs (30xxxx) that do not have a 4-digit base 3DMV
+        for b in mv_bundles:
+            mv_id = b.split("/")[-1]
+            if len(mv_id) != 6 or not mv_id.startswith("3") or not mv_id.isdigit():
+                continue
+            base_id = mv_id[1:5]
+            if base_id in base_mv_ids:
+                continue
+            music_id = int(base_id)
+            m = self.musics.get(music_id)
+            if not m:
+                continue
+            tl_bundles = [
+                f"live_pv/timeline/{mv_id}/{t}"
+                for t in ("character", "camera", "stage", "effect", "light", "penlight")
+                if f"live_pv/timeline/{mv_id}/{t}" in sizes
+            ]
+            mvs.append(
+                {
+                    "mvId": mv_id,
+                    "musicId": music_id,
+                    "baseMvId": mv_id,
+                    "soloVlMvId": mv_id,
+                    "isSoloVl": True,
+                    "title": m.get("title") or f"MV {mv_id}",
+                    "composer": m.get("composer") or "",
+                    "fillerSec": float(m.get("fillerSec", 0.0) or 0.0),
+                    "durationEst": float(m.get("secForMusicScoreMaker", 120.0) or 120.0),
+                    "dancerCount": 1,
+                    "jacketAsset": m.get("assetbundleName") or "",
+                    "timelineBytes": sum(sizes.get(tb, 0) for tb in tl_bundles),
+                    "mvDataDownloaded": b in local,
+                    "timelinesDownloaded": bool(tl_bundles) and all(tb in local for tb in tl_bundles),
+                    "hasCutIn": False,
+                    "vocals": self.vocals_by_music.get(music_id, []),
+                    "featured": False,
+                }
+            )
+
+        def sort_key(item: dict[str, Any]) -> tuple[int, str, int]:
             if item["mvId"] == "0730":
-                return (0, "0")
+                return (0, "0", 0)
             if item["mvId"] == "0585":
-                return (1, "0")
-            return (2, item["mvId"])
+                return (1, "0", 0)
+            return (2, f"{item['musicId']:04d}", 1 if item.get("isSoloVl") else 0)
 
         mvs.sort(key=sort_key)
         self.mv_list = mvs
@@ -425,7 +482,7 @@ class MvCatalog:
         if vocal_bundle:
             roots.append(vocal_bundle)
 
-        music_id = int(mv_id) if mv_id.isdigit() else -1
+        music_id = resolve_music_id(mv_id)
         m = self.musics.get(music_id)
         if m and m.get("assetbundleName"):
             roots.append(f"music/jacket/{m['assetbundleName']}")

@@ -13,7 +13,7 @@
       if (state.mvFilter === "local" && !m.timelinesDownloaded) return false;
       if (state.mvFilter === "featured" && !m.featured) return false;
       if (!q) return true;
-      return `${m.mvId} ${m.title} ${m.composer}`.toLowerCase().includes(q);
+      return `${m.mvId} ${m.soloVlMvId || ""} ${m.isSoloVl ? "solo vl" : ""} ${m.title} ${m.composer}`.toLowerCase().includes(q);
     });
 
     $("mvCountBadge").textContent = `${filtered.length}/${state.mvs.length}`;
@@ -26,17 +26,22 @@
     const activeId = state.currentMv ? state.currentMv.mvId : null;
     const frag = document.createDocumentFragment();
     for (const m of filtered) {
+      const isSelected = m.mvId === activeId || Boolean(m.soloVlMvId && m.soloVlMvId === activeId);
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = "mv-row" + (m.mvId === activeId ? " active" : "");
+      btn.className = "mv-row" + (isSelected ? " active" : "");
       btn.dataset.mvId = m.mvId;
       btn.setAttribute("role", "option");
-      btn.setAttribute("aria-selected", m.mvId === activeId ? "true" : "false");
+      btn.setAttribute("aria-selected", isSelected ? "true" : "false");
 
       const localBadge = m.timelinesDownloaded
         ? `<span class="dot-local">LOCAL</span>`
         : `<span>${fmtBytes(m.timelineBytes)}</span>`;
-      const dancerBadge = m.dancerCount > 1 ? `<span>${m.dancerCount}P</span>` : (m.featured ? `<span>26P</span>` : "");
+      const dancerBadge = m.isSoloVl
+        ? `<span>SOLO VL</span>`
+        : m.dancerCount > 1
+          ? `<span>${m.dancerCount}P</span>`
+          : (m.featured ? `<span>26P</span>` : "");
 
       btn.innerHTML = `
         <div class="mv-row-top">
@@ -80,6 +85,12 @@
       if (cutInToggle) cutInToggle.checked = false;
       if (cutInWrap) cutInWrap.classList.toggle("hidden", !res.hasCutIn);
 
+      const soloVlWrap = $("soloVlWrap");
+      const soloVlToggle = $("soloVlToggle");
+      const hasSoloAlt = Boolean(res.soloVlMvId && res.baseMvId && res.soloVlMvId !== res.baseMvId);
+      if (soloVlToggle) soloVlToggle.checked = Boolean(res.isSoloVl);
+      if (soloVlWrap) soloVlWrap.classList.toggle("hidden", !hasSoloAlt);
+
       const vsel = $("vocalSelect");
       vsel.innerHTML = "";
       if (!res.vocals || res.vocals.length === 0) {
@@ -109,6 +120,13 @@
 
   function wireLibrary() {
     $("mvSearch").addEventListener("input", renderMvList);
+    $("soloVlToggle").addEventListener("change", () => {
+      if (!state.currentMv || state.busy) return;
+      const target = $("soloVlToggle").checked ? state.currentMv.soloVlMvId : state.currentMv.baseMvId;
+      if (target && target !== state.currentMv.mvId) {
+        selectMv(target);
+      }
+    });
     document.querySelectorAll("#mvFilterGroup .filter-pill").forEach((btn) => {
       btn.addEventListener("click", () => {
         document.querySelectorAll("#mvFilterGroup .filter-pill").forEach((b) => b.classList.remove("active"));

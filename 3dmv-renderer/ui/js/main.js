@@ -108,6 +108,7 @@
       startSec: state.settings.startSec || 0,
       maxDurationSec: state.settings.maxDurationSec || 0,
       enableSpringBones: state.settings.enableSpringBones !== false,
+      enableDof: Boolean(state.settings.enableDof),
     };
   }
 
@@ -125,6 +126,9 @@
       state.charById = {};
       for (const c of state.characters) state.charById[c.id] = c;
 
+      if (window.location.protocol === "file:" && res.thumbsBaseUrl) {
+        state.thumbsBaseUrl = res.thumbsBaseUrl;
+      }
       if (res.settings) S.applySettingsToUi(res.settings);
       $("cdnMetaBadge").textContent = res.cdnVersion || "JP CDN";
       $("cacheDiskBadge").textContent = `${fmtBytes(res.downloadedBytes)} cached`;

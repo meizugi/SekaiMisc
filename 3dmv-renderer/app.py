@@ -3,15 +3,30 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
-APP_ROOT = Path(__file__).resolve().parent
-if str(APP_ROOT) not in sys.path:
+APP_ROOT = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
+if not getattr(sys, "frozen", False) and str(APP_ROOT) not in sys.path:
     sys.path.insert(0, str(APP_ROOT))
 
+# Guard windowed PyInstaller builds where stdout/stderr can be None
+if getattr(sys, "frozen", False):
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
+
+# Internal frozen CLI dispatch so backend/downloader.py can invoke sssekai without a system Python
+if len(sys.argv) >= 2 and sys.argv[1] == "--run-sssekai":
+    from sssekai.__main__ import __main__ as sssekai_main
+
+    sys.argv = ["sssekai", *sys.argv[2:]]
+    raise SystemExit(sssekai_main() or 0)
+
 from backend.bridge import DesktopApi
-from backend.config import load_app_settings
+from backend.config import UI_DIR, load_app_settings
 from backend.http_preview import run_http_preview
 
 
@@ -26,7 +41,7 @@ def main() -> int:
     args = parser.parse_args()
 
     api = DesktopApi()
-    ui_dir = APP_ROOT / "ui"
+    ui_dir = UI_DIR
     if args.preview_port > 0:
         return run_http_preview(api, ui_dir, args.preview_port)
 

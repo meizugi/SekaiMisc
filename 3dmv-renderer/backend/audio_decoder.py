@@ -6,6 +6,7 @@ import shutil
 import struct
 import subprocess
 import tempfile
+import wave
 from pathlib import Path
 
 import UnityPy
@@ -106,9 +107,20 @@ def decode_vocal_bundle_to_wav(vocal_assetbundle_name: str, force: bool = False)
 
 
 def probe_duration(media_path: Path) -> float:
+    if media_path.suffix.lower() == ".wav" and media_path.is_file():
+        try:
+            with wave.open(str(media_path), "rb") as wf:
+                rate = wf.getframerate()
+                if rate > 0:
+                    return float(wf.getnframes()) / float(rate)
+        except Exception:
+            pass
+    ffprobe = shutil.which("ffprobe")
+    if not ffprobe:
+        return 0.0
     res = subprocess.run(
         [
-            "ffprobe",
+            ffprobe,
             "-v",
             "error",
             "-show_entries",

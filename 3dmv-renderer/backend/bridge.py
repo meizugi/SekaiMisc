@@ -6,18 +6,22 @@ import json
 import threading
 from typing import Any
 
+from .bundle_retarget import ensure_win64_bundles
 from .config import (
     ABCACHE_PATH,
     BUNDLES_DIR,
     OUTPUT_DIR,
+    THUMBS_DIR,
     UNITY_PROJECT_DIR,
     ensure_dirs,
     load_app_settings,
     load_cdn_config,
     save_app_settings,
+    use_standalone_player,
 )
 from .downloader import download_bundles, refresh_abcache
 from .master_db import MasterCatalog, ensure_master_db
+from .mv_catalog import resolve_music_id
 from .presets import (
     compute_disk_stats,
     delete_preset,
@@ -100,7 +104,8 @@ class DesktopApi:
             "mvs": self.catalog.mv_list,
             "characters": chars_out,
             "settings": load_app_settings(),
-            "unityReady": (UNITY_PROJECT_DIR / "Assets" / "MvViewer.cs").is_file(),
+            "thumbsBaseUrl": THUMBS_DIR.as_uri(),
+            "unityReady": use_standalone_player() or (UNITY_PROJECT_DIR / "Assets" / "MvViewer.cs").is_file(),
             "abcacheReady": ABCACHE_PATH.is_file(),
             "cdnVersion": f"{cfg['app_region'].upper()} {cfg['app_version']} ({cfg['asset_version']})",
             "totalCatalogBundles": self.catalog.abcache.total_count,
@@ -132,7 +137,7 @@ class DesktopApi:
                     slot_thumbs.append(s[k])
         thumbnail_store.ensure_costume_thumbs(slot_thumbs)
 
-        music_id = int(mv_id) if mv_id.isdigit() else -1
+        music_id = resolve_music_id(mv_id)
         m = self.catalog.musics.get(music_id, {})
         vocals = self.catalog.vocals_by_music.get(music_id, [])
         for v in vocals:
@@ -143,10 +148,22 @@ class DesktopApi:
             default_vocal = vocals[0]["assetbundleName"]
 
         has_cutin = bool(mv_data.get("cutInChildIds")) and f"live_pv/timeline/{mv_id}/cutin" in self.catalog.bundle_sizes
+        is_solo_vl = len(mv_id) == 6 and mv_id.startswith("3") and mv_id.isdigit()
+        if is_solo_vl:
+            base_cand = mv_id[1:5]
+            base_mv_id = base_cand if f"live_pv/mv_data/{base_cand}" in self.catalog.bundle_sizes else mv_id
+            solo_vl_mv_id = mv_id
+        else:
+            base_mv_id = mv_id
+            solo_cand = f"3{mv_id}0"
+            solo_vl_mv_id = solo_cand if f"live_pv/mv_data/{solo_cand}" in self.catalog.bundle_sizes else ""
 
         return {
             "ok": True,
             "mvId": mv_id,
+            "baseMvId": base_mv_id,
+            "soloVlMvId": solo_vl_mv_id,
+            "isSoloVl": is_solo_vl,
             "title": m.get("title") or f"MV {mv_id}",
             "composer": m.get("composer") or "",
             "fillerSec": float(m.get("fillerSec", 0.0) or 0.0),
@@ -206,11 +223,16 @@ class DesktopApi:
             "faceThumb": face_thumb,
         }
 
+    def _resolve_runtime_bundle_files(self, req_all: list[str], on_progress: Any = None) -> list[str]:
+        """Prepare and return Windows x64 retargeted AssetBundle paths for standalone playback."""
+        return ensure_win64_bundles(req_all, on_progress=on_progress)
+
     def check_assets(self, mv_id: str, slots: list[dict[str, Any]], vocal_ab: str = "", enable_cutin: bool = False) -> dict[str, Any]:
         self.catalog.load()
         vocal_bundle = f"music/long/{vocal_ab}" if vocal_ab else None
         req = self.catalog.collect_mv_bundles(mv_id, slots, vocal_bundle, enable_cutin=bool(enable_cutin))
-        unsynced = get_unsynced_bundles(req["all"])
+        standalone = use_standalone_player()
+        unsynced = [] if standalone else get_unsynced_bundles(req["all"])
         disk = compute_disk_stats()
         return {
             "ok": True,
@@ -221,6 +243,7 @@ class DesktopApi:
             "missingBytes": req["missingBytes"],
             "missing": req["missing"][:40],
             "readyToPlay": req["missingCount"] == 0 and len(unsynced) == 0,
+            "standalone": standalone,
             "downloadedBundleCount": disk["downloadedBundleCount"],
             "downloadedBytes": disk["downloadedBytes"],
         }
@@ -239,8 +262,13 @@ class DesktopApi:
             if dl_res.get("cancelled"):
                 self._emit_progress({"stage": "idle", "percent": 0, "message": "Download cancelled."})
                 return {"ok": False, "cancelled": True, "error": "Download cancelled by user."}
-            sync_res = sync_bundles_to_unity(req["all"], req["all"], on_progress=self._emit_progress)
-            self._emit_progress({"stage": "done", "percent": 100, "message": "Assets downloaded and synced."})
+            if use_standalone_player():
+                self._resolve_runtime_bundle_files(req["all"], on_progress=self._emit_progress)
+                sync_res = {"ok": True, "syncedCount": 0, "retargetedStandalone": True}
+                self._emit_progress({"stage": "done", "percent": 100, "message": "Assets downloaded and ready."})
+            else:
+                sync_res = sync_bundles_to_unity(req["all"], req["all"], on_progress=self._emit_progress)
+                self._emit_progress({"stage": "done", "percent": 100, "message": "Assets downloaded and synced."})
             return {"ok": True, "download": dl_res, "sync": sync_res}
         except Exception as exc:
             self._emit_progress({"stage": "error", "percent": 0, "message": str(exc)})
@@ -292,6 +320,11 @@ class DesktopApi:
             if not dl.get("ok"):
                 return dl
 
+        self.catalog.load()
+        vocal_bundle = f"music/long/{vocal_ab}" if vocal_ab else None
+        req = self.catalog.collect_mv_bundles(mv_id, slots, vocal_bundle, enable_cutin=enable_cutin)
+        bundle_files = self._resolve_runtime_bundle_files(req["all"], on_progress=self._emit_progress) if use_standalone_player() else []
+
         cutin_opts = self._resolve_cutin_run_opts(mv_id, enable_cutin)
         cfg = write_mv_config(
             mv_id=mv_id,
@@ -303,8 +336,10 @@ class DesktopApi:
             mode="live",
             export_opts={
                 "enableSpringBones": bool(payload.get("enableSpringBones", True)),
+                "enableDof": bool(payload.get("enableDof", False)),
                 **cutin_opts,
             },
+            bundle_files=bundle_files,
         )
         res = self.runner.launch_live(on_progress=self._emit_progress)
         return {"ok": True, "runner": res, "config": cfg}
@@ -329,8 +364,10 @@ class DesktopApi:
                 if dl.get("cancelled"):
                     self._emit_progress({"stage": "idle", "percent": 0, "message": "Export cancelled."})
                     return {"ok": False, "cancelled": True, "error": "Export cancelled during download."}
-            sync_bundles_to_unity(req["all"], req["all"], on_progress=self._emit_progress)
+            if not use_standalone_player():
+                sync_bundles_to_unity(req["all"], req["all"], on_progress=self._emit_progress)
 
+            bundle_files = self._resolve_runtime_bundle_files(req["all"], on_progress=self._emit_progress) if use_standalone_player() else []
             cutin_opts = self._resolve_cutin_run_opts(mv_id, enable_cutin)
             cfg = write_mv_config(
                 mv_id=mv_id,
@@ -348,8 +385,10 @@ class DesktopApi:
                     "startSec": float(payload.get("startSec", 0.0) or 0.0),
                     "maxDurationSec": float(payload.get("maxDurationSec", 0.0) or 0.0),
                     "enableSpringBones": bool(payload.get("enableSpringBones", True)),
+                    "enableDof": bool(payload.get("enableDof", False)),
                     **cutin_opts,
                 },
+                bundle_files=bundle_files,
             )
             res = self.runner.render_mp4(cfg["outputMp4Path"], on_progress=self._emit_progress)
             res["renders"] = list_renders()

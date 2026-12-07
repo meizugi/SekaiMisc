@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import sys
@@ -16,17 +17,25 @@ from .config import (
     ABCACHE_PATH,
     BUNDLES_DIR,
     DEFAULT_PYTHON_EXE,
+    IS_FROZEN,
     ensure_dirs,
     load_cdn_config,
 )
 
 ProgressCallback = Callable[[dict], None]
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
 
 
 def _python_exe() -> str:
     if DEFAULT_PYTHON_EXE.is_file():
         return str(DEFAULT_PYTHON_EXE)
     return sys.executable
+
+
+def _sssekai_cmd(*args: str) -> list[str]:
+    if IS_FROZEN:
+        return [sys.executable, "--run-sssekai", *args]
+    return [_python_exe(), "-m", "sssekai", *args]
 
 
 def _resolve_anonymous_asset_host(cfg: dict[str, str]) -> str:
@@ -79,10 +88,7 @@ def refresh_abcache(on_progress: ProgressCallback | None = None) -> dict:
     if on_progress:
         on_progress({"stage": "abcache", "percent": 35, "message": f"Refreshing JP {cfg['asset_version']} bundle index..."})
 
-    cmd = [
-        _python_exe(),
-        "-m",
-        "sssekai",
+    cmd = _sssekai_cmd(
         "abcache",
         "--db",
         str(ABCACHE_PATH),
@@ -100,8 +106,8 @@ def refresh_abcache(on_progress: ProgressCallback | None = None) -> dict:
         cfg["asset_version"],
         "--app-asset-hash",
         cfg["asset_hash"],
-    ]
-    res = subprocess.run(cmd, capture_output=True, text=True)
+    )
+    res = subprocess.run(cmd, capture_output=True, text=True, creationflags=_NO_WINDOW)
     if res.returncode != 0:
         raise RuntimeError(f"sssekai abcache refresh failed (rc={res.returncode}): {(res.stderr or res.stdout)[-500:]}")
     if on_progress:
@@ -137,10 +143,7 @@ def download_bundles(
 
         batch = missing[i : i + batch_size]
         pattern = "^(" + "|".join(re.escape(b) for b in batch) + ")$"
-        cmd = [
-            _python_exe(),
-            "-m",
-            "sssekai",
+        cmd = _sssekai_cmd(
             "abcache",
             "--db",
             str(ABCACHE_PATH),
@@ -152,7 +155,7 @@ def download_bundles(
             "--download-workers",
             str(workers),
             "--download-no-overwrite",
-        ]
+        )
 
         attempts = 0
         while True:
@@ -174,6 +177,7 @@ def download_bundles(
                 text=True,
                 encoding="utf-8",
                 errors="replace",
+                creationflags=_NO_WINDOW,
             )
             tail_lines: list[str] = []
             saw_403 = False
