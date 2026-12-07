@@ -521,6 +521,14 @@ public class GachaViewer : MonoBehaviour
             }
         }
 
+        // Prevent SkinnedMeshRenderer (especially Hair vs Face) from rendering with 1-frame-stale
+        // bone matrices when PlayableDirector.Evaluate() runs manually inside LateUpdate().
+        foreach (var smr in _instance.GetComponentsInChildren<SkinnedMeshRenderer>(true))
+        {
+            if (smr != null)
+                smr.forceMatrixRecalculationPerRender = true;
+        }
+
         // Camera & URP Renderer 5 (SekaiRendererLive) + PostEffectV2
         _mainCam = _instance.GetComponentInChildren<Camera>(true);
         var bindings = new Dictionary<string, UnityEngine.Object>();
