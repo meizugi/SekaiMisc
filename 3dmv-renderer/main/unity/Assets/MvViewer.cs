@@ -1553,9 +1553,17 @@ public class MvViewer : MonoBehaviour
         double aTime = timelineSec + _audioOffsetSec;
         if (aTime >= 0.0 && aTime < _audioClip.length - 0.05)
         {
-            _audioSource.time = (float)aTime;
+            int targetSample = Mathf.Clamp((int)Math.Round(aTime * _audioClip.frequency), 0, Math.Max(0, _audioClip.samples - 1));
             if (!_paused && !_renderMode)
-                _audioSource.Play();
+            {
+                if (!_audioSource.isPlaying)
+                    _audioSource.Play();
+                _audioSource.timeSamples = targetSample;
+            }
+            else
+            {
+                _audioSource.timeSamples = targetSample;
+            }
         }
         else
         {

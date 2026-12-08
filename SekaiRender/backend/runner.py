@@ -212,6 +212,12 @@ class UnityRunner:
             cmd = [
                 str(player_exe),
                 "-force-glcore",
+                "-screen-width",
+                "1280",
+                "-screen-height",
+                "720",
+                "-screen-fullscreen",
+                "0",
                 "-logFile",
                 str(log_path),
             ]
