@@ -519,6 +519,20 @@ namespace Sekai.Core
                 "LiveMonitorManager.cs",
             )
 
+    # 18. Guard BillboardView.UpdateCamera if OnEnable fires before Start
+    bb_cs = scripts / "Assembly-CSharp" / "Sekai.Core" / "BillboardView.cs"
+    patch_file(
+        bb_cs,
+        [
+            (
+                "root.LookAt(camera.transform);",
+                "global::UnityEngine.Transform target = (root != null) ? root : transform;\n\t\t\tif (target != null && camera != null)\n\t\t\t\ttarget.LookAt(camera.transform);",
+            ),
+        ],
+        dry_run,
+        "BillboardView.cs",
+    )
+
     print("Done.")
     return 0
 

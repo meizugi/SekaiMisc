@@ -201,6 +201,8 @@ public class MvViewer : MonoBehaviour
     private MethodInfo _meshFlareUpdateMethod;
     private MethodInfo _copyTransformLateUpdateMethod;
     private MethodInfo _subCamLateUpdateMethod;
+    private FieldInfo _updatableMgrInstanceField;
+    private MethodInfo _updatableMgrUpdateMethod;
     private FieldInfo _copyTransformParentNameField;
     private FieldInfo _copyTransformTargetField;
     private FieldInfo _copyTransformInitField;
@@ -359,6 +361,8 @@ public class MvViewer : MonoBehaviour
         _meshFlareUpdateMethod = typeof(MeshFlareParaController).GetMethod("UpdatePositionAndScale", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
         _copyTransformLateUpdateMethod = typeof(CopyTransform).GetMethod("LateUpdate", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
         _subCamLateUpdateMethod = typeof(SubCamera).GetMethod("LateUpdate", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+        _updatableMgrInstanceField = typeof(CP.Updatable.UpdatableManager).GetField("instance", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+        _updatableMgrUpdateMethod = typeof(CP.Updatable.UpdatableManager).GetMethod("Update", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
         _copyTransformParentNameField = typeof(CopyTransform).GetField("parentNodeName", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
         _copyTransformTargetField = typeof(CopyTransform).GetField("target", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
         _copyTransformInitField = typeof(CopyTransform).GetField("isInitialized", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
@@ -2172,6 +2176,15 @@ public class MvViewer : MonoBehaviour
             {
                 try { _copyTransformLateUpdateMethod?.Invoke(ct, null); } catch { }
             }
+        }
+        if (_updatableMgrInstanceField != null && _updatableMgrUpdateMethod != null)
+        {
+            try
+            {
+                var mgr = _updatableMgrInstanceField.GetValue(null) as UnityEngine.Object;
+                if (mgr != null) _updatableMgrUpdateMethod.Invoke(mgr, null);
+            }
+            catch { }
         }
         if (p.subCam != null)
         {

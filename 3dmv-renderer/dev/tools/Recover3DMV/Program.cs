@@ -94,7 +94,11 @@ foreach (string file in Directory.EnumerateFiles(acsDir, "*.cs", SearchOption.Al
     if (name.Contains("WorldBloom", StringComparison.Ordinal)) continue;
 
     bool selected =
-        dir is "CP.Timeline" or "CPE.Live" or "Sekai.Core.Graphics" or "Sekai.Core.Rendering"
+        dir is "CP.Timeline" or "CP.Constraint" or "CP.Updatable" or "CPE.Live" or "Sekai.Core.Graphics" or "Sekai.Core.Rendering"
+            or "Sekai.Rendering" or "Sekai.Scripts.Core.Common.Setup3D"
+            or "Sekai.Core.Live.MaterialController"
+            or "Sekai.Timeline.Common" or "Sekai.Timeline.Common.ControlGroupColorProcess"
+            or "Sekai.Timeline.Common.ControlGroupFloatProcess" or "Sekai.Timeline.Common.ShaderProperty"
         || (dir == "Sekai.LivePerformance" && !name.Contains("CriAtom") && !name.Contains("SekaiAtom") && !name.Contains("SekaiMana") && !name.Contains("ManaMesh"))
         || (dir == "Sekai.Live.Model" && name.StartsWith("MusicVideo", StringComparison.Ordinal))
         || (dir == "Sekai.Core.Setup3DUtility" && name is "SetupLightUtility" or "SetupCameraUtility" or "CameraFactory" or "TimelineTrackNames")
@@ -107,7 +111,8 @@ foreach (string file in Directory.EnumerateFiles(acsDir, "*.cs", SearchOption.Al
             || name.EndsWith("Order", StringComparison.Ordinal)
             || name is "MusicVideoController" or "ObjectDisplayCameraLayerUtility"
                 or "EffectDrawCameraSelectController" or "StageObjDrawCameraSelectController"
-                or "CopyTransform"))
+                or "CopyTransform" or "CharacterWindVolumeProvider" or "ParticleShaderSettings"
+                or "WaterEyePreset" or "WaterEyePresetTable"))
         || (dir == "Sekai.Live" && name is
             "Background3DPlayer" or "CameraNode" or "CameraNodeBase" or "CharacterNode"
             or "CharacterModelParts" or "CharacterModelPartsGroup"
@@ -124,6 +129,9 @@ foreach (string file in Directory.EnumerateFiles(acsDir, "*.cs", SearchOption.Al
             or "MusicItemInfo" or "MusicItemModel" or "PenlightInfo" or "PostEffectInfo" or "StageDecorationInfo" or "StageInfo"
             or "MeshFlareParaController" or "MeshFlareParaTexData" or "EnablePostEffectToCameraDecoration"
             or "LiveMonitor" or "LiveMonitorManager" or "LiveMonitorCache"
+            or "BillboardView" or "HoldPosition" or "KeyboardAdjuster" or "LookAtAxis" or "MaterialST"
+            or "ReflectionColorBlendShaderPropertyId"
+            or "ShaderProperty" or "ShaderPropertyGroup" or "ShaderPropertyControlGroup" or "ShaderPropertyMetaControlGroup"
             or "SekaiCharacterAmbientLight" or "SekaiCharacterRimLight"
             or "SekaiGlobalCharacterShadowLight" or "SekaiGlobalSettings"
             or "SekaiAmbientLight" or "SekaiCharacterDirectionalLight" or "SekaiDirectionalLight"
@@ -270,7 +278,9 @@ void ApplyToUnity(string asmFile, string srcDir, string dllPath, bool onlyExisti
             string dir = Path.GetDirectoryName(relative)?.Replace('\\', '/') ?? "";
             string name = Path.GetFileNameWithoutExtension(relative);
             string fullName = string.IsNullOrEmpty(dir) ? name : $"{dir.Replace('/', '.')}.{name}";
-            if (!onlySelected.Contains(fullName)) continue;
+            bool matched = onlySelected.Contains(fullName)
+                || onlySelected.Any(s => s.StartsWith(fullName + "`", StringComparison.Ordinal));
+            if (!matched) continue;
         }
         string code = File.ReadAllText(file);
         if (asmName == "Unity.RenderPipelines.Core.Runtime" && relative == "UnityEngine.Rendering/CoreUtils.cs")
