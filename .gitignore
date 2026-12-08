@@ -11,9 +11,14 @@ __pycache__/
 .venv/
 venv/
 
-# .NET build outputs
+# .NET & PyInstaller build outputs
 bin/
 obj/
+dist/
+build/
+*.exe
+*.dll
+*.pdb
 
 # Unity / ReSekai generated projects & user-supplied game assets
 Library/
@@ -23,8 +28,6 @@ UserSettings/
 .resekai/
 data/
 output/
-tools/vgmstream/*.exe
-tools/vgmstream/*.dll
 *.apk
 *.xapk
 *.so

@@ -1,12 +1,13 @@
 # SekaiMisc
 
-Miscellaneous standalone tools and experiments for **Project SEKAI: Colorful Stage!**.
+Offline rendering and tooling for **Project SEKAI: Colorful Stage!** on PC (Windows x64 / OpenGLCore 4.5).
 
-> **Assets are not included.** You must supply your own game files/bundles from your copy of the game.
+> **No game assets, APKs, or compiled `.exe` binaries are distributed in this repository.** You must supply your own Project SEKAI APK/bundles and build the executables locally using the guides below.
 
-## Tools
+## Projects
 
-| Tool | Description | Guide |
+| Folder | What It Is | Guide |
 | --- | --- | --- |
-| [`gacha-renderer/`](gacha-renderer/) | Render the 3D Project SEKAI gacha pull animation locally on a PC (GPU or CPU software OpenGL) using Unity 2022.3 LTS + FFmpeg, either interactively in Unity Play Mode or headlessly to MP4. | [gacha-renderer/README.md](gacha-renderer/README.md) |
-| [`3dmv-renderer/`](3dmv-renderer/) | Sekai 3DMV Studio desktop app for offline 3DMV live playback and MP4 export with full cast/costume/prop/stage-effect support, clean vgmstream audio, and on-demand JP CDN downloads. | [3dmv-renderer/README.md](3dmv-renderer/README.md) |
+| [`SekaiRender/`](SekaiRender/) | **Bundled Standalone Desktop App** combining both the **3DMV Renderer** and the **3D Gacha Renderer** into one Windows app (`SekaiRender.exe`) and Setup Wizard (`SekaiRender-Setup.exe`) with a startup mode picker, synced audio, pause/mute, DoF toggle, Solo VL, and Cut-In scenes. | [SekaiRender/README.md](SekaiRender/README.md) |
+| [`3dmv-renderer/`](3dmv-renderer/) | **3DMV Renderer** split into [`main/`](3dmv-renderer/main/) (Standalone Windows player, no Unity Editor needed at runtime) and [`dev/`](3dmv-renderer/dev/) (Unity Editor Play Mode / `SyncBundles` developer workflow). | [3dmv-renderer/README.md](3dmv-renderer/README.md) |
+| [`gacha-renderer/`](gacha-renderer/) | **3D Gacha Pull Renderer** split into [`main/`](gacha-renderer/main/) (Standalone Windows player with dynamic Win64 bundle retargeting + synced BGM/SE audio) and [`dev/`](gacha-renderer/dev/) (Unity Editor interactive/headless renderer). | [gacha-renderer/README.md](gacha-renderer/README.md) |

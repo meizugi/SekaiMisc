@@ -1,0 +1,110 @@
+/* ProSeka Daylight & Stage Night design tokens + base reset */
+
+:root,
+[data-theme="light"] {
+  --bg: #eef3f8;
+  --bg-grid: rgba(15, 29, 52, 0.032);
+  --surface: #ffffff;
+  --surface-2: #f5f8fc;
+  --surface-3: #e8eff7;
+  --line: #d4dfec;
+  --line-strong: #b6c7dc;
+  --ink: #111827;
+  --ink-2: #3b4b63;
+  --muted: #65768f;
+
+  --sekai-teal: #00aba1;
+  --sekai-teal-hover: #009289;
+  --sekai-teal-soft: rgba(0, 171, 161, 0.11);
+  --sekai-teal-ink: #ffffff;
+
+  --sekai-sky: #1888f0;
+  --sekai-sky-hover: #0d74d6;
+  --sekai-sky-soft: rgba(24, 136, 240, 0.11);
+
+  --sekai-rose: #df4167;
+  --sekai-rose-soft: rgba(223, 65, 103, 0.10);
+
+  --sekai-amber: #c97d06;
+  --sekai-amber-soft: rgba(201, 125, 6, 0.11);
+
+  --font-display: "Outfit", "Plus Jakarta Sans", "Yu Gothic UI", "Meiryo UI", sans-serif;
+  --font-ui: "Plus Jakarta Sans", "Yu Gothic UI", "Meiryo UI", sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+
+  --r-xs: 3px;
+  --r-sm: 5px;
+  --r-md: 7px;
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+[data-theme="dark"] {
+  --bg: #0b101b;
+  --bg-grid: rgba(255, 255, 255, 0.025);
+  --surface: #111827;
+  --surface-2: #172033;
+  --surface-3: #1f2b42;
+  --line: #23314a;
+  --line-strong: #344768;
+  --ink: #eef3fa;
+  --ink-2: #b8c6dc;
+  --muted: #7f91ad;
+
+  --sekai-teal: #20cfc4;
+  --sekai-teal-hover: #3ae0d5;
+  --sekai-teal-soft: rgba(32, 207, 196, 0.14);
+  --sekai-teal-ink: #041918;
+
+  --sekai-sky: #4aa8ff;
+  --sekai-sky-hover: #6cb9ff;
+  --sekai-sky-soft: rgba(74, 168, 255, 0.14);
+
+  --sekai-rose: #f25f82;
+  --sekai-rose-soft: rgba(242, 95, 130, 0.14);
+
+  --sekai-amber: #f0b13a;
+  --sekai-amber-soft: rgba(240, 177, 58, 0.14);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background-color: var(--bg);
+  background-image:
+    linear-gradient(135deg, var(--bg-grid) 1px, transparent 1px),
+    linear-gradient(45deg, var(--bg-grid) 1px, transparent 1px);
+  background-size: 28px 28px;
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--line-strong);
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--muted);
+}
+
+.hidden {
+  display: none !important;
+}

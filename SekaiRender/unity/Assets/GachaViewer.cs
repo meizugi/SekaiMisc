@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -19,8 +20,11 @@ using UTJ;
 using Debug = UnityEngine.Debug;
 
 /// <summary>
-/// Standalone Project SEKAI 3D gacha pull viewer and offline MP4 renderer.
-/// Supports both interactive Unity Play Mode and headless batchmode rendering via SEKAI_RENDER_* env vars.
+/// Project SEKAI 3D gacha pull viewer and offline MP4 renderer with synced audio, mute, and pause.
+/// Works in three modes:
+///   1. Standalone SekaiRender Player via SEKAI_MV_CONFIG JSON (loads Win64 retargeted bundles dynamically).
+///   2. Unity Editor interactive Play Mode (keyboard + on-screen HUD for Pause, Mute, Trigger, Rarity).
+///   3. Unity Editor headless CLI via SEKAI_RENDER_* env vars (tools/render_gacha.py).
 /// </summary>
 public class GachaViewer : MonoBehaviour
 {
@@ -31,6 +35,29 @@ public class GachaViewer : MonoBehaviour
         Rainbow4Star,
         Flip3To4Star
     }
+
+    [Serializable]
+    private class GachaRunConfig
+    {
+        public string appMode = "gacha";
+        public string mode = "live"; // "live" or "render"
+        public string gachaMode = "4star";
+        public int[] gachaPull;
+        public string audioWavPath;
+        public bool muteAudio;
+        public bool enableSpringBones;
+        public bool enableDof;
+        public int width = 1920;
+        public int height = 1080;
+        public int fps = 60;
+        public int crf = 18;
+        public string ffmpegPath;
+        public string outputMp4Path;
+        public string pauseFlagPath;
+        public string[] bundleFiles;
+    }
+
+    private const string GachaAssetRoot = "assets/sekai/assetbundle/resources/ondemand/live_pv/sp/gacha/";
 
     [Header("Core Prefab")]
     public GameObject mainTimelinePrefab;
@@ -61,6 +88,8 @@ public class GachaViewer : MonoBehaviour
     public bool tenPull = true;
     public int[] customSlotRarities = { 4, 2, 2, 2, 2, 3, 2, 2, 2, 2 };
     public bool enableSpringBones = false;
+    public bool enableDof = false;
+    public bool muteAudio = false;
     public bool showHud = true;
 
     private static readonly string[] ItemSlotPaths =
@@ -86,6 +115,12 @@ public class GachaViewer : MonoBehaviour
         "Main Camera Uv Scroll Track"
     };
 
+    // Runtime bundle state (for standalone SekaiRenderPlayer.exe)
+    private readonly List<AssetBundle> _loadedBundles = new List<AssetBundle>();
+    private readonly Dictionary<string, AssetBundle> _bundleAssetIndex = new Dictionary<string, AssetBundle>(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Shader> _desktopShaders = new Dictionary<string, Shader>(StringComparer.Ordinal);
+    private bool _usingRuntimeBundles;
+
     private GameObject _instance;
     private PlayableDirector _director;
     private LoopWaitTimeline _waitTimeline;
@@ -97,6 +132,12 @@ public class GachaViewer : MonoBehaviour
     private SpringManager[] _springManagers;
     private MethodInfo _charaUpdateMethod;
 
+    // Audio playback (interactive Live mode + FFmpeg muxing in Render mode)
+    private string _audioWavPath;
+    private AudioClip _audioClip;
+    private AudioSource _audioSrc;
+    private bool _audioSyncedPostTap;
+
     private bool _paused;
     private bool _triggered;
     private string _status = "Ready";
@@ -107,8 +148,11 @@ public class GachaViewer : MonoBehaviour
     private Process _ffmpeg;
     private Stream _ffmpegIn;
     private int _recordedFrames;
+    private int _totalRecordFrames;
     private double _elapsedSimTime;
     private string _recordOutMp4;
+    private string _ffmpegOverridePath;
+    private string _pauseFlagPath;
     private int _recordWidth = 1920;
     private int _recordHeight = 1080;
     private int _recordFps = 60;
@@ -116,6 +160,28 @@ public class GachaViewer : MonoBehaviour
 
     private void Start()
     {
+        // Mode 1: Config-driven launch from SekaiRender (supports both Live and Render via runtime bundles)
+        string cfgPath = Environment.GetEnvironmentVariable("SEKAI_MV_CONFIG");
+        if (!string.IsNullOrEmpty(cfgPath) && File.Exists(cfgPath))
+        {
+            try
+            {
+                var cfg = JsonUtility.FromJson<GachaRunConfig>(File.ReadAllText(cfgPath));
+                if (cfg != null && string.Equals(cfg.appMode, "gacha", StringComparison.OrdinalIgnoreCase))
+                {
+                    StartFromConfig(cfg);
+                    return;
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.LogError("[GachaViewer] Failed reading SEKAI_MV_CONFIG: " + ex);
+                ExitApp(3);
+                return;
+            }
+        }
+
+        // Mode 2: CLI batch render via SEKAI_RENDER_* env vars
         string autoRenderPath = Environment.GetEnvironmentVariable("SEKAI_RENDER_OUT");
         if (!string.IsNullOrEmpty(autoRenderPath))
         {
@@ -125,13 +191,260 @@ public class GachaViewer : MonoBehaviour
             return;
         }
 
+        // Mode 3: Interactive Unity Editor Play Mode
+        ApplyEnvOverrides();
         Application.targetFrameRate = 60;
         SpawnAndPlay(currentMode);
     }
 
-    private void ApplyEnvOverrides()
+    private void StartFromConfig(GachaRunConfig cfg)
     {
-        string modeEnv = (Environment.GetEnvironmentVariable("SEKAI_RENDER_MODE") ?? "").Trim().ToLowerInvariant();
+        ApplyModeString(cfg.gachaMode);
+        if (cfg.gachaPull != null && cfg.gachaPull.Length > 0)
+        {
+            if (cfg.gachaPull.Length == 1)
+            {
+                tenPull = false;
+                customSlotRarities = new[] { Mathf.Clamp(cfg.gachaPull[0], 2, 4) };
+            }
+            else
+            {
+                tenPull = true;
+                customSlotRarities = new int[ItemSlotPaths.Length];
+                for (int i = 0; i < customSlotRarities.Length; i++)
+                    customSlotRarities[i] = i < cfg.gachaPull.Length ? Mathf.Clamp(cfg.gachaPull[i], 2, 4) : 2;
+            }
+        }
+
+        _audioWavPath = cfg.audioWavPath;
+        muteAudio = cfg.muteAudio;
+        enableSpringBones = cfg.enableSpringBones;
+        enableDof = cfg.enableDof;
+        _recordWidth = Mathf.Clamp(cfg.width > 0 ? cfg.width : 1920, 320, 3840);
+        _recordHeight = Mathf.Clamp(cfg.height > 0 ? cfg.height : 1080, 180, 2160);
+        _recordFps = Mathf.Clamp(cfg.fps > 0 ? cfg.fps : 60, 15, 60);
+        _recordCrf = Mathf.Clamp(cfg.crf > 0 ? cfg.crf : 18, 12, 35);
+        _ffmpegOverridePath = cfg.ffmpegPath;
+        _pauseFlagPath = cfg.pauseFlagPath;
+
+        if (cfg.bundleFiles != null && cfg.bundleFiles.Length > 0)
+            InitRuntimeBundles(cfg.bundleFiles);
+
+        bool isRender = string.Equals(cfg.mode, "render", StringComparison.OrdinalIgnoreCase);
+        if (isRender)
+        {
+            showHud = false;
+            QualitySettings.vSyncCount = 0;
+            Application.targetFrameRate = -1;
+            BeginRecording(cfg.outputMp4Path, _recordWidth, _recordHeight, _recordFps, _recordCrf);
+        }
+        else
+        {
+            showHud = true;
+            Application.targetFrameRate = 60;
+            Time.captureFramerate = 0;
+            SpawnAndPlay(currentMode);
+        }
+    }
+
+    private void InitRuntimeBundles(string[] bundleFiles)
+    {
+        LoadDesktopShaders();
+        _usingRuntimeBundles = true;
+
+        // Pass 1: shader/* bundles first so material PPtr<Shader> references resolve their real names
+        var shaderFiles = new List<string>();
+        var otherFiles = new List<string>();
+        var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string rawPath in bundleFiles)
+        {
+            if (string.IsNullOrEmpty(rawPath) || !File.Exists(rawPath)) continue;
+            string full = Path.GetFullPath(rawPath);
+            if (!seenPaths.Add(full)) continue;
+            if (full.Replace('\\', '/').ToLowerInvariant().Contains("/shader/")) shaderFiles.Add(full);
+            else otherFiles.Add(full);
+        }
+
+        var nonShaderBundles = new List<AssetBundle>();
+        foreach (string f in shaderFiles)
+        {
+            try
+            {
+                var ab = AssetBundle.LoadFromFile(f);
+                if (ab == null) continue;
+                _loadedBundles.Add(ab);
+                foreach (string name in ab.GetAllAssetNames())
+                    if (!string.IsNullOrEmpty(name)) _bundleAssetIndex[name.ToLowerInvariant()] = ab;
+            }
+            catch (Exception ex) { Debug.LogWarning($"[GachaViewer] Shader bundle load failed ({f}): {ex.Message}"); }
+        }
+        foreach (string f in otherFiles)
+        {
+            try
+            {
+                var ab = AssetBundle.LoadFromFile(f);
+                if (ab == null) continue;
+                _loadedBundles.Add(ab);
+                nonShaderBundles.Add(ab);
+                foreach (string name in ab.GetAllAssetNames())
+                    if (!string.IsNullOrEmpty(name)) _bundleAssetIndex[name.ToLowerInvariant()] = ab;
+            }
+            catch (Exception ex) { Debug.LogWarning($"[GachaViewer] Bundle load failed ({f}): {ex.Message}"); }
+        }
+
+        // Rebind container materials across non-shader bundles
+        int rebound = 0;
+        var unmatchedNames = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var ab in nonShaderBundles)
+        {
+            Material[] mats = null;
+            try { mats = ab.LoadAllAssets<Material>(); } catch { }
+            if (mats == null) continue;
+            foreach (var mat in mats)
+                if (RebindMaterialShader(mat, unmatchedNames)) rebound++;
+        }
+
+        mainTimelinePrefab = LoadBundleAsset<GameObject>(GachaAssetRoot + "main/maintimeline.prefab") ?? mainTimelinePrefab;
+        orbR2Prefab = LoadBundleAsset<GameObject>(GachaAssetRoot + "effect/prefabs/eff_9200_gatya_r02.prefab") ?? orbR2Prefab;
+        orbR3Prefab = LoadBundleAsset<GameObject>(GachaAssetRoot + "effect/prefabs/eff_9200_gatya_r03.prefab") ?? orbR3Prefab;
+        orbR4Prefab = LoadBundleAsset<GameObject>(GachaAssetRoot + "effect/prefabs/eff_9200_gatya_r04.prefab") ?? orbR4Prefab;
+
+        hansyaR2Prefab = LoadBundleAsset<GameObject>(GachaAssetRoot + "effect/prefabs/eff_9200_hansya_gosen_r02.prefab") ?? hansyaR2Prefab;
+        hansyaR3Prefab = LoadBundleAsset<GameObject>(GachaAssetRoot + "effect/prefabs/eff_9200_hansya_gosen_r03.prefab") ?? hansyaR3Prefab;
+        hansyaR4Prefab = LoadBundleAsset<GameObject>(GachaAssetRoot + "effect/prefabs/eff_9200_hansya_gosen_r04.prefab") ?? hansyaR4Prefab;
+        hansyaR3ToR4Prefab = LoadBundleAsset<GameObject>(GachaAssetRoot + "effect/prefabs/eff_9200_hansya_gosen_r03_r04.prefab") ?? hansyaR3ToR4Prefab;
+
+        lightR2Clip = LoadBundleAsset<AnimationClip>(GachaAssetRoot + "timeline/light/gatya_light_9100.anim") ?? lightR2Clip;
+        lightR3Clip = LoadBundleAsset<AnimationClip>(GachaAssetRoot + "timeline/light/gatya_light_9100_g.anim") ?? lightR3Clip;
+        lightR4Clip = LoadBundleAsset<AnimationClip>(GachaAssetRoot + "timeline/light/gatya_light_9100_p.anim") ?? lightR4Clip;
+        lightR3ToR4Clip = LoadBundleAsset<AnimationClip>(GachaAssetRoot + "timeline/light/gatya_light_9100_g_p.anim") ?? lightR3ToR4Clip;
+
+        stageTex01 = LoadBundleAsset<Texture>(GachaAssetRoot + "model/stage/sourceimages/stage_tex_01.png") ?? stageTex01;
+        stageTex02 = LoadBundleAsset<Texture>(GachaAssetRoot + "model/stage/sourceimages/stage_tex_02.png") ?? stageTex02;
+
+        // Also rebind anonymous dependency materials embedded inside ALL prefabs in non-shader bundles
+        int prefabRebound = 0;
+        foreach (var ab in nonShaderBundles)
+        {
+            GameObject[] gos = null;
+            try { gos = ab.LoadAllAssets<GameObject>(); } catch { }
+            if (gos == null) continue;
+            foreach (var pf in gos)
+                prefabRebound += RebindMaterialsInHierarchy(pf, unmatchedNames);
+        }
+
+        Debug.Log($"[GachaViewer] BUNDLES loaded={_loadedBundles.Count}, indexed={_bundleAssetIndex.Count}, desktopShaders={_desktopShaders.Count}, matsRebound={rebound}+prefab={prefabRebound}, unmatched={unmatchedNames.Count}, mainTimeline={(mainTimelinePrefab != null ? "OK" : "MISSING")}");
+        if (unmatchedNames.Count > 0)
+            Debug.LogWarning("[GachaViewer] Unmatched shaders: " + string.Join(", ", unmatchedNames));
+    }
+
+    private void LoadDesktopShaders()
+    {
+        _desktopShaders.Clear();
+        // Use reflection so this script compiles both with and without SekaiShaderRegistry.cs
+        var regObj = Resources.Load("SekaiShaderRegistry");
+        if (regObj != null)
+        {
+            var f = regObj.GetType().GetField("shaders", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            if (f != null && f.GetValue(regObj) is Shader[] arr)
+            {
+                foreach (var sh in arr)
+                {
+                    if (sh != null && !string.IsNullOrEmpty(sh.name) && !_desktopShaders.ContainsKey(sh.name))
+                        _desktopShaders[sh.name] = sh;
+                }
+            }
+        }
+        if (_desktopShaders.Count == 0)
+        {
+            foreach (string sub in new[] { "tutorial/shader", "ondemand/shader", "shaders", "shader" })
+            {
+                foreach (var sh in Resources.LoadAll<Shader>(sub))
+                {
+                    if (sh != null && !string.IsNullOrEmpty(sh.name) && !_desktopShaders.ContainsKey(sh.name))
+                        _desktopShaders[sh.name] = sh;
+                }
+            }
+        }
+    }
+
+    private bool RebindMaterialShader(Material mat, HashSet<string> unmatchedNames = null)
+    {
+        if (mat == null || mat.shader == null) return false;
+        string sn = mat.shader.name;
+        if (string.IsNullOrEmpty(sn) || sn == "Hidden/InternalErrorShader")
+        {
+            unmatchedNames?.Add(sn ?? "NULL");
+            return false;
+        }
+        if (!_desktopShaders.TryGetValue(sn, out var target) || target == null)
+        {
+            target = Shader.Find(sn);
+            if (target != null && target.isSupported)
+                _desktopShaders[sn] = target;
+        }
+        if (target != null && target != mat.shader)
+        {
+            int prevShaderQueue = mat.shader != null ? mat.shader.renderQueue : -1;
+            int prevMatQueue = mat.renderQueue;
+            bool hasCustomQueue = prevShaderQueue >= 0 && prevMatQueue != prevShaderQueue;
+            string[] kws = mat.shaderKeywords;
+            mat.shader = target;
+            mat.renderQueue = hasCustomQueue ? prevMatQueue : -1;
+            if (kws != null && kws.Length > 0) mat.shaderKeywords = kws;
+            return true;
+        }
+        if (target == null && !mat.shader.isSupported)
+            unmatchedNames?.Add(sn);
+        return false;
+    }
+
+    private int RebindMaterialsInHierarchy(GameObject rootObj, HashSet<string> unmatchedNames = null)
+    {
+        if (rootObj == null) return 0;
+        int count = 0;
+        foreach (var r in rootObj.GetComponentsInChildren<Renderer>(true))
+        {
+            if (r == null) continue;
+            var mats = r.sharedMaterials;
+            if (mats != null)
+            {
+                for (int i = 0; i < mats.Length; i++)
+                    if (RebindMaterialShader(mats[i], unmatchedNames)) count++;
+            }
+            if (r is ParticleSystemRenderer psr && psr.trailMaterial != null)
+            {
+                if (RebindMaterialShader(psr.trailMaterial, unmatchedNames)) count++;
+            }
+        }
+        return count;
+    }
+
+    private T LoadBundleAsset<T>(string assetPath) where T : UnityEngine.Object
+    {
+        if (string.IsNullOrEmpty(assetPath)) return null;
+        string key = assetPath.ToLowerInvariant();
+        if (_bundleAssetIndex.TryGetValue(key, out var ab) && ab != null)
+        {
+            var asset = ab.LoadAsset<T>(key);
+            if (asset != null) return asset;
+        }
+        // Fallback suffix match
+        string suffix = Path.GetFileName(key);
+        foreach (var kv in _bundleAssetIndex)
+        {
+            if (kv.Key.EndsWith("/" + suffix, StringComparison.OrdinalIgnoreCase))
+            {
+                var asset = kv.Value.LoadAsset<T>(kv.Key);
+                if (asset != null) return asset;
+            }
+        }
+        return null;
+    }
+
+    private void ApplyModeString(string raw)
+    {
+        string modeEnv = (raw ?? "").Trim().ToLowerInvariant();
         switch (modeEnv)
         {
             case "2":
@@ -158,6 +471,11 @@ public class GachaViewer : MonoBehaviour
                 currentMode = RarityMode.Rainbow4Star;
                 break;
         }
+    }
+
+    private void ApplyEnvOverrides()
+    {
+        ApplyModeString(Environment.GetEnvironmentVariable("SEKAI_RENDER_MODE"));
 
         string pullEnv = Environment.GetEnvironmentVariable("SEKAI_RENDER_PULL");
         if (!string.IsNullOrWhiteSpace(pullEnv))
@@ -188,6 +506,18 @@ public class GachaViewer : MonoBehaviour
         string springEnv = Environment.GetEnvironmentVariable("SEKAI_SPRING_BONES");
         if (!string.IsNullOrEmpty(springEnv))
             enableSpringBones = springEnv == "1" || springEnv.Equals("true", StringComparison.OrdinalIgnoreCase);
+
+        string wavEnv = Environment.GetEnvironmentVariable("SEKAI_AUDIO_WAV");
+        if (!string.IsNullOrEmpty(wavEnv))
+            _audioWavPath = wavEnv;
+
+        string muteEnv = Environment.GetEnvironmentVariable("SEKAI_MUTE_AUDIO");
+        if (!string.IsNullOrEmpty(muteEnv))
+            muteAudio = muteEnv == "1" || muteEnv.Equals("true", StringComparison.OrdinalIgnoreCase);
+
+        string pauseEnv = Environment.GetEnvironmentVariable("SEKAI_PAUSE_FILE");
+        if (!string.IsNullOrEmpty(pauseEnv))
+            _pauseFlagPath = pauseEnv;
     }
 
     private static int ParseEnvInt(string name, int fallback, int min, int max)
@@ -202,10 +532,24 @@ public class GachaViewer : MonoBehaviour
     {
         StopRecordingResources();
         Cleanup();
+        if (_audioClip != null)
+        {
+            Destroy(_audioClip);
+            _audioClip = null;
+        }
+        foreach (var ab in _loadedBundles)
+        {
+            try { ab?.Unload(false); } catch { }
+        }
+        _loadedBundles.Clear();
     }
 
     private void Cleanup()
     {
+        if (_audioSrc != null)
+        {
+            try { _audioSrc.Stop(); } catch { }
+        }
         if (_instance != null)
         {
             Destroy(_instance);
@@ -262,7 +606,7 @@ public class GachaViewer : MonoBehaviour
         {
             Debug.LogError("[GachaViewer] BeginRecording FAILED: " + ex);
             StopRecordingResources();
-            ExitBatch(3);
+            ExitApp(3);
         }
     }
 
@@ -280,11 +624,12 @@ public class GachaViewer : MonoBehaviour
         if (string.IsNullOrEmpty(ffmpegExe))
         {
             Debug.LogError("[GachaViewer] ffmpeg not found! Install ffmpeg and add it to PATH or set FFMPEG_PATH.");
-            ExitBatch(2);
+            ExitApp(2);
             return;
         }
 
         Time.captureFramerate = fps;
+        Application.runInBackground = true;
         _recordRT = new RenderTexture(width, height, 24, RenderTextureFormat.ARGB32);
         _recordRT.antiAliasing = 1;
         _recordRT.Create();
@@ -313,10 +658,26 @@ public class GachaViewer : MonoBehaviour
             _triggered = true;
         }
 
+        double targetDuration = (_director != null && _director.duration > 1.0) ? _director.duration : 19.37;
+        _totalRecordFrames = Math.Max(1, (int)Math.Ceiling(targetDuration * fps));
+
+        bool muxAudio = !muteAudio && !string.IsNullOrEmpty(_audioWavPath) && File.Exists(_audioWavPath);
+        string ffArgs = muxAudio
+            ? string.Format(
+                CultureInfo.InvariantCulture,
+                "-y -f rawvideo -pix_fmt rgb24 -s {0}x{1} -r {2} -i - -i \"{3}\" -vf vflip -map 0:v:0 -map 1:a:0 -c:v libx264 -preset fast -crf {4} -pix_fmt yuv420p -c:a aac -b:a 192k -movflags +faststart -shortest \"{5}\"",
+                width, height, fps, _audioWavPath, crf, _recordOutMp4
+            )
+            : string.Format(
+                CultureInfo.InvariantCulture,
+                "-y -f rawvideo -pix_fmt rgb24 -s {0}x{1} -r {2} -i - -vf vflip -c:v libx264 -preset fast -crf {3} -pix_fmt yuv420p -movflags +faststart \"{4}\"",
+                width, height, fps, crf, _recordOutMp4
+            );
+
         var psi = new ProcessStartInfo
         {
             FileName = ffmpegExe,
-            Arguments = $"-y -f rawvideo -pix_fmt rgb24 -s {width}x{height} -r {fps} -i - -vf vflip -c:v libx264 -preset medium -crf {crf} -pix_fmt yuv420p -movflags +faststart \"{_recordOutMp4}\"",
+            Arguments = ffArgs,
             UseShellExecute = false,
             RedirectStandardInput = true,
             RedirectStandardError = true,
@@ -332,7 +693,7 @@ public class GachaViewer : MonoBehaviour
         _ffmpegIn = _ffmpeg.StandardInput.BaseStream;
         _recording = true;
 
-        Debug.Log($"[GachaViewer] Recording started -> {_recordOutMp4} ({width}x{height}@{fps} crf={crf}, mode={currentMode}, duration={(_director != null ? _director.duration : 0):F2}s)");
+        Debug.Log($"[MvViewer] SETUP Starting Gacha FFmpeg ({width}x{height} @ {fps}fps, {_totalRecordFrames} frames, audio={muxAudio}): {_recordOutMp4}");
     }
 
     private void Update()
@@ -346,21 +707,78 @@ public class GachaViewer : MonoBehaviour
         else if (Input.GetKeyDown(KeyCode.T)) { tenPull = !tenPull; SpawnAndPlay(currentMode); }
         else if (Input.GetKeyDown(KeyCode.R)) SpawnAndPlay(currentMode);
         else if (Input.GetKeyDown(KeyCode.H)) showHud = !showHud;
+        else if (Input.GetKeyDown(KeyCode.M)) ToggleMute();
         else if (Input.GetKeyDown(KeyCode.Space)) TogglePause();
         else if (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter) || Input.GetMouseButtonDown(0))
-            TriggerLoop();
+        {
+            // Ignore clicks inside the top-left HUD box
+            if (!Input.GetMouseButtonDown(0) || !showHud || !IsMouseOverHud())
+                TriggerLoop();
+        }
 
         if (_director != null && !_paused)
         {
             float t = (float)_director.time;
             Shader.SetGlobalFloat("_PerformanceElapsedTime", t);
             try { Shader.SetGlobalFloat(ShaderPropertyID.PERFORMANCE_ELAPSED_TIME_ID, t); } catch { }
+
+            if (!enableDof && _postEffect != null)
+            {
+                _postEffect.SetFocalLength(0f);
+                Shader.SetGlobalVector(ShaderPropertyID.CoCParams, Vector4.zero);
+            }
+
+            SyncLiveAudio(t);
+        }
+    }
+
+    private bool IsMouseOverHud()
+    {
+        Vector3 mp = Input.mousePosition;
+        float yTop = Screen.height - mp.y;
+        return mp.x >= 10f && mp.x <= 400f && yTop >= 10f && yTop <= 215f;
+    }
+
+    private void SyncLiveAudio(float timelineTime)
+    {
+        if (_audioSrc == null || _audioClip == null) return;
+        _audioSrc.mute = muteAudio;
+
+        if (!_triggered)
+        {
+            // Loop the first 2.95s waiting BGM cleanly until the user triggers the pull
+            if (!_audioSrc.isPlaying)
+            {
+                _audioSrc.time = Mathf.Clamp(timelineTime, 0f, Math.Min(2.9f, _audioClip.length - 0.1f));
+                _audioSrc.Play();
+            }
+            else if (_audioSrc.time >= 2.92f)
+            {
+                _audioSrc.time = 0f;
+            }
+            return;
+        }
+
+        if (!_audioSyncedPostTap && timelineTime >= 2.95f)
+        {
+            _audioSyncedPostTap = true;
+            _audioSrc.time = Mathf.Clamp(timelineTime, 0f, _audioClip.length - 0.05f);
+            if (!_audioSrc.isPlaying) _audioSrc.Play();
+        }
+        else if (_audioSyncedPostTap && _audioSrc.isPlaying && timelineTime < _audioClip.length - 0.1f)
+        {
+            if (Mathf.Abs(_audioSrc.time - timelineTime) > 0.25f)
+                _audioSrc.time = Mathf.Clamp(timelineTime, 0f, _audioClip.length - 0.05f);
         }
     }
 
     private void LateUpdate()
     {
         if (!_recording) return;
+
+        // Support clean export pause/resume when a pause flag file is present
+        if (!string.IsNullOrEmpty(_pauseFlagPath) && File.Exists(_pauseFlagPath))
+            return;
 
         double t = _elapsedSimTime;
         Shader.SetGlobalFloat("_PerformanceElapsedTime", (float)t);
@@ -382,6 +800,12 @@ public class GachaViewer : MonoBehaviour
 
         try { _charaUpdateMethod?.Invoke(_chara, null); } catch { }
         try { _charaHair?.OnUpdate(); } catch { }
+
+        if (!enableDof && _postEffect != null)
+        {
+            _postEffect.SetFocalLength(0f);
+            Shader.SetGlobalVector(ShaderPropertyID.CoCParams, Vector4.zero);
+        }
 
         if (_mainCam != null)
         {
@@ -407,16 +831,16 @@ public class GachaViewer : MonoBehaviour
 
         _recordedFrames++;
         _elapsedSimTime = _recordedFrames / (double)_recordFps;
-        if (_recordedFrames % (_recordFps * 2) == 0)
-            Debug.Log($"[GachaViewer] Progress frame={_recordedFrames} sim={_elapsedSimTime:F2}s");
-
         double targetDuration = (_director != null && _director.duration > 1.0) ? _director.duration : 19.37;
+        if (_recordedFrames % Math.Max(1, _recordFps / 2) == 0 || _recordedFrames >= _totalRecordFrames)
+            Debug.Log($"[MvViewer] PROGRESS {_recordedFrames}/{_totalRecordFrames} ({_elapsedSimTime:F2}s/{targetDuration:F2}s)");
+
         bool finished = (_elapsedSimTime >= targetDuration) || (_recordedFrames >= _recordFps * 25);
         if (finished)
         {
             StopRecordingResources();
             Debug.Log($"[GachaViewer] RENDER_COMPLETE frames={_recordedFrames} out={_recordOutMp4}");
-            ExitBatch(0);
+            ExitApp(0);
         }
     }
 
@@ -439,9 +863,23 @@ public class GachaViewer : MonoBehaviour
     {
         if (_director == null) return;
         _paused = !_paused;
-        if (_paused) _director.Pause();
-        else _director.Resume();
+        if (_paused)
+        {
+            _director.Pause();
+            if (_audioSrc != null && _audioSrc.isPlaying) _audioSrc.Pause();
+        }
+        else
+        {
+            _director.Resume();
+            if (_audioSrc != null) _audioSrc.UnPause();
+        }
         _status = _paused ? "Paused" : "Playing";
+    }
+
+    private void ToggleMute()
+    {
+        muteAudio = !muteAudio;
+        if (_audioSrc != null) _audioSrc.mute = muteAudio;
     }
 
     private void TriggerLoop()
@@ -450,7 +888,95 @@ public class GachaViewer : MonoBehaviour
         {
             _waitTimeline.Trigger = true;
             _triggered = true;
+            _audioSyncedPostTap = false;
             _status = "Triggered";
+        }
+    }
+
+    private void PrepareAudioForLive(RarityMode mode)
+    {
+        // Pick matching gacha_{normal,rainbow}.wav sibling automatically when switching modes in Live
+        string wavPath = _audioWavPath;
+        if (!string.IsNullOrEmpty(wavPath))
+        {
+            string dir = Path.GetDirectoryName(wavPath);
+            string wantName = (mode == RarityMode.Rainbow4Star || mode == RarityMode.Flip3To4Star) ? "gacha_rainbow.wav" : "gacha_normal.wav";
+            string alt = !string.IsNullOrEmpty(dir) ? Path.Combine(dir, wantName) : wantName;
+            if (File.Exists(alt)) wavPath = alt;
+        }
+        if (string.IsNullOrEmpty(wavPath) || !File.Exists(wavPath))
+            return;
+
+        if (_audioClip != null)
+        {
+            Destroy(_audioClip);
+            _audioClip = null;
+        }
+        _audioClip = LoadPcm16Wav(wavPath);
+        if (_audioClip == null) return;
+
+        if (_audioSrc == null)
+        {
+            _audioSrc = gameObject.GetComponent<AudioSource>() ?? gameObject.AddComponent<AudioSource>();
+            _audioSrc.playOnAwake = false;
+            _audioSrc.spatialBlend = 0f;
+            _audioSrc.loop = false;
+        }
+        _audioSrc.clip = _audioClip;
+        _audioSrc.mute = muteAudio;
+        _audioSrc.time = 0f;
+        _audioSrc.Play();
+    }
+
+    private static AudioClip LoadPcm16Wav(string path)
+    {
+        try
+        {
+            byte[] bytes = File.ReadAllBytes(path);
+            if (bytes.Length < 44 || bytes[0] != 'R' || bytes[1] != 'I' || bytes[2] != 'F' || bytes[3] != 'F')
+                return null;
+            int channels = 2;
+            int sampleRate = 44100;
+            int bitsPerSample = 16;
+            int dataOffset = -1;
+            int dataSize = 0;
+
+            int pos = 12;
+            while (pos + 8 <= bytes.Length)
+            {
+                string id = System.Text.Encoding.ASCII.GetString(bytes, pos, 4);
+                int chunkSize = BitConverter.ToInt32(bytes, pos + 4);
+                pos += 8;
+                if (id == "fmt " && pos + 16 <= bytes.Length)
+                {
+                    channels = BitConverter.ToInt16(bytes, pos + 2);
+                    sampleRate = BitConverter.ToInt32(bytes, pos + 4);
+                    bitsPerSample = BitConverter.ToInt16(bytes, pos + 14);
+                }
+                else if (id == "data")
+                {
+                    dataOffset = pos;
+                    dataSize = Math.Min(chunkSize, bytes.Length - pos);
+                    break;
+                }
+                pos += chunkSize + (chunkSize & 1);
+            }
+            if (dataOffset < 0 || bitsPerSample != 16 || channels < 1) return null;
+
+            int totalSamples = dataSize / 2;
+            int frames = totalSamples / channels;
+            float[] samples = new float[totalSamples];
+            for (int i = 0; i < totalSamples; i++)
+                samples[i] = BitConverter.ToInt16(bytes, dataOffset + i * 2) / 32768f;
+
+            var clip = AudioClip.Create(Path.GetFileNameWithoutExtension(path), frames, channels, sampleRate, false);
+            clip.SetData(samples, 0);
+            return clip;
+        }
+        catch (Exception ex)
+        {
+            Debug.LogWarning($"[GachaViewer] WAV load failed ({path}): {ex.Message}");
+            return null;
         }
     }
 
@@ -460,6 +986,7 @@ public class GachaViewer : MonoBehaviour
         currentMode = mode;
         _paused = false;
         _triggered = false;
+        _audioSyncedPostTap = false;
 
         if (mainTimelinePrefab == null)
         {
@@ -490,7 +1017,6 @@ public class GachaViewer : MonoBehaviour
         _waitTimeline = _director.GetComponent<LoopWaitTimeline>();
         if (_waitTimeline != null) _waitTimeline.Trigger = false;
 
-        // Character setup (Hatsune Miku, id=21, height=1.58m; pass null skinColors to keep baked material colors)
         _chara = _instance.GetComponentInChildren<CharacterModel>(true);
         var dirLight = _instance.GetComponentInChildren<SekaiDirectionalLight>(true);
         if (_chara != null)
@@ -521,19 +1047,19 @@ public class GachaViewer : MonoBehaviour
             }
         }
 
-        // Prevent SkinnedMeshRenderer (especially Hair vs Face) from rendering with 1-frame-stale
-        // bone matrices when PlayableDirector.Evaluate() runs manually inside LateUpdate().
         foreach (var smr in _instance.GetComponentsInChildren<SkinnedMeshRenderer>(true))
         {
             if (smr != null)
                 smr.forceMatrixRecalculationPerRender = true;
         }
 
-        // Camera & URP Renderer 5 (SekaiRendererLive) + PostEffectV2
         _mainCam = _instance.GetComponentInChildren<Camera>(true);
         var bindings = new Dictionary<string, UnityEngine.Object>();
         if (_mainCam != null)
         {
+            if (overrideTarget == null && _mainCam.GetComponent<AudioListener>() == null)
+                _mainCam.gameObject.AddComponent<AudioListener>();
+
             var camData = _mainCam.GetUniversalAdditionalCameraData();
             if (camData != null)
             {
@@ -563,7 +1089,6 @@ public class GachaViewer : MonoBehaviour
                     bindings[tn] = _postEffect;
             }
 
-            // Deactivate MeshFlarePara GameObject cleanly to prevent uninitialized screen-quad artifacts
             var flare = _mainCam.GetComponentInChildren<MeshFlareParaController>(true);
             if (flare != null)
             {
@@ -572,7 +1097,6 @@ public class GachaViewer : MonoBehaviour
             }
         }
 
-        // Populate crystal orb slots
         var gatyaRoot = _instance.transform.Find("gatya/root");
         if (gatyaRoot != null)
         {
@@ -597,7 +1121,9 @@ public class GachaViewer : MonoBehaviour
             }
         }
 
-        // Configure rarity outcome effects, sky texture, beam prefab, and lighting animation clip
+        if (_usingRuntimeBundles)
+            RebindMaterialsInHierarchy(_instance);
+
         var timelineAsset = _director.playableAsset as TimelineAsset;
         var outputTracks = timelineAsset != null ? timelineAsset.GetOutputTracks().Where(t => t != null).ToList() : new List<TrackAsset>();
 
@@ -684,7 +1210,10 @@ public class GachaViewer : MonoBehaviour
 
         _director.time = 0.0;
         if (overrideTarget == null)
+        {
             _director.Play();
+            PrepareAudioForLive(mode);
+        }
 
         _status = $"Playing {mode} ({(tenPull ? "10-pull" : "1-pull")})";
     }
@@ -718,17 +1247,22 @@ public class GachaViewer : MonoBehaviour
     private void OnGUI()
     {
         if (!showHud || _recording) return;
-        GUILayout.BeginArea(new Rect(14, 14, 340, 175), GUI.skin.box);
-        GUILayout.Label($"Project SEKAI Gacha Viewer | {_status}");
+        GUILayout.BeginArea(new Rect(14, 14, 380, 200), GUI.skin.box);
+        GUILayout.Label($"SekaiRender — Gacha | {_status}");
         if (_director != null)
-            GUILayout.Label($"Time: {_director.time:F2}s / {_director.duration:F2}s");
+            GUILayout.Label($"Time: {_director.time:F2}s / {_director.duration:F2}s   |   Audio: {(muteAudio ? "Muted" : "On")}");
+        GUILayout.BeginHorizontal();
+        if (GUILayout.Button(_paused ? "Resume (Space)" : "Pause (Space)", GUILayout.Height(24))) TogglePause();
+        if (GUILayout.Button(muteAudio ? "Unmute (M)" : "Mute (M)", GUILayout.Height(24))) ToggleMute();
+        if (GUILayout.Button("Trigger (Enter)", GUILayout.Height(24))) TriggerLoop();
+        if (GUILayout.Button("Replay (R)", GUILayout.Height(24))) SpawnAndPlay(currentMode);
+        GUILayout.EndHorizontal();
         GUILayout.Label("[1] 2* Blue  [2] 3* Gold  [3] 4* Rainbow  [4] 3*->4* Flip");
-        GUILayout.Label("[Enter/Click] Trigger  [Space] Pause  [T] 1/10-pull");
-        GUILayout.Label("[R] Replay  [H] Hide HUD");
+        GUILayout.Label("[T] 1/10-pull  [H] Hide HUD");
         GUILayout.EndArea();
     }
 
-    private static void ExitBatch(int code)
+    private static void ExitApp(int code)
     {
         Environment.SetEnvironmentVariable("SEKAI_RENDER_OUT", null);
 #if UNITY_EDITOR
@@ -736,11 +1270,16 @@ public class GachaViewer : MonoBehaviour
             UnityEditor.EditorApplication.Exit(code);
         else
             UnityEditor.EditorApplication.isPlaying = false;
+#else
+        Application.Quit(code);
 #endif
     }
 
-    private static string FindFfmpeg()
+    private string FindFfmpeg()
     {
+        if (!string.IsNullOrEmpty(_ffmpegOverridePath) && File.Exists(_ffmpegOverridePath))
+            return _ffmpegOverridePath;
+
         string env = Environment.GetEnvironmentVariable("FFMPEG_PATH");
         if (!string.IsNullOrEmpty(env) && File.Exists(env)) return env;
 

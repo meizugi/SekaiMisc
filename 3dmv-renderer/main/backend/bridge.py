@@ -1,0 +1,425 @@
+"""JS-callable DesktopApi bridge exposed to pywebview and the local preview server."""
+
+from __future__ import annotations
+
+import json
+import threading
+from typing import Any
+
+from .bundle_retarget import ensure_win64_bundles
+from .config import (
+    ABCACHE_PATH,
+    BUNDLES_DIR,
+    OUTPUT_DIR,
+    THUMBS_DIR,
+    UNITY_PROJECT_DIR,
+    ensure_dirs,
+    load_app_settings,
+    load_cdn_config,
+    save_app_settings,
+    use_standalone_player,
+)
+from .downloader import download_bundles, refresh_abcache
+from .master_db import MasterCatalog, ensure_master_db
+from .mv_catalog import resolve_music_id
+from .presets import (
+    compute_disk_stats,
+    delete_preset,
+    list_presets,
+    list_renders,
+    open_output_folder,
+    open_render_file,
+    save_preset,
+)
+from .project_sync import get_unsynced_bundles, sync_bundles_to_unity
+from .runner import UnityRunner, write_mv_config
+from .thumbnails import thumbnail_store
+
+
+class DesktopApi:
+    """Thread-safe API bridge for the Sekai 3DMV Studio frontend."""
+
+    def __init__(self) -> None:
+        ensure_dirs()
+        self.catalog = MasterCatalog()
+        self.runner = UnityRunner()
+        self._window: Any = None
+        self._busy = False
+        self._lock = threading.Lock()
+        self._cancel_event = threading.Event()
+        self._last_progress: dict[str, Any] = {"stage": "idle", "percent": 0, "message": "Ready"}
+
+    def attach_window(self, window: Any) -> None:
+        self._window = window
+
+    def _emit_progress(self, payload: dict[str, Any]) -> None:
+        self._last_progress = dict(payload)
+        if self._window is not None:
+            try:
+                js = f"window.__onProgress && window.__onProgress({json.dumps(payload, ensure_ascii=False)});"
+                self._window.evaluate_js(js)
+            except Exception:
+                pass
+
+    def _enrich_slots(self, slots: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        enriched: list[dict[str, Any]] = []
+        for s in slots:
+            copy = dict(s)
+            ch = self.catalog.characters.get(int(copy["characterId"]), {})
+            copy["bodyType"] = ch.get("bodyType", "ladies_m")
+            copy["heightCm"] = float(ch.get("height", 158.0))
+            copy["isMale"] = ch.get("figure") in ("mens", "boys")
+            copy["skinColor"] = ch.get("skinColor", "#fff5e8")
+            copy["skinShadow1"] = ch.get("skinShadow1", "#f4b6cd")
+            copy["skinShadow2"] = ch.get("skinShadow2", "#e982a5")
+            enriched.append(copy)
+        return enriched
+
+    def get_progress(self) -> dict[str, Any]:
+        return dict(self._last_progress)
+
+    def get_settings(self) -> dict[str, Any]:
+        return {"ok": True, "settings": load_app_settings()}
+
+    def save_settings(self, updates: dict[str, Any]) -> dict[str, Any]:
+        return {"ok": True, "settings": save_app_settings(updates or {})}
+
+    def init_app(self) -> dict[str, Any]:
+        self.catalog.load()
+        thumbnail_store.ensure_char_thumbs()
+        # Resolve exact default & BNW body thumbs from costume index if already cached, else fallback pattern
+        chars_out = []
+        for ch in self.catalog.characters.values():
+            copy = dict(ch)
+            cid = copy["id"]
+            if self.catalog.costumes._loaded:
+                copy["defaultBodyThumb"] = self.catalog.costumes.resolve_thumb(cid, "body", copy["defaultBody"]) or copy["defaultBodyThumb"]
+                copy["bnwBodyThumb"] = self.catalog.costumes.resolve_thumb(cid, "body", copy["bnwBody"]) or copy["bnwBodyThumb"]
+                copy["defaultFaceThumb"] = self.catalog.costumes.resolve_thumb(cid, "hair", copy["defaultFace"]) or copy["defaultFaceThumb"]
+            chars_out.append(copy)
+        disk = compute_disk_stats()
+        cfg = load_cdn_config()
+        return {
+            "ok": True,
+            "mvs": self.catalog.mv_list,
+            "characters": chars_out,
+            "settings": load_app_settings(),
+            "thumbsBaseUrl": THUMBS_DIR.as_uri(),
+            "unityReady": use_standalone_player() or (UNITY_PROJECT_DIR / "Assets" / "MvViewer.cs").is_file(),
+            "abcacheReady": ABCACHE_PATH.is_file(),
+            "cdnVersion": f"{cfg['app_region'].upper()} {cfg['app_version']} ({cfg['asset_version']})",
+            "totalCatalogBundles": self.catalog.abcache.total_count,
+            "downloadedBundleCount": disk["downloadedBundleCount"],
+            "downloadedBytes": disk["downloadedBytes"],
+            "decodedAudioBytes": disk["decodedAudioBytes"],
+            "outputDir": str(OUTPUT_DIR),
+            "renders": list_renders(),
+            "presets": list_presets(),
+        }
+
+    def get_mv_details(self, mv_id: str) -> dict[str, Any]:
+        self.catalog.load()
+        mv_bundle = f"live_pv/mv_data/{mv_id}"
+        if not (BUNDLES_DIR / mv_bundle).is_file() and mv_bundle in self.catalog.bundle_sizes:
+            self._emit_progress({"stage": "mv_data", "percent": 30, "message": f"Fetching mv_data/{mv_id}..."})
+            download_bundles([mv_bundle], on_progress=self._emit_progress, workers=4)
+            self._emit_progress({"stage": "idle", "percent": 100, "message": "Loaded MV metadata."})
+
+        mv_data = self.catalog.read_mv_data(mv_id)
+        if mv_data is None:
+            return {"ok": False, "error": f"Could not load mv_data/{mv_id}"}
+
+        mv_data["slots"] = self._enrich_slots(mv_data["slots"])
+        slot_thumbs = []
+        for s in mv_data["slots"]:
+            for k in ("bodyThumb", "faceThumb", "headThumb"):
+                if s.get(k):
+                    slot_thumbs.append(s[k])
+        thumbnail_store.ensure_costume_thumbs(slot_thumbs)
+
+        music_id = resolve_music_id(mv_id)
+        m = self.catalog.musics.get(music_id, {})
+        vocals = self.catalog.vocals_by_music.get(music_id, [])
+        for v in vocals:
+            v["downloaded"] = (BUNDLES_DIR / v["bundle"]).is_file()
+
+        default_vocal = next((v["assetbundleName"] for v in vocals if v["type"] == "sekai"), "")
+        if not default_vocal and vocals:
+            default_vocal = vocals[0]["assetbundleName"]
+
+        has_cutin = bool(mv_data.get("cutInChildIds")) and f"live_pv/timeline/{mv_id}/cutin" in self.catalog.bundle_sizes
+        is_solo_vl = len(mv_id) == 6 and mv_id.startswith("3") and mv_id.isdigit()
+        if is_solo_vl:
+            base_cand = mv_id[1:5]
+            base_mv_id = base_cand if f"live_pv/mv_data/{base_cand}" in self.catalog.bundle_sizes else mv_id
+            solo_vl_mv_id = mv_id
+        else:
+            base_mv_id = mv_id
+            solo_cand = f"3{mv_id}0"
+            solo_vl_mv_id = solo_cand if f"live_pv/mv_data/{solo_cand}" in self.catalog.bundle_sizes else ""
+
+        return {
+            "ok": True,
+            "mvId": mv_id,
+            "baseMvId": base_mv_id,
+            "soloVlMvId": solo_vl_mv_id,
+            "isSoloVl": is_solo_vl,
+            "title": m.get("title") or f"MV {mv_id}",
+            "composer": m.get("composer") or "",
+            "fillerSec": float(m.get("fillerSec", 0.0) or 0.0),
+            "durationEst": float(m.get("secForMusicScoreMaker", 120.0) or 120.0),
+            "jacketAsset": m.get("assetbundleName") or "",
+            "hasCutIn": has_cutin,
+            "mvData": mv_data,
+            "vocals": vocals,
+            "defaultVocal": default_vocal,
+        }
+
+    def get_char_costumes(self, character_id: int, search: str = "", limit: int = 0) -> dict[str, Any]:
+        self.catalog.load()
+        res = self.catalog.search_costumes(character_id, search, limit)
+        # Pre-warm first 60 unique base costumes per tab so the initial grouped view renders immediately
+        thumbs: list[str] = []
+        for tab in ("body", "hair", "head"):
+            seen_assets: set[str] = set()
+            for it in res.get(tab, ()):
+                t = it.get("thumb")
+                if not t:
+                    continue
+                ab = it.get("assetName") or t
+                if ab in seen_assets:
+                    continue
+                seen_assets.add(ab)
+                thumbs.append(t)
+                if len(seen_assets) >= 60:
+                    break
+        thumbnail_store.ensure_costume_thumbs(thumbs)
+        return res
+
+    def ensure_thumbs(self, names: list[str]) -> dict[str, Any]:
+        written = thumbnail_store.ensure_costume_thumbs(names or [])
+        return {"ok": True, "written": written}
+
+    def resolve_char_defaults(self, character_id: int, use_bnw: bool = True) -> dict[str, Any]:
+        self.catalog.load()
+        cid = int(character_id)
+        ch = self.catalog.characters.get(cid)
+        if not ch:
+            return {"ok": False}
+        body_name = ch["bnwBody"] if use_bnw else ch["defaultBody"]
+        face_name = ch["defaultFace"]
+        body_disp = self.catalog.costumes.resolve_name(cid, "body", body_name, body_name)
+        body_thumb = self.catalog.costumes.resolve_thumb(cid, "body", body_name)
+        face_disp = self.catalog.costumes.resolve_name(cid, "hair", face_name, face_name)
+        face_thumb = self.catalog.costumes.resolve_thumb(cid, "hair", face_name)
+        thumbnail_store.ensure_costume_thumbs([body_thumb, face_thumb])
+        return {
+            "ok": True,
+            "bodyName": body_name,
+            "bodyDisplayName": body_disp,
+            "bodyThumb": body_thumb,
+            "faceName": face_name,
+            "faceDisplayName": face_disp,
+            "faceThumb": face_thumb,
+        }
+
+    def _resolve_runtime_bundle_files(self, req_all: list[str], on_progress: Any = None) -> list[str]:
+        """Prepare and return Windows x64 retargeted AssetBundle paths for standalone playback."""
+        return ensure_win64_bundles(req_all, on_progress=on_progress)
+
+    def check_assets(self, mv_id: str, slots: list[dict[str, Any]], vocal_ab: str = "", enable_cutin: bool = False) -> dict[str, Any]:
+        self.catalog.load()
+        vocal_bundle = f"music/long/{vocal_ab}" if vocal_ab else None
+        req = self.catalog.collect_mv_bundles(mv_id, slots, vocal_bundle, enable_cutin=bool(enable_cutin))
+        standalone = use_standalone_player()
+        unsynced = [] if standalone else get_unsynced_bundles(req["all"])
+        disk = compute_disk_stats()
+        return {
+            "ok": True,
+            "totalCount": req["totalCount"],
+            "missingCount": req["missingCount"],
+            "unsyncedCount": len(unsynced),
+            "totalBytes": req["totalBytes"],
+            "missingBytes": req["missingBytes"],
+            "missing": req["missing"][:40],
+            "readyToPlay": req["missingCount"] == 0 and len(unsynced) == 0,
+            "standalone": standalone,
+            "downloadedBundleCount": disk["downloadedBundleCount"],
+            "downloadedBytes": disk["downloadedBytes"],
+        }
+
+    def download_and_sync(self, mv_id: str, slots: list[dict[str, Any]], vocal_ab: str = "", enable_cutin: bool = False) -> dict[str, Any]:
+        with self._lock:
+            if self._busy:
+                return {"ok": False, "error": "Another operation is already running."}
+            self._busy = True
+            self._cancel_event.clear()
+        try:
+            self.catalog.load()
+            vocal_bundle = f"music/long/{vocal_ab}" if vocal_ab else None
+            req = self.catalog.collect_mv_bundles(mv_id, slots, vocal_bundle, enable_cutin=bool(enable_cutin))
+            dl_res = download_bundles(req["all"], on_progress=self._emit_progress, workers=8, cancel_event=self._cancel_event)
+            if dl_res.get("cancelled"):
+                self._emit_progress({"stage": "idle", "percent": 0, "message": "Download cancelled."})
+                return {"ok": False, "cancelled": True, "error": "Download cancelled by user."}
+            if use_standalone_player():
+                self._resolve_runtime_bundle_files(req["all"], on_progress=self._emit_progress)
+                sync_res = {"ok": True, "syncedCount": 0, "retargetedStandalone": True}
+                self._emit_progress({"stage": "done", "percent": 100, "message": "Assets downloaded and ready."})
+            else:
+                sync_res = sync_bundles_to_unity(req["all"], req["all"], on_progress=self._emit_progress)
+                self._emit_progress({"stage": "done", "percent": 100, "message": "Assets downloaded and synced."})
+            return {"ok": True, "download": dl_res, "sync": sync_res}
+        except Exception as exc:
+            self._emit_progress({"stage": "error", "percent": 0, "message": str(exc)})
+            return {"ok": False, "error": str(exc)}
+        finally:
+            with self._lock:
+                self._busy = False
+
+    def refresh_cdn_index(self) -> dict[str, Any]:
+        with self._lock:
+            if self._busy:
+                return {"ok": False, "error": "Another operation is already running."}
+            self._busy = True
+            self._cancel_event.clear()
+        try:
+            self._emit_progress({"stage": "master", "percent": 10, "message": "Updating JP master DB..."})
+            ensure_master_db(force=True)
+            refresh_abcache(on_progress=self._emit_progress)
+            self.catalog.load(force_reload=True)
+            self._emit_progress(
+                {"stage": "done", "percent": 100, "message": f"Index updated ({self.catalog.abcache.total_count} bundles)."}
+            )
+            return {"ok": True, "bundleCount": self.catalog.abcache.total_count, "mvCount": len(self.catalog.mv_list)}
+        except Exception as exc:
+            self._emit_progress({"stage": "error", "percent": 0, "message": str(exc)})
+            return {"ok": False, "error": str(exc)}
+        finally:
+            with self._lock:
+                self._busy = False
+
+    def _resolve_cutin_run_opts(self, mv_id: str, enable_cutin: bool) -> dict[str, Any]:
+        if not enable_cutin:
+            return {"enableCutIn": False, "cutInChildIds": [], "officialSlotCharIds": []}
+        mv_data = self.catalog.read_mv_data(mv_id) or {}
+        return {
+            "enableCutIn": bool(mv_data.get("cutInChildIds")),
+            "cutInChildIds": mv_data.get("cutInChildIds") or [],
+            "officialSlotCharIds": [int(s["characterId"]) for s in (mv_data.get("slots") or [])],
+        }
+
+    def launch_live(self, payload: dict[str, Any]) -> dict[str, Any]:
+        mv_id = str(payload["mvId"])
+        slots = self._enrich_slots(list(payload["slots"]))
+        vocal_ab = str(payload.get("vocalAssetName") or "")
+        enable_cutin = bool(payload.get("enableCutIn", False))
+        check = self.check_assets(mv_id, slots, vocal_ab, enable_cutin=enable_cutin)
+        if not check["readyToPlay"]:
+            dl = self.download_and_sync(mv_id, slots, vocal_ab, enable_cutin=enable_cutin)
+            if not dl.get("ok"):
+                return dl
+
+        self.catalog.load()
+        vocal_bundle = f"music/long/{vocal_ab}" if vocal_ab else None
+        req = self.catalog.collect_mv_bundles(mv_id, slots, vocal_bundle, enable_cutin=enable_cutin)
+        bundle_files = self._resolve_runtime_bundle_files(req["all"], on_progress=self._emit_progress) if use_standalone_player() else []
+
+        cutin_opts = self._resolve_cutin_run_opts(mv_id, enable_cutin)
+        cfg = write_mv_config(
+            mv_id=mv_id,
+            title=str(payload.get("title") or f"MV {mv_id}"),
+            slots=slots,
+            filler_sec=float(payload.get("fillerSec", 0.0) or 0.0),
+            vocal_assetbundle_name=vocal_ab or None,
+            mute_audio=bool(payload.get("muteAudio", False)),
+            mode="live",
+            export_opts={
+                "enableSpringBones": bool(payload.get("enableSpringBones", True)),
+                "enableDof": bool(payload.get("enableDof", False)),
+                **cutin_opts,
+            },
+            bundle_files=bundle_files,
+        )
+        res = self.runner.launch_live(on_progress=self._emit_progress)
+        return {"ok": True, "runner": res, "config": cfg}
+
+    def export_mp4(self, payload: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            if self._busy:
+                return {"ok": False, "error": "Another operation is already running."}
+            self._busy = True
+            self._cancel_event.clear()
+        try:
+            mv_id = str(payload["mvId"])
+            slots = self._enrich_slots(list(payload["slots"]))
+            vocal_ab = str(payload.get("vocalAssetName") or "")
+            enable_cutin = bool(payload.get("enableCutIn", False))
+
+            self.catalog.load()
+            vocal_bundle = f"music/long/{vocal_ab}" if vocal_ab else None
+            req = self.catalog.collect_mv_bundles(mv_id, slots, vocal_bundle, enable_cutin=enable_cutin)
+            if req["missingCount"] > 0:
+                dl = download_bundles(req["all"], on_progress=self._emit_progress, workers=8, cancel_event=self._cancel_event)
+                if dl.get("cancelled"):
+                    self._emit_progress({"stage": "idle", "percent": 0, "message": "Export cancelled."})
+                    return {"ok": False, "cancelled": True, "error": "Export cancelled during download."}
+            if not use_standalone_player():
+                sync_bundles_to_unity(req["all"], req["all"], on_progress=self._emit_progress)
+
+            bundle_files = self._resolve_runtime_bundle_files(req["all"], on_progress=self._emit_progress) if use_standalone_player() else []
+            cutin_opts = self._resolve_cutin_run_opts(mv_id, enable_cutin)
+            cfg = write_mv_config(
+                mv_id=mv_id,
+                title=str(payload.get("title") or f"MV {mv_id}"),
+                slots=slots,
+                filler_sec=float(payload.get("fillerSec", 0.0) or 0.0),
+                vocal_assetbundle_name=vocal_ab or None,
+                mute_audio=bool(payload.get("muteAudio", False)),
+                mode="render",
+                export_opts={
+                    "width": int(payload.get("width", 1920)),
+                    "height": int(payload.get("height", 1080)),
+                    "fps": int(payload.get("fps", 60)),
+                    "crf": int(payload.get("crf", 18)),
+                    "startSec": float(payload.get("startSec", 0.0) or 0.0),
+                    "maxDurationSec": float(payload.get("maxDurationSec", 0.0) or 0.0),
+                    "enableSpringBones": bool(payload.get("enableSpringBones", True)),
+                    "enableDof": bool(payload.get("enableDof", False)),
+                    **cutin_opts,
+                },
+                bundle_files=bundle_files,
+            )
+            res = self.runner.render_mp4(cfg["outputMp4Path"], on_progress=self._emit_progress)
+            res["renders"] = list_renders()
+            return res
+        except Exception as exc:
+            self._emit_progress({"stage": "error", "percent": 0, "message": str(exc)})
+            return {"ok": False, "error": str(exc)}
+        finally:
+            with self._lock:
+                self._busy = False
+
+    def stop_unity(self) -> dict[str, Any]:
+        self._cancel_event.set()
+        stopped = self.runner.stop()
+        self._emit_progress({"stage": "idle", "percent": 0, "message": "Stopped active job." if stopped else "Cancelled."})
+        return {"ok": True, "stopped": stopped}
+
+    def list_renders(self) -> dict[str, Any]:
+        return {"ok": True, "renders": list_renders()}
+
+    def open_render_file(self, filename: str) -> dict[str, Any]:
+        return open_render_file(filename)
+
+    def open_output_folder(self) -> dict[str, Any]:
+        return open_output_folder()
+
+    def list_presets(self) -> dict[str, Any]:
+        return {"ok": True, "presets": list_presets()}
+
+    def save_preset(self, name: str, mv_id: str, vocal_ab: str, slots: list[dict[str, Any]]) -> dict[str, Any]:
+        return save_preset(name, mv_id, vocal_ab, slots)
+
+    def delete_preset(self, name: str) -> dict[str, Any]:
+        return delete_preset(name)

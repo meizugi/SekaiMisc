@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sekai 3DMV Studio</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpolygon points='9,2 30,2 23,30 2,30' fill='%2300aba1'/%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Outfit:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="css/tokens.css" />
+  <link rel="stylesheet" href="css/layout.css" />
+  <link rel="stylesheet" href="css/components.css" />
+  <link rel="stylesheet" href="css/modals.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Studio Header -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="sekai-prism" aria-hidden="true"></span>
+        <div class="brand-copy">
+          <div class="brand-title">SEKAI 3DMV STUDIO</div>
+          <div class="brand-meta">
+            <span id="cdnMetaBadge" class="meta-chip">JP CDN</span>
+            <span id="cacheDiskBadge" class="meta-chip">0 MB cached</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="status-channel" aria-live="polite">
+        <div class="status-row">
+          <span id="progressText" class="status-text">Initializing catalog...</span>
+          <span id="progressPct" class="status-pct">0%</span>
+        </div>
+        <div class="progress-track">
+          <div id="progressFill" class="progress-fill" style="width: 0%"></div>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button id="btnSettings" class="btn btn-icon" type="button" title="Export settings & live hotkeys">Settings</button>
+        <button id="btnTheme" class="btn btn-icon" type="button" title="Toggle Daylight / Stage Night theme">Night</button>
+        <button id="btnWatchLive" class="btn btn-primary btn-chamfer" type="button" disabled>Watch Live 3D</button>
+        <button id="btnStop" class="btn btn-danger" type="button">Stop</button>
+      </div>
+    </header>
+
+    <!-- Main 3-Pane Studio Cockpit -->
+    <div class="cockpit">
+      <!-- Left Rail: On-Demand 3DMV Library -->
+      <aside class="rail-library">
+        <div class="rail-head">
+          <div class="rail-title-row">
+            <span class="eyebrow">3DMV LIBRARY</span>
+            <span id="mvCountBadge" class="mono-count">0</span>
+          </div>
+          <input id="mvSearch" class="input-field" type="text" placeholder="Search title, composer, ID..." />
+          <div class="filter-bar" id="mvFilterGroup">
+            <button class="filter-pill active" type="button" data-mv-filter="all">All</button>
+            <button class="filter-pill" type="button" data-mv-filter="local">Local</button>
+            <button class="filter-pill" type="button" data-mv-filter="featured">Featured</button>
+          </div>
+        </div>
+        <div id="mvList" class="mv-list" role="listbox" aria-label="3DMV songs"></div>
+      </aside>
+
+      <!-- Center Stage: Selected 3DMV & Position Cast Matrix -->
+      <main class="stage-main">
+        <section class="stage-hero">
+          <div class="stage-hero-top">
+            <div class="stage-title-wrap">
+              <h1 id="mvTitleHeading" class="mv-heading">Loading catalog...</h1>
+              <div id="mvComposer" class="mv-composer"></div>
+            </div>
+
+            <div class="audio-box">
+              <label class="field-label" for="vocalSelect">VOCAL TRACK</label>
+              <div class="audio-controls">
+                <select id="vocalSelect" class="select-field select-vocal"></select>
+                <label class="check-chip" title="Mute audio in Live mode and omit audio in MP4">
+                  <input id="muteToggle" type="checkbox" />
+                  <span>Mute</span>
+                </label>
+                <label id="cutInWrap" class="check-chip hidden" title="Play Another 3DMV Cut-In scenes during this 3DMV">
+                  <input id="cutInToggle" type="checkbox" />
+                  <span>Cut-In</span>
+                </label>
+                <label id="soloVlWrap" class="check-chip hidden" title="Switch to the Solo Virtual Live 3DMV version of this song">
+                  <input id="soloVlToggle" type="checkbox" />
+                  <span>Solo VL</span>
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <div class="cast-toolbar">
+            <div class="toolbar-left">
+              <div class="seg-group" id="slotFilterGroup">
+                <button class="seg active" type="button" data-filter="all">All Slots</button>
+                <button class="seg" type="button" data-filter="main">Main</button>
+                <button class="seg" type="button" data-filter="insert">Insert</button>
+              </div>
+              <span id="slotVisibleCount" class="mono-muted">0 positions</span>
+            </div>
+
+            <div class="toolbar-right">
+              <button id="btnResetCast" class="btn btn-sm btn-ghost" type="button">Official Cast</button>
+              <button id="btnApplyBnw" class="btn btn-sm btn-ghost" type="button" title="Switch every character to their Brand New World default outfit">BNW Defaults</button>
+              <button id="btnRandomCast" class="btn btn-sm btn-ghost" type="button">Shuffle</button>
+              <div class="preset-group">
+                <select id="presetSelect" class="select-field select-preset" aria-label="Saved cast presets">
+                  <option value="">Presets...</option>
+                </select>
+                <button id="btnSavePreset" class="btn btn-sm btn-ghost" type="button">Save</button>
+                <button id="btnDeletePreset" class="btn btn-sm btn-ghost" type="button" title="Delete selected preset">Del</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="swapBanner" class="swap-banner hidden">
+            <span>Swapping Position <strong id="swapSourceLabel">#01</strong> / click Swap Here on any other slot to trade characters and outfits.</span>
+            <button id="btnCancelSwap" class="btn btn-xs btn-ghost" type="button">Cancel</button>
+          </div>
+        </section>
+
+        <section id="slotGrid" class="slot-grid" aria-label="Position and costume assignments"></section>
+      </main>
+
+      <!-- Right Inspector: Assets Status, Big Export CTA & Recent Renders -->
+      <aside class="rail-inspector">
+        <section class="insp-section">
+          <div class="insp-head">
+            <span class="eyebrow">3DMV ASSETS</span>
+            <span id="assetBadge" class="status-pill pill-warn">Checking</span>
+          </div>
+
+          <div id="assetAlertText" class="asset-status-msg">Checking local assets...</div>
+
+          <div id="assetDownloadRow" class="insp-actions hidden">
+            <button id="btnDownloadSync" class="btn btn-primary btn-full" type="button" disabled>Download</button>
+          </div>
+        </section>
+
+        <!-- Primary Export Action (settings live inside Settings modal) -->
+        <section class="insp-section export-cta-section">
+          <div class="insp-head">
+            <span class="eyebrow">RENDER VIDEO</span>
+            <button id="btnOpenOut" class="btn btn-xs btn-ghost" type="button">Open Folder</button>
+          </div>
+
+          <button id="btnExportMp4" class="btn btn-sky btn-chamfer btn-export-lg btn-full" type="button" disabled>
+            Export MP4
+          </button>
+
+          <div class="export-spec-row">
+            <span id="exportSpecSummary" class="mono-muted">1080p · 60 fps · CRF 18</span>
+            <button id="btnOpenExportSettings" class="link-btn" type="button">Settings</button>
+          </div>
+        </section>
+
+        <!-- Recent Renders -->
+        <section class="insp-section insp-grow">
+          <div class="insp-head">
+            <span class="eyebrow">RECENT RENDERS</span>
+            <span id="renderCountBadge" class="mono-count">0</span>
+          </div>
+          <div id="renderList" class="render-list"></div>
+        </section>
+      </aside>
+    </div>
+  </div>
+
+  <!-- Costume Picker Modal -->
+  <div id="costumeModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal-backdrop"></div>
+    <div class="modal-box">
+      <div class="modal-head">
+        <div class="modal-head-left">
+          <img id="modalCharPortrait" class="modal-char-portrait" alt="" />
+          <div class="modal-head-copy">
+            <div class="modal-kicker">
+              <span id="modalCharSwatch" class="char-swatch"></span>
+              <span id="modalPosLabel" class="eyebrow">POS #01</span>
+            </div>
+            <h2 id="modalTitle">Select Costume</h2>
+            <div id="modalSub" class="modal-sub">Body, Hairstyle, and Head Accessory</div>
+          </div>
+        </div>
+        <div class="modal-head-right">
+          <div id="modalOutfitPreview" class="modal-outfit-preview" aria-label="Selected outfit preview"></div>
+          <button id="btnCloseModal" class="btn btn-sm btn-ghost" type="button">Close</button>
+        </div>
+      </div>
+
+      <div class="modal-controls">
+        <div class="seg-group" id="modalTabGroup">
+          <button class="seg active" type="button" data-tab="body">Body <span id="tabCntBody" class="tab-cnt">0</span></button>
+          <button class="seg" type="button" data-tab="hair">Hair / Face <span id="tabCntHair" class="tab-cnt">0</span></button>
+          <button class="seg" type="button" data-tab="head">Accessory <span id="tabCntHead" class="tab-cnt">0</span></button>
+        </div>
+        <input id="costumeSearch" class="input-field modal-search" type="text" placeholder="Filter by costume name, color, or ID (e.g. 99/0001)..." />
+        <label class="check-chip">
+          <input id="costumeLocalOnly" type="checkbox" />
+          <span>Local only</span>
+        </label>
+      </div>
+
+      <div id="costumeList" class="costume-list"></div>
+
+      <div id="costumeVariantOverlay" class="variant-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="variantModalTitle">
+        <div id="variantBackdrop" class="variant-backdrop"></div>
+        <div class="variant-box">
+          <div class="variant-head">
+            <div class="variant-head-copy">
+              <div id="variantAssetMeta" class="variant-asset-meta"></div>
+              <h3 id="variantModalTitle">Choose Color Variant</h3>
+            </div>
+            <button id="btnCloseVariant" class="btn btn-xs btn-ghost" type="button">Close</button>
+          </div>
+          <div id="variantGrid" class="variant-grid"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings Modal (MP4 Export Settings + Live 3D Hotkeys) -->
+  <div id="settingsModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
+    <div class="modal-backdrop" id="settingsModalBackdrop"></div>
+    <div class="modal-box modal-box-md">
+      <div class="modal-head">
+        <div>
+          <span class="eyebrow">STUDIO PREFERENCES</span>
+          <h2 id="settingsModalTitle">Settings</h2>
+        </div>
+        <button id="btnCloseSettings" class="btn btn-sm btn-ghost" type="button">Done</button>
+      </div>
+
+      <div class="settings-body">
+        <section class="settings-group">
+          <div class="eyebrow">MP4 EXPORT</div>
+          <div class="form-grid">
+            <label class="form-cell">
+              <span>Resolution</span>
+              <select id="expRes" class="select-field">
+                <option value="1280x720">1280 x 720 (720p)</option>
+                <option value="1920x1080" selected>1920 x 1080 (1080p)</option>
+                <option value="2560x1440">2560 x 1440 (1440p)</option>
+              </select>
+            </label>
+            <label class="form-cell">
+              <span>Frame Rate</span>
+              <select id="expFps" class="select-field">
+                <option value="60" selected>60 fps</option>
+                <option value="30">30 fps</option>
+              </select>
+            </label>
+            <label class="form-cell">
+              <span>Quality (CRF)</span>
+              <select id="expCrf" class="select-field">
+                <option value="16">16 / Archival</option>
+                <option value="18" selected>18 / High</option>
+                <option value="22">22 / Compact</option>
+              </select>
+            </label>
+            <label class="form-cell">
+              <span>Start Sec (0 = beginning)</span>
+              <input id="expStart" class="input-field" type="number" min="0" step="1" value="0" />
+            </label>
+            <label class="form-cell">
+              <span>Max Duration Sec (0 = full)</span>
+              <input id="expDur" class="input-field" type="number" min="0" step="1" value="0" />
+            </label>
+            <label class="form-cell check-cell">
+              <input id="expSpring" type="checkbox" checked />
+              <span>Enable SpringBones</span>
+            </label>
+            <label class="form-cell check-cell" title="Apply Depth of Field camera blur from MV timelines (off by default)">
+              <input id="expDof" type="checkbox" />
+              <span>Enable Depth of Field</span>
+            </label>
+          </div>
+        </section>
+
+        <section class="settings-group">
+          <div class="eyebrow">LIVE 3D WINDOW HOTKEYS</div>
+          <div class="hotkey-table">
+            <div class="hotkey-row"><kbd>Space</kbd><span>Play / Pause playback</span></div>
+            <div class="hotkey-row"><kbd>←</kbd> / <kbd>→</kbd><span>Seek backward / forward 5 seconds</span></div>
+            <div class="hotkey-row"><kbd>M</kbd><span>Mute / Unmute song audio</span></div>
+            <div class="hotkey-row"><kbd>H</kbd><span>Toggle on-screen HUD overlay</span></div>
+            <div class="hotkey-row"><kbd>R</kbd><span>Restart 3DMV from 0:00</span></div>
+            <div class="hotkey-row"><kbd>Esc</kbd><span>Close studio dialogs</span></div>
+          </div>
+        </section>
+
+        <section class="settings-group">
+          <div class="eyebrow">LIBRARY CATALOG</div>
+          <div class="settings-action-row">
+            <span class="cdn-note">Check the JP CDN for newly added songs or costume bundles.</span>
+            <button id="btnRefreshIndex" class="btn btn-sm btn-ghost" type="button">Refresh Index</button>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <!-- Download Confirmation Dialog -->
+  <div id="downloadModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="downloadModalTitle">
+    <div class="modal-backdrop" id="downloadModalBackdrop"></div>
+    <div class="modal-box modal-box-sm">
+      <div class="modal-head">
+        <div>
+          <span class="eyebrow">3DMV DOWNLOAD</span>
+          <h2 id="downloadModalTitle">Download Assets</h2>
+        </div>
+        <button id="btnCloseDownloadModal" class="btn btn-xs btn-ghost" type="button">Close</button>
+      </div>
+      <div class="download-modal-body">
+        <div id="dlModalSong" class="dl-song-name">Selected 3DMV</div>
+        <div class="dl-size-box">
+          <span class="dl-size-label">Download size</span>
+          <strong id="dlModalSize" class="dl-size-value">0 MB</strong>
+        </div>
+        <p id="dlModalDesc" class="dl-desc">Missing files for this 3DMV and selected outfits will be downloaded and prepared on your computer.</p>
+        <div class="dl-actions">
+          <button id="btnCancelDownload" class="btn btn-ghost" type="button">Cancel</button>
+          <button id="btnConfirmDownload" class="btn btn-primary" type="button">Download</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Save Preset Dialog -->
+  <div id="presetModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="presetModalTitle">
+    <div class="modal-backdrop" id="presetModalBackdrop"></div>
+    <div class="modal-box modal-box-sm">
+      <div class="modal-head">
+        <h2 id="presetModalTitle">Save Cast Preset</h2>
+        <button id="btnClosePresetModal" class="btn btn-xs btn-ghost" type="button">Close</button>
+      </div>
+      <div class="preset-modal-body">
+        <label class="form-cell">
+          <span>Preset Name</span>
+          <input id="presetNameInput" class="input-field" type="text" maxlength="60" placeholder="e.g. Emerald BNW 26P" />
+        </label>
+        <div class="preset-modal-actions">
+          <button id="btnConfirmSavePreset" class="btn btn-primary" type="button">Save Preset</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script defer src="js/api.js"></script>
+  <script defer src="js/settings.js"></script>
+  <script defer src="js/library.js"></script>
+  <script defer src="js/cast.js"></script>
+  <script defer src="js/costumes.js"></script>
+  <script defer src="js/main.js"></script>
+</body>
+</html>

@@ -134,6 +134,17 @@ def main() -> int:
         help="Enable UTJ SpringBone hair physics during batch render (default: off for crisp keyframed bangs).",
     )
     parser.add_argument(
+        "--audio-wav",
+        type=Path,
+        default=None,
+        help="Optional pre-mixed 44.1kHz stereo WAV audio track to mux into the output MP4.",
+    )
+    parser.add_argument(
+        "--mute",
+        action="store_true",
+        help="Disable audio muxing even when --audio-wav is provided.",
+    )
+    parser.add_argument(
         "--backend",
         choices=("gpu", "cpu"),
         default="gpu",
@@ -187,6 +198,13 @@ def main() -> int:
     env["SEKAI_RENDER_FPS"] = str(args.fps)
     env["SEKAI_RENDER_CRF"] = str(args.crf)
     env["SEKAI_SPRING_BONES"] = "1" if args.spring_bones else "0"
+    env["SEKAI_MUTE_AUDIO"] = "1" if args.mute else "0"
+    if args.audio_wav is not None:
+        wav_p = args.audio_wav.resolve()
+        if not wav_p.is_file():
+            print(f"ERROR: --audio-wav file not found: {wav_p}", file=sys.stderr)
+            return 2
+        env["SEKAI_AUDIO_WAV"] = str(wav_p)
     env["FFMPEG_PATH"] = str(ffmpeg_exe)
 
     cmd: list[str] = []
