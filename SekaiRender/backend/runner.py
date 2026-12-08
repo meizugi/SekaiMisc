@@ -269,15 +269,12 @@ class UnityRunner:
         env["SEKAI_MV_CONFIG"] = str(CONFIG_PATH.resolve())
 
         if player_exe is not None:
+            # Headless GPU OpenGLCore (-batchmode without -nographics) skips DWM SwapBuffers VSync pacing
+            # while running 1 full Unity tick per video frame so particles & timelines stay 100% smooth.
             cmd = [
                 str(player_exe),
+                "-batchmode",
                 "-force-glcore",
-                "-screen-width",
-                "640",
-                "-screen-height",
-                "360",
-                "-screen-fullscreen",
-                "0",
                 "-logFile",
                 str(log_path),
             ]
@@ -335,7 +332,17 @@ class UnityRunner:
             self._proc = None
 
         out_p = Path(output_mp4)
-        ok = rc == 0 and out_p.is_file() and out_p.stat().st_size > 1000
+        file_ok = out_p.is_file() and out_p.stat().st_size > 1000
+        log_completed = False
+        if rc != 0 and file_ok and log_path.is_file():
+            try:
+                log_txt = log_path.read_text(encoding="utf-8", errors="ignore")
+                mv_ok = "[MvViewer] DONE " in log_txt and "ffmpegExit=0" in log_txt
+                gacha_ok = "[GachaViewer] RENDER_COMPLETE " in log_txt and "[GachaViewer] ffmpeg exit code = 0" in log_txt
+                log_completed = mv_ok or gacha_ok
+            except OSError:
+                pass
+        ok = file_ok and (rc == 0 or log_completed)
         if on_progress:
             on_progress(
                 {

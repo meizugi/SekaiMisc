@@ -20,11 +20,14 @@ from .config import (
     use_standalone_player,
 )
 from .downloader import download_bundles, refresh_abcache
+from .gacha_audio import GACHA_AUDIO_BUNDLES, ensure_gacha_audio_wav
 from .master_db import MasterCatalog, ensure_master_db
-from .mv_catalog import resolve_music_id
+from .mv_catalog import BASE_SHADER_BUNDLES, resolve_music_id
 from .presets import (
+    clear_local_cache,
     compute_disk_stats,
     delete_preset,
+    delete_render_file,
     list_presets,
     list_renders,
     open_output_folder,
@@ -32,12 +35,21 @@ from .presets import (
     save_preset,
 )
 from .project_sync import get_unsynced_bundles, sync_bundles_to_unity
-from .runner import UnityRunner, write_mv_config
+from .runner import UnityRunner, write_gacha_config, write_mv_config
 from .thumbnails import thumbnail_store
+
+GACHA_UNITY_BUNDLES = [
+    "live_pv/sp/gacha/main",
+    "live_pv/sp/gacha/effect",
+    "live_pv/sp/gacha/model/character",
+    "live_pv/sp/gacha/model/stage",
+    "live_pv/sp/gacha/signal",
+    "live_pv/sp/gacha/timeline",
+]
 
 
 class DesktopApi:
-    """Thread-safe API bridge for the Sekai 3DMV Studio frontend."""
+    """Thread-safe API bridge for the SekaiRender frontend (3DMV + Gacha)."""
 
     def __init__(self) -> None:
         ensure_dirs()
@@ -112,6 +124,8 @@ class DesktopApi:
             "downloadedBundleCount": disk["downloadedBundleCount"],
             "downloadedBytes": disk["downloadedBytes"],
             "decodedAudioBytes": disk["decodedAudioBytes"],
+            "clearableBytes": disk["clearableBytes"],
+            "clearableFileCount": disk["clearableFileCount"],
             "outputDir": str(OUTPUT_DIR),
             "renders": list_renders(),
             "presets": list_presets(),
@@ -198,6 +212,10 @@ class DesktopApi:
 
     def ensure_thumbs(self, names: list[str]) -> dict[str, Any]:
         written = thumbnail_store.ensure_costume_thumbs(names or [])
+        return {"ok": True, "written": written}
+
+    def ensure_jackets(self, names: list[str]) -> dict[str, Any]:
+        written = thumbnail_store.ensure_jacket_thumbs(names or [])
         return {"ok": True, "written": written}
 
     def resolve_char_defaults(self, character_id: int, use_bnw: bool = True) -> dict[str, Any]:
@@ -406,14 +424,209 @@ class DesktopApi:
         self._emit_progress({"stage": "idle", "percent": 0, "message": "Stopped active job." if stopped else "Cancelled."})
         return {"ok": True, "stopped": stopped}
 
+    def set_render_paused(self, paused: bool) -> dict[str, Any]:
+        is_paused = self.runner.set_render_paused(bool(paused))
+        if self._busy:
+            self._emit_progress({
+                "stage": "render",
+                "percent": self._last_progress.get("percent", 0),
+                "message": "Render paused (click Resume to continue)." if is_paused else "Resuming render...",
+            })
+        return {"ok": True, "paused": is_paused}
+
+    # --- Gacha Renderer API ---
+
+    def _collect_gacha_bundles(self) -> tuple[list[str], list[str]]:
+        """Return (all_required_bundles, unity_runtime_bundles) for Gacha mode."""
+        self.catalog.load()
+        unity_all: list[str] = []
+        seen: set[str] = set()
+        for b in [*GACHA_UNITY_BUNDLES, *BASE_SHADER_BUNDLES]:
+            if b not in seen and (b in self.catalog.bundle_sizes or (BUNDLES_DIR / b).is_file()):
+                seen.add(b)
+                unity_all.append(b)
+        all_bundles = list(unity_all)
+        for b in GACHA_AUDIO_BUNDLES:
+            if b not in seen and (b in self.catalog.bundle_sizes or (BUNDLES_DIR / b).is_file()):
+                seen.add(b)
+                all_bundles.append(b)
+        return all_bundles, unity_all
+
+    @staticmethod
+    def _resolve_gacha_audio_variant(gacha_mode: str, gacha_pull: list[int]) -> str:
+        m = (gacha_mode or "auto").strip().lower()
+        if m in ("4star", "3to4"):
+            return "rainbow"
+        if m in ("2star", "3star"):
+            return "normal"
+        return "rainbow" if max(gacha_pull or [2]) >= 4 else "normal"
+
+    def check_gacha_assets(self) -> dict[str, Any]:
+        all_bundles, unity_bundles = self._collect_gacha_bundles()
+        missing = [b for b in all_bundles if not (BUNDLES_DIR / b).is_file()]
+        total_bytes = sum(int(self.catalog.bundle_sizes.get(b, 0)) for b in all_bundles)
+        missing_bytes = sum(int(self.catalog.bundle_sizes.get(b, 0)) for b in missing)
+        standalone = use_standalone_player()
+        unsynced = [] if standalone else get_unsynced_bundles(unity_bundles)
+        disk = compute_disk_stats()
+        return {
+            "ok": True,
+            "totalCount": len(all_bundles),
+            "missingCount": len(missing),
+            "unsyncedCount": len(unsynced),
+            "totalBytes": total_bytes,
+            "missingBytes": missing_bytes,
+            "missing": missing,
+            "readyToPlay": len(missing) == 0 and len(unsynced) == 0,
+            "standalone": standalone,
+            "downloadedBundleCount": disk["downloadedBundleCount"],
+            "downloadedBytes": disk["downloadedBytes"],
+        }
+
+    def _prepare_gacha_assets_unlocked(self) -> tuple[list[str], str, str]:
+        """Download missing Gacha bundles, retarget Win64 bundles, and ensure both WAV tracks."""
+        all_bundles, unity_bundles = self._collect_gacha_bundles()
+        missing = [b for b in all_bundles if not (BUNDLES_DIR / b).is_file()]
+        if missing:
+            dl = download_bundles(all_bundles, on_progress=self._emit_progress, workers=8, cancel_event=self._cancel_event)
+            if dl.get("cancelled"):
+                raise RuntimeError("Download cancelled by user.")
+        if use_standalone_player():
+            bundle_files = self._resolve_runtime_bundle_files(unity_bundles, on_progress=self._emit_progress)
+        else:
+            sync_bundles_to_unity(unity_bundles, unity_bundles, on_progress=self._emit_progress)
+            bundle_files = []
+        self._emit_progress({"stage": "audio", "percent": 92, "message": "Preparing gacha BGM & SE audio..."})
+        wav_normal = str(ensure_gacha_audio_wav("normal").resolve())
+        wav_rainbow = str(ensure_gacha_audio_wav("rainbow").resolve())
+        return bundle_files, wav_normal, wav_rainbow
+
+    def download_gacha_assets(self) -> dict[str, Any]:
+        with self._lock:
+            if self._busy:
+                return {"ok": False, "error": "Another operation is already running."}
+            self._busy = True
+            self._cancel_event.clear()
+        try:
+            self._prepare_gacha_assets_unlocked()
+            self._emit_progress({"stage": "done", "percent": 100, "message": "Gacha assets and audio ready."})
+            return {"ok": True}
+        except Exception as exc:
+            self._emit_progress({"stage": "error", "percent": 0, "message": str(exc)})
+            return {"ok": False, "error": str(exc)}
+        finally:
+            with self._lock:
+                self._busy = False
+
+    def launch_gacha_live(self, payload: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            if self._busy:
+                return {"ok": False, "error": "Another operation is already running."}
+            self._busy = True
+            self._cancel_event.clear()
+        try:
+            gacha_mode = str(payload.get("gachaMode") or "4star")
+            gacha_pull = [int(x) for x in (payload.get("gachaPull") or [4, 2, 2, 2, 2, 3, 2, 2, 2, 2])]
+            bundle_files, wav_normal, wav_rainbow = self._prepare_gacha_assets_unlocked()
+            variant = self._resolve_gacha_audio_variant(gacha_mode, gacha_pull)
+            audio_wav = wav_rainbow if variant == "rainbow" else wav_normal
+            cfg = write_gacha_config(
+                gacha_mode=gacha_mode,
+                gacha_pull=gacha_pull,
+                audio_wav_path=audio_wav,
+                mute_audio=bool(payload.get("muteAudio", False)),
+                mode="live",
+                export_opts={
+                    "enableSpringBones": bool(payload.get("enableSpringBones", False)),
+                    "enableDof": bool(payload.get("enableDof", False)),
+                },
+                bundle_files=bundle_files,
+            )
+            res = self.runner.launch_live(on_progress=self._emit_progress, label="Gacha")
+            return {"ok": True, "runner": res, "config": cfg}
+        except Exception as exc:
+            self._emit_progress({"stage": "error", "percent": 0, "message": str(exc)})
+            return {"ok": False, "error": str(exc)}
+        finally:
+            with self._lock:
+                self._busy = False
+
+    def export_gacha_mp4(self, payload: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            if self._busy:
+                return {"ok": False, "error": "Another operation is already running."}
+            self._busy = True
+            self._cancel_event.clear()
+        try:
+            gacha_mode = str(payload.get("gachaMode") or "4star")
+            gacha_pull = [int(x) for x in (payload.get("gachaPull") or [4, 2, 2, 2, 2, 3, 2, 2, 2, 2])]
+            bundle_files, wav_normal, wav_rainbow = self._prepare_gacha_assets_unlocked()
+            variant = self._resolve_gacha_audio_variant(gacha_mode, gacha_pull)
+            audio_wav = wav_rainbow if variant == "rainbow" else wav_normal
+            cfg = write_gacha_config(
+                gacha_mode=gacha_mode,
+                gacha_pull=gacha_pull,
+                audio_wav_path=audio_wav,
+                mute_audio=bool(payload.get("muteAudio", False)),
+                mode="render",
+                export_opts={
+                    "width": int(payload.get("width", 1920)),
+                    "height": int(payload.get("height", 1080)),
+                    "fps": int(payload.get("fps", 60)),
+                    "crf": int(payload.get("crf", 18)),
+                    "enableSpringBones": bool(payload.get("enableSpringBones", False)),
+                    "enableDof": bool(payload.get("enableDof", False)),
+                },
+                bundle_files=bundle_files,
+            )
+            res = self.runner.render_mp4(cfg["outputMp4Path"], on_progress=self._emit_progress, label="Gacha")
+            res["renders"] = list_renders()
+            return res
+        except Exception as exc:
+            self._emit_progress({"stage": "error", "percent": 0, "message": str(exc)})
+            return {"ok": False, "error": str(exc)}
+        finally:
+            with self._lock:
+                self._busy = False
+
     def list_renders(self) -> dict[str, Any]:
         return {"ok": True, "renders": list_renders()}
 
     def open_render_file(self, filename: str) -> dict[str, Any]:
         return open_render_file(filename)
 
+    def delete_render_file(self, filename: str) -> dict[str, Any]:
+        return delete_render_file(filename)
+
     def open_output_folder(self) -> dict[str, Any]:
         return open_output_folder()
+
+    def get_cache_stats(self) -> dict[str, Any]:
+        return {"ok": True, "disk": compute_disk_stats()}
+
+    def clear_cache(self) -> dict[str, Any]:
+        with self._lock:
+            if self._busy:
+                return {"ok": False, "error": "Stop the running render or download before clearing cache."}
+            self._busy = True
+        try:
+            self._emit_progress({"stage": "cache", "percent": 35, "message": "Clearing downloaded cache..."})
+            res = clear_local_cache()
+            self.catalog.load(force_reload=True)
+            freed_mb = res["freedBytes"] / (1024 * 1024)
+            self._emit_progress({
+                "stage": "done",
+                "percent": 100,
+                "message": f"Cache cleared (freed {freed_mb:.1f} MB). Renders & presets kept.",
+            })
+            res["mvs"] = self.catalog.mv_list
+            return res
+        except Exception as exc:
+            self._emit_progress({"stage": "error", "percent": 0, "message": str(exc)})
+            return {"ok": False, "error": str(exc)}
+        finally:
+            with self._lock:
+                self._busy = False
 
     def list_presets(self) -> dict[str, Any]:
         return {"ok": True, "presets": list_presets()}

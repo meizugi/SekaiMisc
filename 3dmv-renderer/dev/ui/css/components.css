@@ -633,3 +633,28 @@
   font-size: 10px;
   color: var(--muted);
 }
+
+.render-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.btn-danger-ghost {
+  background: transparent;
+  border-color: var(--line);
+  color: var(--sekai-rose);
+}
+
+.btn-danger-ghost:hover:not(:disabled) {
+  background: var(--sekai-rose-soft);
+  border-color: var(--sekai-rose);
+  color: var(--sekai-rose);
+}
+
+.btn-danger-ghost.is-confirming {
+  background: var(--sekai-rose);
+  border-color: var(--sekai-rose);
+  color: #ffffff;
+}

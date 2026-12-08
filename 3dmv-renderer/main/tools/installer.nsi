@@ -1,14 +1,14 @@
-; Sekai3DMVStudio — Windows Setup Installer (NSIS 3 MUI2)
+; SekaiRender — Windows Setup Installer (NSIS 3 MUI2)
 ; Built via tools/build_installer.py
 
 Unicode True
 ManifestDPIAware true
 
 !ifndef APP_NAME
-  !define APP_NAME "Sekai3DMVStudio"
+  !define APP_NAME "SekaiRender"
 !endif
 !ifndef APP_EXE
-  !define APP_EXE "Sekai3DMVStudio.exe"
+  !define APP_EXE "SekaiRender.exe"
 !endif
 !ifndef APP_VERSION
   !define APP_VERSION "1.0.0"
@@ -26,17 +26,16 @@ ManifestDPIAware true
   !error "ASSETS_DIR must be defined via /DASSETS_DIR=..."
 !endif
 
-!define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Sekai3DMVStudio"
+!define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\SekaiRender"
 
 Name "${APP_NAME} ${APP_VERSION}"
 OutFile "${OUT_FILE}"
-InstallDir "$LOCALAPPDATA\Programs\Sekai3DMVStudio"
+InstallDir "$LOCALAPPDATA\Programs\SekaiRender"
 InstallDirRegKey HKCU "${UNINST_KEY}" "InstallLocation"
 RequestExecutionLevel user
 ShowInstDetails show
 ShowUninstDetails show
-SetCompressor /SOLID lzma
-SetCompressorDictSize 32
+SetCompressor zlib
 
 !include "MUI2.nsh"
 !include "FileFunc.nsh"

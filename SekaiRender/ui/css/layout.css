@@ -174,6 +174,19 @@
   flex-wrap: wrap;
 }
 
+.mv-browser-controls .filter-bar {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.mv-browser-controls .filter-pill {
+  height: 31px;
+  padding: 0 11px;
+  white-space: nowrap;
+}
+
 .mv-browser-search {
   width: 280px;
   max-width: 100%;
@@ -186,12 +199,16 @@
   padding: 18px 24px 28px;
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(186px, 1fr));
+  grid-auto-rows: max-content;
   gap: 14px;
   align-content: start;
+  align-items: start;
 }
 
 .mv-card {
-  appearance: none;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   text-align: left;
   display: flex;
   flex-direction: column;
@@ -202,7 +219,13 @@
   overflow: hidden;
   cursor: pointer;
   color: var(--ink);
+  user-select: none;
   transition: transform 140ms var(--ease), border-color 140ms var(--ease), box-shadow 140ms var(--ease);
+}
+
+.mv-card:focus-visible {
+  outline: 2px solid var(--sekai-teal);
+  outline-offset: 2px;
 }
 
 .mv-card:hover {
@@ -218,13 +241,17 @@
 
 .mv-card-art-wrap {
   position: relative;
+  flex: 0 0 auto;
   width: 100%;
-  aspect-ratio: 1 / 1;
+  height: 0;
+  padding-top: 100%;
   background: var(--surface-2);
   overflow: hidden;
 }
 
 .mv-card-art {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   object-fit: cover;

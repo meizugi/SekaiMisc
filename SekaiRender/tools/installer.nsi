@@ -35,8 +35,7 @@ InstallDirRegKey HKCU "${UNINST_KEY}" "InstallLocation"
 RequestExecutionLevel user
 ShowInstDetails show
 ShowUninstDetails show
-SetCompressor /SOLID lzma
-SetCompressorDictSize 32
+SetCompressor zlib
 
 !include "MUI2.nsh"
 !include "FileFunc.nsh"

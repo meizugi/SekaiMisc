@@ -94,12 +94,12 @@
     const frag = document.createDocumentFragment();
     for (const m of filtered) {
       const isSelected = m.mvId === activeId || Boolean(m.soloVlMvId && m.soloVlMvId === activeId);
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "mv-card" + (isSelected ? " active" : "");
-      btn.dataset.mvId = m.mvId;
-      btn.setAttribute("role", "option");
-      btn.setAttribute("aria-selected", isSelected ? "true" : "false");
+      const card = document.createElement("div");
+      card.className = "mv-card" + (isSelected ? " active" : "");
+      card.dataset.mvId = m.mvId;
+      card.tabIndex = 0;
+      card.setAttribute("role", "option");
+      card.setAttribute("aria-selected", isSelected ? "true" : "false");
 
       const leftPill = m.isSoloVl
         ? `<span class="mv-card-pill is-solo">SOLO VL</span>`
@@ -112,7 +112,7 @@
         : `<span class="mv-card-pill">${fmtBytes(m.timelineBytes)}</span>`;
 
       const jacketUrl = jacketThumbUrl(m.jacketAsset);
-      btn.innerHTML = `
+      card.innerHTML = `
         <div class="mv-card-art-wrap">
           <img class="mv-card-art" loading="lazy" alt="" />
           <div class="mv-card-badges">${leftPill}${rightPill}</div>
@@ -126,7 +126,7 @@
           </div>
         </div>
       `;
-      const img = btn.querySelector(".mv-card-art");
+      const img = card.querySelector(".mv-card-art");
       if (jacketUrl) {
         img.dataset.jacketAsset = m.jacketAsset;
         img.src = jacketUrl;
@@ -134,12 +134,18 @@
       } else {
         img.style.opacity = "0";
       }
-      btn.querySelector(".mv-card-title").textContent = m.title;
-      btn.querySelector(".mv-card-sub").textContent = m.composer || "Project SEKAI";
-      btn.addEventListener("click", () => {
+      card.querySelector(".mv-card-title").textContent = m.title;
+      card.querySelector(".mv-card-sub").textContent = m.composer || "Project SEKAI";
+      card.addEventListener("click", () => {
         if (!state.busy) selectMv(m.mvId);
       });
-      frag.appendChild(btn);
+      card.addEventListener("keydown", (ev) => {
+        if ((ev.key === "Enter" || ev.key === " ") && !state.busy) {
+          ev.preventDefault();
+          selectMv(m.mvId);
+        }
+      });
+      frag.appendChild(card);
     }
     listEl.appendChild(frag);
   }

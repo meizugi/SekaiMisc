@@ -211,6 +211,7 @@
       renderOrbGrid();
       refreshGachaAssetCheck().catch(() => {});
     }
+    if (S.refreshRenders) S.refreshRenders(true);
   }
 
   function wireGacha() {
@@ -300,7 +301,10 @@
         updatePauseBtn();
       }
     });
-    $("btnGachaOpenOut").addEventListener("click", () => apiCall("open_output_folder"));
+    $("btnGachaOpenOut").addEventListener("click", async () => {
+      await apiCall("open_output_folder");
+      if (S.refreshRenders) S.refreshRenders(true);
+    });
     $("btnGachaOpenSettings").addEventListener("click", () => S.openSettingsModal?.());
 
     renderOrbGrid();

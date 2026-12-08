@@ -9,6 +9,8 @@
     state.settings.theme = t;
     document.documentElement.setAttribute("data-theme", t);
     $("btnTheme").textContent = t === "dark" ? "Daylight" : "Night";
+    const pt = $("btnPickerTheme");
+    if (pt) pt.textContent = t === "dark" ? "Daylight" : "Night";
     try {
       localStorage.setItem("sekai_3dmv_theme", t);
     } catch {
@@ -53,10 +55,15 @@
       parts.push(`${state.settings.startSec}s..${endTag}`);
     }
     $("exportSpecSummary").textContent = parts.join(" · ");
+    const gSpec = $("gachaExportSpecSummary");
+    if (gSpec) {
+      gSpec.textContent = [`${h || "1080"}p`, `${state.settings.fps || 60} fps`, `CRF ${state.settings.crf || 18}`].join(" · ");
+    }
   }
 
   function openSettingsModal() {
     $("settingsModal").classList.remove("hidden");
+    if (S.refreshCacheStats) S.refreshCacheStats();
   }
 
   function closeSettingsModal() {

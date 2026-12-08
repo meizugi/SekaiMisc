@@ -65,6 +65,46 @@
     $("downloadModal").classList.add("hidden");
   }
 
+  let lastRenderSyncMs = 0;
+
+  async function refreshRenders(force = false) {
+    const now = Date.now();
+    if (!force && now - lastRenderSyncMs < 500) return;
+    lastRenderSyncMs = now;
+    try {
+      const res = await apiCall("list_renders");
+      if (res && res.ok) renderRendersList(res.renders || []);
+    } catch {
+      // ignore transient focus refresh errors
+    }
+  }
+
+  async function refreshCacheStats() {
+    try {
+      const res = await apiCall("get_cache_stats");
+      if (!res || !res.ok || !res.disk) return;
+      const d = res.disk;
+      if (typeof d.downloadedBytes === "number") {
+        $("cacheDiskBadge").textContent = `${fmtBytes(d.downloadedBytes)} cached`;
+      }
+      const summary = $("settingsCacheSummary");
+      const btn = $("btnClearCache");
+      if (summary) {
+        const clearable = Number(d.clearableBytes || 0);
+        const count = Number(d.clearableFileCount || 0);
+        summary.textContent =
+          clearable > 0
+            ? `${fmtBytes(clearable)} clearable (${count} cached files). Keeps MP4 renders, presets & core shaders.`
+            : "Cache is clean (0 B clearable). Keeps MP4 renders, presets & core shaders.";
+      }
+      if (btn && !btn.classList.contains("is-confirming")) {
+        btn.disabled = state.busy || Number(d.clearableBytes || 0) <= 0;
+      }
+    } catch {
+      // ignore
+    }
+  }
+
   function renderRendersList(renders) {
     state.renders = renders || [];
     for (const badgeId of ["renderCountBadge", "gachaRenderCountBadge"]) {
@@ -87,11 +127,45 @@
             <span class="render-name"></span>
             <span class="render-meta">${fmtBytes(r.sizeBytes)}</span>
           </div>
-          <button class="btn btn-xs btn-ghost" type="button">Play</button>
+          <div class="render-actions">
+            <button class="btn btn-xs btn-ghost btn-render-play" type="button">Play</button>
+            <button class="btn btn-xs btn-danger-ghost btn-render-del" type="button" title="Delete MP4 from disk">Del</button>
+          </div>
         `;
         row.querySelector(".render-name").textContent = r.name;
         row.querySelector(".render-name").title = r.name;
-        row.querySelector("button").addEventListener("click", () => apiCall("open_render_file", r.name));
+        row.querySelector(".btn-render-play").addEventListener("click", async () => {
+          const res = await apiCall("open_render_file", r.name);
+          if (res && !res.ok) {
+            setProgress(0, res.error || "Render file no longer exists on disk.");
+            if (res.renders) renderRendersList(res.renders);
+            else refreshRenders(true);
+          }
+        });
+        const delBtn = row.querySelector(".btn-render-del");
+        let confirmTimer = 0;
+        delBtn.addEventListener("click", async () => {
+          if (!delBtn.classList.contains("is-confirming")) {
+            delBtn.classList.add("is-confirming");
+            delBtn.textContent = "Sure?";
+            clearTimeout(confirmTimer);
+            confirmTimer = setTimeout(() => {
+              delBtn.classList.remove("is-confirming");
+              delBtn.textContent = "Del";
+            }, 3500);
+            return;
+          }
+          clearTimeout(confirmTimer);
+          delBtn.disabled = true;
+          const res = await apiCall("delete_render_file", r.name);
+          if (res && res.renders) renderRendersList(res.renders);
+          else await refreshRenders(true);
+          if (res && res.ok) {
+            setProgress(100, `Deleted ${r.name}`);
+          } else {
+            setProgress(0, (res && res.error) || "Failed to delete render.");
+          }
+        });
         el.appendChild(row);
       }
     }
@@ -181,6 +255,47 @@
       }
     });
 
+    const clearCacheBtn = $("btnClearCache");
+    if (clearCacheBtn) {
+      let cacheConfirmTimer = 0;
+      clearCacheBtn.addEventListener("click", async () => {
+        if (state.busy) return;
+        if (!clearCacheBtn.classList.contains("is-confirming")) {
+          clearCacheBtn.classList.add("is-confirming");
+          clearCacheBtn.textContent = "Confirm Clear?";
+          clearTimeout(cacheConfirmTimer);
+          cacheConfirmTimer = setTimeout(() => {
+            clearCacheBtn.classList.remove("is-confirming");
+            clearCacheBtn.textContent = "Clear Cache";
+          }, 4000);
+          return;
+        }
+        clearTimeout(cacheConfirmTimer);
+        clearCacheBtn.classList.remove("is-confirming");
+        clearCacheBtn.textContent = "Clearing...";
+        clearCacheBtn.disabled = true;
+        setBusy(true);
+        try {
+          const res = await apiCall("clear_cache");
+          if (!res || !res.ok) {
+            setProgress(0, `Clear cache failed: ${(res && res.error) || "unknown error"}`);
+          } else {
+            if (Array.isArray(res.mvs)) {
+              state.mvs = res.mvs;
+              S.renderMvList?.();
+            }
+            S.resetCostumeThumbCache?.();
+            await refreshAssetCheck();
+            await S.refreshGachaAssetCheck?.();
+          }
+        } finally {
+          clearCacheBtn.textContent = "Clear Cache";
+          setBusy(false);
+          await refreshCacheStats();
+        }
+      });
+    }
+
     $("btnWatchLive").addEventListener("click", async () => {
       if (state.appMode === "gacha") {
         if (S.launchGachaLive) await S.launchGachaLive();
@@ -215,7 +330,15 @@
       setBusy(false);
     });
 
-    $("btnOpenOut").addEventListener("click", () => apiCall("open_output_folder"));
+    $("btnOpenOut").addEventListener("click", async () => {
+      await apiCall("open_output_folder");
+      refreshRenders(true);
+    });
+
+    window.addEventListener("focus", () => refreshRenders(false));
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) refreshRenders(false);
+    });
 
     window.addEventListener("keydown", (ev) => {
       if (ev.key === "Escape") {
@@ -236,6 +359,8 @@
 
   S.refreshAssetCheck = refreshAssetCheck;
   S.renderRendersList = renderRendersList;
+  S.refreshRenders = refreshRenders;
+  S.refreshCacheStats = refreshCacheStats;
 
   S.wireSettings();
   S.wireLibrary();

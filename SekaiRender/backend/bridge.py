@@ -24,8 +24,10 @@ from .gacha_audio import GACHA_AUDIO_BUNDLES, ensure_gacha_audio_wav
 from .master_db import MasterCatalog, ensure_master_db
 from .mv_catalog import BASE_SHADER_BUNDLES, resolve_music_id
 from .presets import (
+    clear_local_cache,
     compute_disk_stats,
     delete_preset,
+    delete_render_file,
     list_presets,
     list_renders,
     open_output_folder,
@@ -122,6 +124,8 @@ class DesktopApi:
             "downloadedBundleCount": disk["downloadedBundleCount"],
             "downloadedBytes": disk["downloadedBytes"],
             "decodedAudioBytes": disk["decodedAudioBytes"],
+            "clearableBytes": disk["clearableBytes"],
+            "clearableFileCount": disk["clearableFileCount"],
             "outputDir": str(OUTPUT_DIR),
             "renders": list_renders(),
             "presets": list_presets(),
@@ -591,8 +595,38 @@ class DesktopApi:
     def open_render_file(self, filename: str) -> dict[str, Any]:
         return open_render_file(filename)
 
+    def delete_render_file(self, filename: str) -> dict[str, Any]:
+        return delete_render_file(filename)
+
     def open_output_folder(self) -> dict[str, Any]:
         return open_output_folder()
+
+    def get_cache_stats(self) -> dict[str, Any]:
+        return {"ok": True, "disk": compute_disk_stats()}
+
+    def clear_cache(self) -> dict[str, Any]:
+        with self._lock:
+            if self._busy:
+                return {"ok": False, "error": "Stop the running render or download before clearing cache."}
+            self._busy = True
+        try:
+            self._emit_progress({"stage": "cache", "percent": 35, "message": "Clearing downloaded cache..."})
+            res = clear_local_cache()
+            self.catalog.load(force_reload=True)
+            freed_mb = res["freedBytes"] / (1024 * 1024)
+            self._emit_progress({
+                "stage": "done",
+                "percent": 100,
+                "message": f"Cache cleared (freed {freed_mb:.1f} MB). Renders & presets kept.",
+            })
+            res["mvs"] = self.catalog.mv_list
+            return res
+        except Exception as exc:
+            self._emit_progress({"stage": "error", "percent": 0, "message": str(exc)})
+            return {"ok": False, "error": str(exc)}
+        finally:
+            with self._lock:
+                self._busy = False
 
     def list_presets(self) -> dict[str, Any]:
         return {"ok": True, "presets": list_presets()}

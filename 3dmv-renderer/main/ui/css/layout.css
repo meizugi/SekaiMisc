@@ -10,7 +10,7 @@
   height: 58px;
   flex-shrink: 0;
   display: grid;
-  grid-template-columns: 296px 1fr auto;
+  grid-template-columns: auto 1fr auto;
   align-items: center;
   gap: 16px;
   padding: 0 16px;
@@ -118,45 +118,236 @@
   gap: 8px;
 }
 
-/* Main 3-Pane Cockpit */
+/* Main 2-Pane Cast & Export Cockpit (after selecting a song) */
 .cockpit {
   display: grid;
-  grid-template-columns: 296px 1fr 312px;
+  grid-template-columns: 1fr 316px;
   flex: 1;
   min-height: 0;
 }
 
-/* Left Rail: 3DMV Library */
-.rail-library {
-  display: flex;
-  flex-direction: column;
+/* Dedicated Full-Width 3DMV Song Browser (Step 1) */
+.mv-browser {
+  flex: 1;
   min-height: 0;
-  background: var(--surface);
-  border-right: 1px solid var(--line);
-}
-
-.rail-head {
-  padding: 12px 12px 10px;
-  border-bottom: 1px solid var(--line);
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  flex-shrink: 0;
+  background: var(--bg);
 }
 
-.rail-title-row {
+.mv-browser-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 16px;
+  padding: 16px 24px 14px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+  flex-wrap: wrap;
+  flex-shrink: 0;
 }
 
-.mv-list {
+.mv-browser-title-col {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mv-browser-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.mv-browser-heading {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+}
+
+.mv-browser-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.mv-browser-controls .filter-bar {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.mv-browser-controls .filter-pill {
+  height: 31px;
+  padding: 0 11px;
+  white-space: nowrap;
+}
+
+.mv-browser-search {
+  width: 280px;
+  max-width: 100%;
+}
+
+.mv-jacket-grid {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
-  padding: 6px;
+  padding: 18px 24px 28px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(186px, 1fr));
+  grid-auto-rows: max-content;
+  gap: 14px;
+  align-content: start;
+  align-items: start;
+}
+
+.mv-card {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  background: var(--surface);
+  border: 1.5px solid var(--line);
+  border-radius: var(--r-md);
+  overflow: hidden;
+  cursor: pointer;
+  color: var(--ink);
+  user-select: none;
+  transition: transform 140ms var(--ease), border-color 140ms var(--ease), box-shadow 140ms var(--ease);
+}
+
+.mv-card:focus-visible {
+  outline: 2px solid var(--sekai-teal);
+  outline-offset: 2px;
+}
+
+.mv-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--sekai-teal);
+  box-shadow: 0 8px 22px rgba(10, 20, 35, 0.10);
+}
+
+.mv-card.active {
+  border-color: var(--sekai-teal);
+  box-shadow: 0 0 0 2px rgba(0, 171, 161, 0.22);
+}
+
+.mv-card-art-wrap {
+  position: relative;
+  flex: 0 0 auto;
+  width: 100%;
+  height: 0;
+  padding-top: 100%;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+
+.mv-card-art {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.mv-card-badges {
+  position: absolute;
+  top: 7px;
+  left: 7px;
+  right: 7px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  pointer-events: none;
+}
+
+.mv-card-pill {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 3px;
+  background: rgba(10, 16, 28, 0.78);
+  color: #eef4fb;
+  backdrop-filter: blur(4px);
+}
+
+.mv-card-pill.is-local {
+  background: rgba(0, 171, 161, 0.92);
+  color: #ffffff;
+}
+
+.mv-card-pill.is-solo {
+  background: rgba(139, 92, 246, 0.90);
+  color: #ffffff;
+}
+
+.mv-card-body {
+  padding: 10px 11px 11px;
   display: flex;
   flex-direction: column;
   gap: 3px;
+  min-width: 0;
+}
+
+.mv-card-title {
+  font-family: var(--font-display);
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.25;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.mv-card-sub {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mv-card-meta {
+  margin-top: 2px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.stage-song-id-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1;
+}
+
+.mv-hero-jacket {
+  width: 58px;
+  height: 58px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line-strong);
+  background: var(--surface-2);
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.btn-back-songs {
+  flex-shrink: 0;
 }
 
 /* Center Stage */

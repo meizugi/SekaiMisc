@@ -1,4 +1,4 @@
-"""Launch Unity 3DMV live viewer and deterministic MP4 renderer."""
+"""Launch Unity 3DMV & Gacha live viewer and deterministic MP4 renderer."""
 
 from __future__ import annotations
 
@@ -51,6 +51,7 @@ def write_mv_config(
     )
 
     cfg = {
+        "appMode": "3dmv",
         "mvId": mv_id,
         "title": title,
         "mode": mode,  # "live" or "render"
@@ -101,6 +102,56 @@ def write_mv_config(
     return cfg
 
 
+def write_gacha_config(
+    gacha_mode: str,
+    gacha_pull: list[int],
+    audio_wav_path: str,
+    mute_audio: bool,
+    mode: str,
+    export_opts: dict[str, Any] | None = None,
+    bundle_files: list[str] | None = None,
+) -> dict[str, Any]:
+    """Write data/mv_config.json configured for GachaViewer (appMode='gacha')."""
+    ensure_dirs()
+    exp = export_opts or {}
+    clean_mode = (gacha_mode or "4star").strip().lower()
+    clean_pull = [max(2, min(4, int(x))) for x in (gacha_pull or [4, 2, 2, 2, 2, 3, 2, 2, 2, 2])][:10]
+    if not clean_pull:
+        clean_pull = [4]
+    pull_tag = "10pull" if len(clean_pull) > 1 else "1pull"
+    out_mp4 = exp.get("outputPath") or str(
+        (OUTPUT_DIR / f"gacha_{clean_mode}_{pull_tag}_{int(time.time())}.mp4").resolve()
+    )
+    pause_flag = (DATA_DIR / "render_pause.flag").resolve()
+    if pause_flag.exists():
+        try:
+            pause_flag.unlink()
+        except OSError:
+            pass
+
+    cfg = {
+        "appMode": "gacha",
+        "mode": mode,  # "live" or "render"
+        "gachaMode": clean_mode,
+        "gachaPull": clean_pull,
+        "audioWavPath": str(Path(audio_wav_path).resolve()) if audio_wav_path and Path(audio_wav_path).is_file() else "",
+        "muteAudio": bool(mute_audio),
+        "width": int(exp.get("width", 1920)),
+        "height": int(exp.get("height", 1080)),
+        "fps": int(exp.get("fps", 60)),
+        "crf": int(exp.get("crf", 18)),
+        "enableSpringBones": bool(exp.get("enableSpringBones", False)),
+        "enableDof": bool(exp.get("enableDof", False)),
+        "pauseFlagPath": str(pause_flag),
+        "bundleFiles": [str(Path(p).resolve()) for p in (bundle_files or []) if Path(p).is_file()],
+        "ffmpegPath": find_ffmpeg_exe(),
+        "outputMp4Path": out_mp4,
+    }
+
+    CONFIG_PATH.write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
+    return cfg
+
+
 class UnityRunner:
     """Manages active Unity Live or Render process."""
 
@@ -113,6 +164,12 @@ class UnityRunner:
             return self._proc is not None and self._proc.poll() is None
 
     def stop(self) -> bool:
+        pause_flag = DATA_DIR / "render_pause.flag"
+        if pause_flag.exists():
+            try:
+                pause_flag.unlink()
+            except OSError:
+                pass
         with self._lock:
             if self._proc is not None and self._proc.poll() is None:
                 self._proc.terminate()
@@ -124,7 +181,20 @@ class UnityRunner:
                 return True
             return False
 
-    def launch_live(self, on_progress: ProgressCallback | None = None) -> dict[str, Any]:
+    def set_render_paused(self, paused: bool) -> bool:
+        pause_flag = DATA_DIR / "render_pause.flag"
+        if paused:
+            pause_flag.parent.mkdir(parents=True, exist_ok=True)
+            pause_flag.write_text("paused\n", encoding="utf-8")
+            return True
+        if pause_flag.exists():
+            try:
+                pause_flag.unlink()
+            except OSError:
+                pass
+        return False
+
+    def launch_live(self, on_progress: ProgressCallback | None = None, label: str = "3DMV") -> dict[str, Any]:
         """Launch standalone SekaiMvPlayer.exe (preferred) or Unity Editor in Live mode."""
         player_exe = find_standalone_player()
         if player_exe is None:
@@ -163,19 +233,20 @@ class UnityRunner:
                 str(log_path),
             ]
         if on_progress:
-            on_progress({"stage": "live", "percent": 50, "message": "Launching 3DMV live window..."})
+            on_progress({"stage": "live", "percent": 50, "message": f"Launching {label} live window..."})
 
         proc = subprocess.Popen(cmd, env=env)
         with self._lock:
             self._proc = proc
         if on_progress:
-            on_progress({"stage": "live", "percent": 100, "message": f"3DMV live viewer started (PID {proc.pid})."})
+            on_progress({"stage": "live", "percent": 100, "message": f"{label} live viewer started (PID {proc.pid})."})
         return {"ok": True, "pid": proc.pid, "logPath": str(log_path), "standalone": player_exe is not None}
 
     def render_mp4(
         self,
         output_mp4: str,
         on_progress: ProgressCallback | None = None,
+        label: str = "3DMV",
     ) -> dict[str, Any]:
         """Run deterministic MP4 export via standalone Player (preferred) or Unity Editor + FFmpeg."""
         player_exe = find_standalone_player()
@@ -198,15 +269,12 @@ class UnityRunner:
         env["SEKAI_MV_CONFIG"] = str(CONFIG_PATH.resolve())
 
         if player_exe is not None:
+            # Headless GPU OpenGLCore (-batchmode without -nographics) skips DWM SwapBuffers VSync pacing
+            # while running 1 full Unity tick per video frame so particles & timelines stay 100% smooth.
             cmd = [
                 str(player_exe),
+                "-batchmode",
                 "-force-glcore",
-                "-screen-width",
-                "640",
-                "-screen-height",
-                "360",
-                "-screen-fullscreen",
-                "0",
                 "-logFile",
                 str(log_path),
             ]
@@ -223,7 +291,7 @@ class UnityRunner:
             ]
 
         if on_progress:
-            on_progress({"stage": "render", "percent": 2, "message": "Starting 3DMV renderer..."})
+            on_progress({"stage": "render", "percent": 2, "message": f"Starting {label} renderer..."})
 
         proc = subprocess.Popen(cmd, env=env)
         with self._lock:
@@ -264,7 +332,17 @@ class UnityRunner:
             self._proc = None
 
         out_p = Path(output_mp4)
-        ok = rc == 0 and out_p.is_file() and out_p.stat().st_size > 1000
+        file_ok = out_p.is_file() and out_p.stat().st_size > 1000
+        log_completed = False
+        if rc != 0 and file_ok and log_path.is_file():
+            try:
+                log_txt = log_path.read_text(encoding="utf-8", errors="ignore")
+                mv_ok = "[MvViewer] DONE " in log_txt and "ffmpegExit=0" in log_txt
+                gacha_ok = "[GachaViewer] RENDER_COMPLETE " in log_txt and "[GachaViewer] ffmpeg exit code = 0" in log_txt
+                log_completed = mv_ok or gacha_ok
+            except OSError:
+                pass
+        ok = file_ok and (rc == 0 or log_completed)
         if on_progress:
             on_progress(
                 {

@@ -1,10 +1,12 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Threading;
 using CP.Timeline;
 using Sekai;
 using Sekai.Core;
@@ -26,8 +28,18 @@ using Debug = UnityEngine.Debug;
 ///   2. Unity Editor interactive Play Mode (keyboard + on-screen HUD for Pause, Mute, Trigger, Rarity).
 ///   3. Unity Editor headless CLI via SEKAI_RENDER_* env vars (tools/render_gacha.py).
 /// </summary>
+[DefaultExecutionOrder(-500)]
 public class GachaViewer : MonoBehaviour
 {
+    [DefaultExecutionOrder(20000)]
+    public class GachaRenderEndHook : MonoBehaviour
+    {
+        public GachaViewer Owner;
+        private void LateUpdate()
+        {
+            Owner?.OnLateRenderCapture();
+        }
+    }
     public enum RarityMode
     {
         Blue2Star,
@@ -143,13 +155,19 @@ public class GachaViewer : MonoBehaviour
 
     private bool _paused;
     private bool _triggered;
+    private bool _isQuitting;
     private string _status = "Ready";
 
     private bool _recording;
+    private bool _frameEvaluated;
+    private GameObject _renderHookGo;
     private RenderTexture _recordRT;
     private Texture2D _readTex;
     private Process _ffmpeg;
     private Stream _ffmpegIn;
+    private BlockingCollection<byte[]> _ffmpegQueue;
+    private Thread _ffmpegWriterThread;
+    private volatile Exception _ffmpegWriteError;
     private int _recordedFrames;
     private int _totalRecordFrames;
     private double _elapsedSimTime;
@@ -531,9 +549,15 @@ public class GachaViewer : MonoBehaviour
         return fallback;
     }
 
+    private void OnApplicationQuit()
+    {
+        _isQuitting = true;
+    }
+
     private void OnDestroy()
     {
         StopRecordingResources();
+        if (_isQuitting) return;
         Cleanup();
         if (_audioClip != null)
         {
@@ -570,6 +594,24 @@ public class GachaViewer : MonoBehaviour
 
     private void StopRecordingResources()
     {
+        if (_ffmpegQueue != null)
+        {
+            try { _ffmpegQueue.CompleteAdding(); } catch { }
+        }
+        if (_ffmpegWriterThread != null)
+        {
+            try { _ffmpegWriterThread.Join(30000); } catch { }
+            _ffmpegWriterThread = null;
+        }
+        if (_ffmpegQueue != null)
+        {
+            try { _ffmpegQueue.Dispose(); } catch { }
+            _ffmpegQueue = null;
+        }
+        if (_ffmpegWriteError != null)
+        {
+            Debug.LogError("[GachaViewer] FFmpeg pipe write failed: " + _ffmpegWriteError.Message);
+        }
         try { _ffmpegIn?.Flush(); _ffmpegIn?.Close(); } catch { }
         _ffmpegIn = null;
         if (_ffmpeg != null)
@@ -595,7 +637,13 @@ public class GachaViewer : MonoBehaviour
             Destroy(_readTex);
             _readTex = null;
         }
+        if (_renderHookGo != null)
+        {
+            Destroy(_renderHookGo);
+            _renderHookGo = null;
+        }
         Time.captureFramerate = 0;
+        _frameEvaluated = false;
         _recording = false;
     }
 
@@ -632,6 +680,8 @@ public class GachaViewer : MonoBehaviour
         }
 
         Time.captureFramerate = fps;
+        QualitySettings.vSyncCount = 0;
+        Application.targetFrameRate = -1;
         Application.runInBackground = true;
         _recordRT = new RenderTexture(width, height, 24, RenderTextureFormat.ARGB32);
         _recordRT.antiAliasing = 1;
@@ -695,6 +745,17 @@ public class GachaViewer : MonoBehaviour
         };
         _ffmpeg.BeginErrorReadLine();
         _ffmpegIn = _ffmpeg.StandardInput.BaseStream;
+        _ffmpegWriteError = null;
+        _ffmpegQueue = new BlockingCollection<byte[]>(8);
+        _ffmpegWriterThread = new Thread(FfmpegWriterLoop)
+        {
+            IsBackground = true,
+            Name = "GachaFfmpegWriter",
+        };
+        _ffmpegWriterThread.Start();
+        _frameEvaluated = false;
+        _renderHookGo = new GameObject("GachaRenderEndHook");
+        _renderHookGo.AddComponent<GachaRenderEndHook>().Owner = this;
         _recording = true;
 
         Debug.Log($"[MvViewer] SETUP Starting Gacha FFmpeg ({width}x{height} @ {fps}fps, {_totalRecordFrames} frames, audio={muxAudio}): {_recordOutMp4}");
@@ -702,7 +763,34 @@ public class GachaViewer : MonoBehaviour
 
     private void Update()
     {
-        if (_recording) return;
+        if (_recording)
+        {
+            _frameEvaluated = false;
+            if (!string.IsNullOrEmpty(_pauseFlagPath) && File.Exists(_pauseFlagPath))
+                return;
+
+            double t = _elapsedSimTime;
+            Shader.SetGlobalFloat("_PerformanceElapsedTime", (float)t);
+            try { Shader.SetGlobalFloat(ShaderPropertyID.PERFORMANCE_ELAPSED_TIME_ID, (float)t); } catch { }
+
+            // Evaluate the PlayableDirector in Update() so LiveEffectBehaviour's separate PlayableGraphs,
+            // background ParticleSystems, and PostEffectV2 all advance in-phase before LateUpdate capture.
+            if (_director != null)
+            {
+                if (enableSpringBones && _recordedFrames > 0 && _recordFps < 60)
+                {
+                    _director.time = t - (0.5 / _recordFps);
+                    _director.Evaluate();
+                    StepSpringManagers(1);
+                }
+                _director.time = t;
+                _director.Evaluate();
+                if (enableSpringBones)
+                    StepSpringManagers(1);
+            }
+            _frameEvaluated = true;
+            return;
+        }
 
         if (Input.GetKeyDown(KeyCode.Alpha1)) SpawnAndPlay(RarityMode.Blue2Star);
         else if (Input.GetKeyDown(KeyCode.Alpha2)) SpawnAndPlay(RarityMode.Gold3Star);
@@ -789,31 +877,26 @@ public class GachaViewer : MonoBehaviour
         }
     }
 
-    private void LateUpdate()
+    private void FfmpegWriterLoop()
     {
-        if (!_recording) return;
-
-        // Support clean export pause/resume when a pause flag file is present
-        if (!string.IsNullOrEmpty(_pauseFlagPath) && File.Exists(_pauseFlagPath))
-            return;
-
-        double t = _elapsedSimTime;
-        Shader.SetGlobalFloat("_PerformanceElapsedTime", (float)t);
-        try { Shader.SetGlobalFloat(ShaderPropertyID.PERFORMANCE_ELAPSED_TIME_ID, (float)t); } catch { }
-
-        if (_director != null)
+        try
         {
-            if (enableSpringBones && _recordedFrames > 0 && _recordFps < 60)
+            foreach (byte[] frame in _ffmpegQueue.GetConsumingEnumerable())
             {
-                _director.time = t - (0.5 / _recordFps);
-                _director.Evaluate();
-                StepSpringManagers(1);
+                if (_ffmpegIn == null) break;
+                _ffmpegIn.Write(frame, 0, frame.Length);
             }
-            _director.time = t;
-            _director.Evaluate();
-            if (enableSpringBones)
-                StepSpringManagers(1);
         }
+        catch (Exception ex)
+        {
+            _ffmpegWriteError = ex;
+        }
+    }
+
+    internal void OnLateRenderCapture()
+    {
+        if (!_recording || !_frameEvaluated) return;
+        _frameEvaluated = false;
 
         try { _charaUpdateMethod?.Invoke(_chara, null); } catch { }
         try { _charaHair?.OnUpdate(); } catch { }
@@ -840,11 +923,19 @@ public class GachaViewer : MonoBehaviour
         RenderTexture prev = RenderTexture.active;
         RenderTexture.active = _recordRT;
         _readTex.ReadPixels(new Rect(0, 0, _recordWidth, _recordHeight), 0, 0, false);
-        _readTex.Apply(false, false);
         RenderTexture.active = prev;
 
         byte[] raw = _readTex.GetRawTextureData();
-        _ffmpegIn.Write(raw, 0, raw.Length);
+        if (_ffmpegWriteError != null)
+        {
+            StopRecordingResources();
+            ExitApp(3);
+            return;
+        }
+        if (_ffmpegQueue != null)
+            _ffmpegQueue.Add(raw);
+        else
+            _ffmpegIn.Write(raw, 0, raw.Length);
 
         _recordedFrames++;
         _elapsedSimTime = _recordedFrames / (double)_recordFps;
@@ -1287,8 +1378,9 @@ public class GachaViewer : MonoBehaviour
         GUILayout.EndArea();
     }
 
-    private static void ExitApp(int code)
+    private void ExitApp(int code)
     {
+        _isQuitting = true;
         Environment.SetEnvironmentVariable("SEKAI_RENDER_OUT", null);
 #if UNITY_EDITOR
         if (Application.isBatchMode)

@@ -1,10 +1,12 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Threading;
 using Sekai;
 using Sekai.Core;
 using Sekai.Core.Graphics;
@@ -212,6 +214,9 @@ public class MvViewer : MonoBehaviour
     private Texture2D _readTex;
     private Process _ffmpeg;
     private Stream _ffmpegIn;
+    private BlockingCollection<byte[]> _ffmpegQueue;
+    private Thread _ffmpegWriterThread;
+    private volatile Exception _ffmpegWriteError;
     private int _renderedFrames;
     private int _totalRenderFrames;
     private double _renderStartSec;
@@ -1981,11 +1986,13 @@ public class MvViewer : MonoBehaviour
         _renderFinished = false;
 
         Time.captureFramerate = fps;
+        QualitySettings.vSyncCount = 0;
+        Application.targetFrameRate = -1;
         Application.runInBackground = true;
 
         _recordRT = new RenderTexture(w, h, 24, RenderTextureFormat.ARGB32) { antiAliasing = 1 };
         _recordRT.Create();
-        _readTex = new Texture2D(w, h, TextureFormat.RGBA32, false);
+        _readTex = new Texture2D(w, h, TextureFormat.RGB24, false);
 
         string outPath = _cfg.outputMp4Path;
         Directory.CreateDirectory(Path.GetDirectoryName(outPath));
@@ -1998,7 +2005,7 @@ public class MvViewer : MonoBehaviour
         {
             args = string.Format(
                 CultureInfo.InvariantCulture,
-                "-y -f rawvideo -pix_fmt rgba -s {0}x{1} -r {2} -i - -ss {3:F3} -i \"{4}\" -vf vflip -af apad -map 0:v:0 -map 1:a:0 -c:v libx264 -preset fast -crf {5} -pix_fmt yuv420p -c:a aac -b:a 192k -movflags +faststart -shortest \"{6}\"",
+                "-y -f rawvideo -pix_fmt rgb24 -s {0}x{1} -r {2} -i - -ss {3:F3} -i \"{4}\" -vf vflip -af apad -map 0:v:0 -map 1:a:0 -c:v libx264 -preset fast -crf {5} -pix_fmt yuv420p -c:a aac -b:a 192k -movflags +faststart -shortest \"{6}\"",
                 w, h, fps, audioStart, _cfg.audioWavPath, crf, outPath
             );
         }
@@ -2006,7 +2013,7 @@ public class MvViewer : MonoBehaviour
         {
             args = string.Format(
                 CultureInfo.InvariantCulture,
-                "-y -f rawvideo -pix_fmt rgba -s {0}x{1} -r {2} -i - -vf vflip -c:v libx264 -preset fast -crf {3} -pix_fmt yuv420p -movflags +faststart \"{4}\"",
+                "-y -f rawvideo -pix_fmt rgb24 -s {0}x{1} -r {2} -i - -vf vflip -c:v libx264 -preset fast -crf {3} -pix_fmt yuv420p -movflags +faststart \"{4}\"",
                 w, h, fps, crf, outPath
             );
         }
@@ -2028,6 +2035,14 @@ public class MvViewer : MonoBehaviour
         };
         _ffmpeg.BeginErrorReadLine();
         _ffmpegIn = _ffmpeg.StandardInput.BaseStream;
+        _ffmpegWriteError = null;
+        _ffmpegQueue = new BlockingCollection<byte[]>(8);
+        _ffmpegWriterThread = new Thread(FfmpegWriterLoop)
+        {
+            IsBackground = true,
+            Name = "MvFfmpegWriter",
+        };
+        _ffmpegWriterThread.Start();
 
         EvaluateAll(_renderStartSec);
         SyncActiveCameraPostEffect();
@@ -2063,15 +2078,28 @@ public class MvViewer : MonoBehaviour
         EvaluateAll(_pendingRenderTime);
     }
 
-    private void StepRenderCapture()
+    private void FfmpegWriterLoop()
     {
-        if (_renderFinished || _renderedFrames >= _totalRenderFrames) return;
+        try
+        {
+            foreach (byte[] frame in _ffmpegQueue.GetConsumingEnumerable())
+            {
+                if (_ffmpegIn == null) break;
+                _ffmpegIn.Write(frame, 0, frame.Length);
+            }
+        }
+        catch (Exception ex)
+        {
+            _ffmpegWriteError = ex;
+        }
+    }
 
+    private bool CaptureCurrentRenderFrame(double t)
+    {
         SyncActiveCameraPostEffect();
         Camera activeCam = _activePlayer != null ? _activePlayer.cam : null;
-        if (activeCam == null) return;
+        if (activeCam == null) return false;
 
-        double t = _pendingRenderTime;
         var prevTarget = activeCam.targetTexture;
         var prevActive = RenderTexture.active;
         activeCam.targetTexture = _recordRT;
@@ -2080,12 +2108,16 @@ public class MvViewer : MonoBehaviour
             DrawTransitionOverlayToRT(_recordRT, _cutInTransColor, _cutInTransAlpha);
         RenderTexture.active = _recordRT;
         _readTex.ReadPixels(new Rect(0, 0, _recordRT.width, _recordRT.height), 0, 0, false);
-        _readTex.Apply(false, false);
         RenderTexture.active = prevActive;
         activeCam.targetTexture = prevTarget;
 
         byte[] raw = _readTex.GetRawTextureData();
-        _ffmpegIn.Write(raw, 0, raw.Length);
+        if (_ffmpegWriteError != null) return false;
+        if (_ffmpegQueue != null)
+            _ffmpegQueue.Add(raw);
+        else
+            _ffmpegIn.Write(raw, 0, raw.Length);
+
         _renderedFrames++;
 
         if (_renderedFrames % 30 == 0 || _renderedFrames == _totalRenderFrames)
@@ -2096,8 +2128,16 @@ public class MvViewer : MonoBehaviour
                 _renderedFrames, _totalRenderFrames, t, _renderEndSec
             ));
         }
+        return true;
+    }
 
-        if (_renderedFrames >= _totalRenderFrames)
+    private void StepRenderCapture()
+    {
+        if (_renderFinished || _renderedFrames >= _totalRenderFrames) return;
+
+        CaptureCurrentRenderFrame(_pendingRenderTime);
+
+        if (_renderedFrames >= _totalRenderFrames || _ffmpegWriteError != null)
         {
             FinishRender();
         }
@@ -2149,6 +2189,25 @@ public class MvViewer : MonoBehaviour
     private int StopRenderResources()
     {
         int code = 0;
+        if (_ffmpegQueue != null)
+        {
+            try { _ffmpegQueue.CompleteAdding(); } catch { }
+        }
+        if (_ffmpegWriterThread != null)
+        {
+            try { _ffmpegWriterThread.Join(30000); } catch { }
+            _ffmpegWriterThread = null;
+        }
+        if (_ffmpegQueue != null)
+        {
+            try { _ffmpegQueue.Dispose(); } catch { }
+            _ffmpegQueue = null;
+        }
+        if (_ffmpegWriteError != null)
+        {
+            Debug.LogError("[MvViewer] FFmpeg pipe write failed: " + _ffmpegWriteError.Message);
+            code = 1;
+        }
         try { _ffmpegIn?.Flush(); _ffmpegIn?.Close(); } catch { }
         _ffmpegIn = null;
         if (_ffmpeg != null)
@@ -2156,7 +2215,7 @@ public class MvViewer : MonoBehaviour
             try
             {
                 if (!_ffmpeg.WaitForExit(60000)) _ffmpeg.Kill();
-                code = _ffmpeg.ExitCode;
+                if (_ffmpeg.ExitCode != 0) code = _ffmpeg.ExitCode;
             }
             catch { code = 1; }
             _ffmpeg.Dispose();

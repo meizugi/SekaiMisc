@@ -353,6 +353,8 @@
         </label>
       </div>
 
+      <div id="matchingSetBar" class="matching-set-bar hidden"></div>
+
       <div id="costumeList" class="costume-list"></div>
 
       <div id="costumeVariantOverlay" class="variant-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="variantModalTitle">
@@ -440,6 +442,14 @@
             <div class="hotkey-row"><kbd>H</kbd><span>Toggle on-screen HUD overlay</span></div>
             <div class="hotkey-row"><kbd>R</kbd><span>Restart playback from 0:00</span></div>
             <div class="hotkey-row"><kbd>Esc</kbd><span>Close studio dialogs</span></div>
+          </div>
+        </section>
+
+        <section class="settings-group">
+          <div class="eyebrow">LOCAL CACHE</div>
+          <div class="settings-action-row">
+            <span id="settingsCacheSummary" class="cdn-note">Clears downloaded songs, costumes, decoded audio &amp; thumbs. Keeps MP4 renders &amp; presets.</span>
+            <button id="btnClearCache" class="btn btn-sm btn-danger-ghost" type="button">Clear Cache</button>
           </div>
         </section>
 

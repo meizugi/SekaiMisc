@@ -63,6 +63,7 @@
 
   function openSettingsModal() {
     $("settingsModal").classList.remove("hidden");
+    if (S.refreshCacheStats) S.refreshCacheStats();
   }
 
   function closeSettingsModal() {

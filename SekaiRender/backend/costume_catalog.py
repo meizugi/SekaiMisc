@@ -11,7 +11,7 @@ from .abcache_index import AbcacheIndex, scan_local_bundles
 from .config import DATA_DIR, MASTER_DIR, UNIT_LABELS
 
 COSTUME_CACHE_PATH = DATA_DIR / "costumes_index.msgpack"
-COSTUME_CACHE_VERSION = 4
+COSTUME_CACHE_VERSION = 6
 
 
 class CostumeCatalog:
@@ -117,6 +117,7 @@ class CostumeCatalog:
             color_name = c.get("colorName") or f"Color {color_id}"
             name = c.get("name") or ab
             thumb = c.get("assetbundleName") or ""
+            group_id = int(c.get("costume3dGroupId") or 0)
 
             if pt == "body" and ab:
                 base_bundle = f"live_pv/model/characterv2/body/{ab}/{btype}"
@@ -136,6 +137,7 @@ class CostumeCatalog:
                 if key not in per_char[cid]["body"]:
                     per_char[cid]["body"][key] = {
                         "id": int(c["id"]),
+                        "groupId": group_id,
                         "assetName": ab,
                         "name": name,
                         "thumb": thumb,
@@ -154,6 +156,7 @@ class CostumeCatalog:
                 if norm_ab not in per_char[cid]["hair"]:
                     per_char[cid]["hair"][norm_ab] = {
                         "id": int(c["id"]),
+                        "groupId": group_id,
                         "assetName": norm_ab,
                         "name": name,
                         "thumb": thumb,
@@ -162,6 +165,26 @@ class CostumeCatalog:
                     }
 
             elif pt == "head":
+                if m.get("headCostume3dAssetbundleType") == "head_and_hair" and ab:
+                    face_bundle = f"live_pv/model/characterv2/face/{ab}"
+                    if sizes and face_bundle not in sizes:
+                        continue
+                    if ab not in per_char[cid]["hair"]:
+                        per_char[cid]["hair"][ab] = {
+                            "id": int(c["id"]),
+                            "groupId": group_id,
+                            "groupKey": f"hah#{group_id}" if group_id else ab,
+                            "withHeadpiece": True,
+                            "assetName": ab,
+                            "name": f"{name} (w/ Headpiece)",
+                            "thumb": thumb,
+                            "colorId": color_id,
+                            "colorName": color_name,
+                            "bundle": face_bundle,
+                            "size": sizes.get(face_bundle, 0),
+                        }
+                    continue
+
                 opt = opt_by_model.get(int(m["id"]))
                 opt_ab = (opt.get("assetbundleName") if opt else None) or ab
                 if not opt_ab:
@@ -183,6 +206,7 @@ class CostumeCatalog:
                 if key not in per_char[cid]["head"]:
                     per_char[cid]["head"][key] = {
                         "id": int(c["id"]),
+                        "groupId": group_id,
                         "assetName": opt_ab,
                         "part": opt.get("part", "") if opt else "",
                         "name": name,
@@ -213,6 +237,7 @@ class CostumeCatalog:
             if def_face not in per_char[cid]["hair"] and def_face_bundle in sizes:
                 per_char[cid]["hair"][def_face] = {
                     "id": 0,
+                    "groupId": 0,
                     "assetName": def_face,
                     "name": "Default Hair",
                     "thumb": f"hair_default_{cid:02d}",
@@ -251,6 +276,7 @@ class CostumeCatalog:
             heads = [
                 {
                     "id": 0,
+                    "groupId": 0,
                     "assetName": "",
                     "part": "",
                     "name": "None",
