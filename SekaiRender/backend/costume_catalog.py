@@ -11,7 +11,7 @@ from .abcache_index import AbcacheIndex, scan_local_bundles
 from .config import DATA_DIR, MASTER_DIR, UNIT_LABELS
 
 COSTUME_CACHE_PATH = DATA_DIR / "costumes_index.msgpack"
-COSTUME_CACHE_VERSION = 7
+COSTUME_CACHE_VERSION = 8
 
 
 class CostumeCatalog:
@@ -274,6 +274,26 @@ class CostumeCatalog:
                         "combinedFaceSize": h["size"],
                         "size": h["size"],
                     }
+
+        # Normalize groupIds for hairstyles & accessories whose SEGA masterdata assigns a different
+        # costume3dGroupId than their same-named body (e.g. 6 Miku & 10 KAITO hairstyles + 2 accessories).
+        for cid in self._characters:
+            body_gids_by_name: dict[str, set[int]] = {}
+            for b in per_char[cid]["body"].values():
+                bnm = str(b.get("name") or "")
+                bgid = int(b.get("groupId") or 0)
+                if bnm and bgid and "デフォルト" not in bnm:
+                    body_gids_by_name.setdefault(bnm, set()).add(bgid)
+            for pkey in ("hair", "head"):
+                for it in per_char[cid][pkey].values():
+                    nm = str(it.get("name") or "")
+                    if not nm or "デフォルト" in nm:
+                        continue
+                    bgids = body_gids_by_name.get(nm)
+                    if bgids and len(bgids) == 1:
+                        target_gid = next(iter(bgids))
+                        if int(it.get("groupId") or 0) != target_gid:
+                            it["groupId"] = target_gid
 
         # Disambiguate Virtual Singer (cid 21..26) multi-SEKAI items that share the same name (e.g. 6x "デフォルト")
         vs_gcu_unit: dict[int, tuple[int, str]] = {}
