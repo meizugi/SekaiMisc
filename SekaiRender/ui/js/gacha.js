@@ -183,8 +183,22 @@
   function setAppMode(mode, closePicker = true) {
     const target = mode === "gacha" ? "gacha" : "3dmv";
     state.appMode = target;
-    $("mvView").classList.toggle("hidden", target !== "3dmv");
-    $("gachaView").classList.toggle("hidden", target !== "gacha");
+    if (target === "3dmv") {
+      $("gachaView").classList.add("hidden");
+      if (state.mvStep === "stage" && state.currentMv) {
+        $("mvBrowserView").classList.add("hidden");
+        $("mvStageView").classList.remove("hidden");
+      } else {
+        state.mvStep = "browser";
+        $("mvBrowserView").classList.remove("hidden");
+        $("mvStageView").classList.add("hidden");
+        if (S.renderMvList) S.renderMvList();
+      }
+    } else {
+      $("mvBrowserView").classList.add("hidden");
+      $("mvStageView").classList.add("hidden");
+      $("gachaView").classList.remove("hidden");
+    }
     for (const btn of document.querySelectorAll("#modeSwitchGroup .mode-tab")) {
       btn.classList.toggle("active", btn.dataset.appMode === target);
     }
@@ -204,13 +218,25 @@
     for (const btn of document.querySelectorAll("#modeSwitchGroup .mode-tab")) {
       btn.addEventListener("click", () => {
         if (state.busy) return;
-        setAppMode(btn.dataset.appMode, true);
+        const m = btn.dataset.appMode;
+        if (m === "3dmv" && state.appMode === "3dmv" && state.mvStep === "stage") {
+          S.showMvBrowser?.();
+        } else {
+          setAppMode(m, true);
+        }
       });
     }
 
     // Startup mode picker cards
-    $("btnPick3dmv").addEventListener("click", () => setAppMode("3dmv", true));
+    $("btnPick3dmv").addEventListener("click", () => {
+      state.mvStep = "browser";
+      setAppMode("3dmv", true);
+    });
     $("btnPickGacha").addEventListener("click", () => setAppMode("gacha", true));
+    const pickerThemeBtn = $("btnPickerTheme");
+    if (pickerThemeBtn) {
+      pickerThemeBtn.addEventListener("click", () => $("btnTheme").click());
+    }
 
     // Pull type segmented buttons
     for (const btn of document.querySelectorAll("#gachaPullTypeGroup .seg")) {

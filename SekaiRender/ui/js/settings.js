@@ -9,6 +9,8 @@
     state.settings.theme = t;
     document.documentElement.setAttribute("data-theme", t);
     $("btnTheme").textContent = t === "dark" ? "Daylight" : "Night";
+    const pt = $("btnPickerTheme");
+    if (pt) pt.textContent = t === "dark" ? "Daylight" : "Night";
     try {
       localStorage.setItem("sekai_3dmv_theme", t);
     } catch {

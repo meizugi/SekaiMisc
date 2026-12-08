@@ -30,6 +30,7 @@ window.Studio = (() => {
     lastAssetCheck: null,
     busy: false,
     appMode: "3dmv",
+    mvStep: "browser", // "browser" (song select) or "stage" (cast & export)
     gacha: {
       pullType: "10",
       slots: [4, 2, 2, 2, 2, 3, 2, 2, 2, 2],
@@ -73,7 +74,7 @@ window.Studio = (() => {
 
   function setBusy(busy) {
     state.busy = busy;
-    $("btnWatchLive").disabled = busy || (state.appMode === "3dmv" && !state.currentMv);
+    $("btnWatchLive").disabled = busy || (state.appMode === "3dmv" && (!state.currentMv || state.mvStep !== "stage"));
     $("btnExportMp4").disabled = busy || !state.currentMv;
     $("btnDownloadSync").disabled = busy || !state.currentMv || Boolean(state.lastAssetCheck && state.lastAssetCheck.readyToPlay);
     $("btnConfirmDownload").disabled = busy;
@@ -103,5 +104,9 @@ window.Studio = (() => {
     return name ? `${thumbsBase()}/costume/${name}.webp` : "";
   }
 
-  return { state, $, apiCall, fmtBytes, setProgress, setBusy, charThumbUrl, costumeThumbUrl };
+  function jacketThumbUrl(asset) {
+    return asset ? `${thumbsBase()}/jacket/${asset}.webp` : "";
+  }
+
+  return { state, $, apiCall, fmtBytes, setProgress, setBusy, charThumbUrl, costumeThumbUrl, jacketThumbUrl };
 })();

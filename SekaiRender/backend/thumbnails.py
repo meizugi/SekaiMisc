@@ -18,6 +18,7 @@ CHAR_BUNDLE = "character/character_select_small"
 COSTUME_BUNDLE = "thumbnail/costume"
 CHAR_THUMBS_DIR = THUMBS_DIR / "char"
 COSTUME_THUMBS_DIR = THUMBS_DIR / "costume"
+JACKET_THUMBS_DIR = THUMBS_DIR / "jacket"
 
 
 class ThumbnailStore:
@@ -129,6 +130,47 @@ class ThumbnailStore:
                 except Exception:
                     continue
             return written
+
+    def ensure_jacket_thumbs(self, jacket_assets: list[str]) -> int:
+        """Download and extract 200x200 WebP song jacket thumbnails into data/thumbs/jacket/{asset}.webp."""
+        JACKET_THUMBS_DIR.mkdir(parents=True, exist_ok=True)
+        missing = sorted({a for a in jacket_assets if a and not (JACKET_THUMBS_DIR / f"{a}.webp").is_file()})
+        if not missing:
+            return 0
+
+        to_dl = [f"music/jacket/{a}" for a in missing if not (BUNDLES_DIR / f"music/jacket/{a}").is_file()]
+        if to_dl:
+            try:
+                download_bundles(to_dl, workers=8)
+            except Exception:
+                pass
+
+        written = 0
+        for asset in missing:
+            out_p = JACKET_THUMBS_DIR / f"{asset}.webp"
+            if out_p.is_file():
+                continue
+            bp = BUNDLES_DIR / f"music/jacket/{asset}"
+            if not bp.is_file():
+                continue
+            try:
+                env = UnityPy.load(str(bp))
+                for obj in env.objects:
+                    if obj.type.name != "Texture2D":
+                        continue
+                    tex = obj.read()
+                    img = tex.image
+                    if img is None:
+                        continue
+                    resized = img.convert("RGB").resize((200, 200), Image.Resampling.LANCZOS)
+                    tmp = out_p.with_suffix(".tmp")
+                    resized.save(tmp, format="WEBP", quality=86)
+                    tmp.replace(out_p)
+                    written += 1
+                    break
+            except Exception:
+                continue
+        return written
 
 
 thumbnail_store = ThumbnailStore()

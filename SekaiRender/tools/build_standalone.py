@@ -190,7 +190,11 @@ def assemble_portable_bundle(minimal_data: bool, out_dir: Path | None = None) ->
                 dst_item.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src_item, dst_item)
         (dst_data / "bundles_win64").mkdir(parents=True, exist_ok=True)
-        (dst_data / "thumbs").mkdir(parents=True, exist_ok=True)
+        # Bundle compact character portraits + song jackets (~4-5 MB) so the Song Browser renders artwork instantly offline
+        for tsub in ("char", "jacket"):
+            if (src_data / "thumbs" / tsub).is_dir():
+                _copy_tree(src_data / "thumbs" / tsub, dst_data / "thumbs" / tsub)
+        (dst_data / "thumbs" / "costume").mkdir(parents=True, exist_ok=True)
         (dst_data / "audio").mkdir(parents=True, exist_ok=True)
     else:
         _copy_tree(src_data / "bundles", dst_data / "bundles")

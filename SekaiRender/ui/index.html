@@ -53,32 +53,43 @@
       </div>
     </header>
 
-    <!-- Main 3-Pane Studio Cockpit (3DMV Mode) -->
-    <div id="mvView" class="cockpit">
-      <!-- Left Rail: On-Demand 3DMV Library -->
-      <aside class="rail-library">
-        <div class="rail-head">
-          <div class="rail-title-row">
-            <span class="eyebrow">3DMV LIBRARY</span>
+    <!-- 3DMV Mode Step 1: Full-Width Song Browser with Official Jackets -->
+    <section id="mvBrowserView" class="mv-browser hidden">
+      <div class="mv-browser-head">
+        <div class="mv-browser-title-col">
+          <span class="eyebrow">3DMV RENDERER · STEP 1</span>
+          <div class="mv-browser-title-row">
+            <h1 class="mv-browser-heading">Choose a 3DMV Song</h1>
             <span id="mvCountBadge" class="mono-count">0</span>
           </div>
-          <input id="mvSearch" class="input-field" type="text" placeholder="Search title, composer, ID..." />
+        </div>
+        <div class="mv-browser-controls">
+          <input id="mvSearch" class="input-field mv-browser-search" type="text" placeholder="Search title, composer, ID..." />
           <div class="filter-bar" id="mvFilterGroup">
             <button class="filter-pill active" type="button" data-mv-filter="all">All</button>
             <button class="filter-pill" type="button" data-mv-filter="local">Local</button>
             <button class="filter-pill" type="button" data-mv-filter="featured">Featured</button>
+            <button class="filter-pill" type="button" data-mv-filter="solovl">Solo VL</button>
           </div>
+          <button id="btnResumeSong" class="btn btn-sm btn-ghost hidden" type="button">Back to Cast →</button>
         </div>
-        <div id="mvList" class="mv-list" role="listbox" aria-label="3DMV songs"></div>
-      </aside>
+      </div>
+      <div id="mvList" class="mv-jacket-grid" role="listbox" aria-label="3DMV songs"></div>
+    </section>
 
+    <!-- 3DMV Mode Step 2: Dedicated 2-Pane Cast, Costume & Export Studio -->
+    <div id="mvStageView" class="cockpit hidden">
       <!-- Center Stage: Selected 3DMV & Position Cast Matrix -->
       <main class="stage-main">
         <section class="stage-hero">
           <div class="stage-hero-top">
-            <div class="stage-title-wrap">
-              <h1 id="mvTitleHeading" class="mv-heading">Loading catalog...</h1>
-              <div id="mvComposer" class="mv-composer"></div>
+            <div class="stage-song-id-row">
+              <button id="btnChangeSong" class="btn btn-sm btn-ghost btn-back-songs" type="button" title="Return to 3DMV Song Library">← Songs</button>
+              <img id="mvHeroJacket" class="mv-hero-jacket hidden" alt="" />
+              <div class="stage-title-wrap">
+                <h1 id="mvTitleHeading" class="mv-heading">Select a song...</h1>
+                <div id="mvComposer" class="mv-composer"></div>
+              </div>
             </div>
 
             <div class="audio-box">
@@ -274,29 +285,32 @@
     </div>
   </div>
 
-  <!-- Startup Mode Picker Modal -->
-  <div id="modePickerModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="modePickerTitle">
-    <div class="modal-backdrop"></div>
-    <div class="modal-box mode-picker-box">
-      <div class="modal-head">
-        <div>
-          <span class="eyebrow">WELCOME TO SEKAI RENDER</span>
-          <h2 id="modePickerTitle">Choose a Renderer</h2>
+  <!-- Full-Screen Startup Mode Picker (hides underlying studio completely) -->
+  <div id="modePickerModal" class="mode-picker-screen" role="dialog" aria-modal="true" aria-labelledby="modePickerTitle">
+    <div class="mode-picker-box">
+      <div class="mode-picker-head">
+        <div class="mode-picker-brand">
+          <span class="sekai-prism" aria-hidden="true"></span>
+          <div>
+            <span class="eyebrow">SEKAI RENDER</span>
+            <h2 id="modePickerTitle">Choose a Renderer</h2>
+          </div>
         </div>
+        <button id="btnPickerTheme" class="btn btn-sm btn-ghost" type="button" title="Toggle Daylight / Stage Night theme">Night</button>
       </div>
       <div class="mode-picker-body">
-        <p class="mode-picker-sub">Select which studio mode to open. You can switch anytime from the top bar.</p>
+        <p class="mode-picker-sub">Select which studio mode to open. You can switch modes anytime from the top bar.</p>
         <div class="mode-picker-grid">
           <button id="btnPick3dmv" class="mode-card" type="button">
             <span class="mode-card-badge">3DMV STUDIO</span>
             <h3>3DMV Renderer</h3>
-            <p>Play live or export 60fps Project SEKAI 3DMVs with custom characters, costumes, Cut-In scenes, and Solo Virtual Lives.</p>
-            <span class="mode-card-cta">Open 3DMV Renderer →</span>
+            <p>Browse all 203 Project SEKAI 3DMVs with song jackets, customize characters and outfits, toggle Cut-In or Solo VL, and watch live or export 60fps MP4.</p>
+            <span class="mode-card-cta">Browse 3DMV Songs →</span>
           </button>
           <button id="btnPickGacha" class="mode-card mode-card-gacha" type="button">
             <span class="mode-card-badge">GACHA STUDIO</span>
             <h3>Gacha Renderer</h3>
-            <p>Play live or export 60fps 3D Hatsune Miku gacha pulls with custom 1-pull / 10-pull orbs, fakeout flips, synced audio, pause, and mute.</p>
+            <p>Play live or export 60fps 3D Hatsune Miku gacha pulls with custom 1-pull / 10-pull orb slots, fakeout flips, synced audio, pause, and mute.</p>
             <span class="mode-card-cta">Open Gacha Renderer →</span>
           </button>
         </div>

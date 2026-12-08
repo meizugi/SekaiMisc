@@ -141,17 +141,7 @@
       renderRendersList(res.renders || []);
       S.renderPresetsDropdown(res.presets || []);
       S.renderMvList();
-
-      const initialMv = state.mvs.some((m) => m.mvId === "0730")
-        ? "0730"
-        : state.mvs.length > 0
-          ? state.mvs[0].mvId
-          : "";
-      if (initialMv) {
-        await S.selectMv(initialMv);
-      } else {
-        setProgress(100, "Catalog ready.");
-      }
+      setProgress(100, `Catalog ready (${state.mvs.length} 3DMVs).`);
     } catch (err) {
       setProgress(0, `Startup error: ${err && err.message ? err.message : String(err)}`);
     }

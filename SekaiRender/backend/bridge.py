@@ -210,6 +210,10 @@ class DesktopApi:
         written = thumbnail_store.ensure_costume_thumbs(names or [])
         return {"ok": True, "written": written}
 
+    def ensure_jackets(self, names: list[str]) -> dict[str, Any]:
+        written = thumbnail_store.ensure_jacket_thumbs(names or [])
+        return {"ok": True, "written": written}
+
     def resolve_char_defaults(self, character_id: int, use_bnw: bool = True) -> dict[str, Any]:
         self.catalog.load()
         cid = int(character_id)
