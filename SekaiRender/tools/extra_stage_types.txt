@@ -1,0 +1,4 @@
+Sekai.Core.Live.CopyTransform
+Sekai.Core.LiveMonitor
+Sekai.Core.LiveMonitorManager
+Sekai.Core.LiveMonitorCache

@@ -470,6 +470,55 @@ namespace Sekai.Core
         "ModelUtility.cs",
     )
 
+    # 15. Use _targetCamera.pixelWidth/pixelHeight in MeshFlareParaController for headless batchmode renders
+    mfpc = scripts / "Assembly-CSharp" / "Sekai.Core" / "MeshFlareParaController.cs"
+    patch_file(
+        mfpc,
+        [
+            (
+                "int width = global::UnityEngine.Screen.width;",
+                "int width = (_targetCamera != null && _targetCamera.pixelWidth > 0) ? _targetCamera.pixelWidth : global::UnityEngine.Screen.width;",
+            ),
+            (
+                "int height = global::UnityEngine.Screen.height;",
+                "int height = (_targetCamera != null && _targetCamera.pixelHeight > 0) ? _targetCamera.pixelHeight : global::UnityEngine.Screen.height;",
+            ),
+        ],
+        dry_run,
+        "MeshFlareParaController.cs",
+    )
+
+    # 16. Guard CopyTransform.LateUpdate against null target
+    ct_cs = scripts / "Assembly-CSharp" / "Sekai.Core.Live" / "CopyTransform.cs"
+    patch_file(
+        ct_cs,
+        [
+            (
+                "if (!global::UnityEngine.Application.isPlaying || isInitialized)",
+                "if ((!global::UnityEngine.Application.isPlaying || isInitialized) && target != null)",
+            ),
+        ],
+        dry_run,
+        "CopyTransform.cs",
+    )
+
+    # 17. Ensure LiveMonitorManager.cs imports System.Linq for .Any()
+    lmm_cs = scripts / "Assembly-CSharp" / "Sekai.Core" / "LiveMonitorManager.cs"
+    if lmm_cs.is_file():
+        lmm_src = lmm_cs.read_text(encoding="utf-8", errors="replace")
+        if "using System.Linq;" not in lmm_src and "using System.Collections.Generic;" in lmm_src:
+            patch_file(
+                lmm_cs,
+                [
+                    (
+                        "using System.Collections.Generic;",
+                        "using System.Collections.Generic;\nusing System.Linq;",
+                    ),
+                ],
+                dry_run,
+                "LiveMonitorManager.cs",
+            )
+
     print("Done.")
     return 0
 

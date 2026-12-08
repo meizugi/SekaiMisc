@@ -130,10 +130,13 @@ public class MvViewer : MonoBehaviour
         public readonly List<MusicItemModel> musicItems = new List<MusicItemModel>();
         public readonly List<SekaiCharacterHair> hairs = new List<SekaiCharacterHair>();
         public readonly List<SpringManager> springManagers = new List<SpringManager>();
+        public readonly List<CopyTransform> copyTransforms = new List<CopyTransform>();
         public readonly Dictionary<string, UnityEngine.Object> bindings = new Dictionary<string, UnityEngine.Object>();
         public Camera cam;
         public PostEffectV2 postEffect;
         public CameraAdjustment camAdjustment;
+        public SubCamera subCam;
+        public CameraAdjustment subCamAdjustment;
         public MeshFlareParaController meshFlare;
         public bool enablePlanarReflection;
         public bool enablePlanarReflectionSorting;
@@ -196,6 +199,11 @@ public class MvViewer : MonoBehaviour
     private MethodInfo _applySekaiDofMethod;
     private MethodInfo _camAdjLateUpdateMethod;
     private MethodInfo _meshFlareUpdateMethod;
+    private MethodInfo _copyTransformLateUpdateMethod;
+    private MethodInfo _subCamLateUpdateMethod;
+    private FieldInfo _copyTransformParentNameField;
+    private FieldInfo _copyTransformTargetField;
+    private FieldInfo _copyTransformInitField;
     private FieldInfo _peFadeOutField;
     private FieldInfo _peFadeOutLerpField;
     private FieldInfo _peFadeOutBeforePropField;
@@ -349,6 +357,11 @@ public class MvViewer : MonoBehaviour
         _applySekaiDofMethod = typeof(PostEffectV2).GetMethod("ApplySekaiDoF", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
         _camAdjLateUpdateMethod = typeof(CameraAdjustment).GetMethod("LateUpdate", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
         _meshFlareUpdateMethod = typeof(MeshFlareParaController).GetMethod("UpdatePositionAndScale", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+        _copyTransformLateUpdateMethod = typeof(CopyTransform).GetMethod("LateUpdate", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+        _subCamLateUpdateMethod = typeof(SubCamera).GetMethod("LateUpdate", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+        _copyTransformParentNameField = typeof(CopyTransform).GetField("parentNodeName", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+        _copyTransformTargetField = typeof(CopyTransform).GetField("target", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+        _copyTransformInitField = typeof(CopyTransform).GetField("isInitialized", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
         _peFadeOutField = typeof(PostEffectV2).GetField("fadeOut", BindingFlags.Instance | BindingFlags.NonPublic);
         _peFadeOutLerpField = typeof(PostEffectV2).GetField("fadeOutLerp", BindingFlags.Instance | BindingFlags.NonPublic);
         _peFadeOutBeforePropField = typeof(PostEffectV2).GetField("fadeOutBeforeProp", BindingFlags.Instance | BindingFlags.NonPublic);
@@ -783,7 +796,49 @@ public class MvViewer : MonoBehaviour
 
         ctx.camAdjustment = mainCamRootObj.GetComponent<CameraAdjustment>();
         var mainCamModel = new MusicVideoCameraModel.MusicVideoMainCameraModel(ctx.cam, ctx.camAdjustment);
-        var wrappedCamModel = new MusicVideoCameraModel(mainCamModel, null);
+
+        MusicVideoCameraModel.MusicVideoSubCameraModel subCamModel = null;
+        bool isSoloVl = ctx.mvId != null && ctx.mvId.Length == 6 && ctx.mvId.StartsWith("3", StringComparison.Ordinal);
+        if (mvData.CameraInfo.UseSubCamera && !isSoloVl)
+        {
+            var subCamPrefab = Resources.Load<GameObject>("Core/Common/Camera/SubCamera");
+            if (subCamPrefab != null)
+            {
+                try
+                {
+                    var subCamRootObj = Instantiate(subCamPrefab, camRoot, false);
+                    subCamRootObj.name = "SubCamera";
+                    var subCamComp = subCamRootObj.GetComponentInChildren<SubCamera>(true);
+                    if (subCamComp != null)
+                    {
+                        subCamComp.Setup(10);
+                        subCamComp.ApplyCulling(LayerID.GetMVSubCameraLayerMask());
+                        subCamComp.Quality = RenderingQuality.High;
+
+                        var lmm = Sekai.Rendering.Utility.System.SingletonMonoBehaviour<LiveMonitorManager>.Instance;
+                        if (lmm != null)
+                        {
+                            if (lmm.subCameraRenderTexture == null)
+                                lmm.CreateSubCameraRenderTexture(mvData.CameraInfo.SubCameraResolution, mvData.CameraInfo.SubCameraCustomWidth, mvData.CameraInfo.SubCameraCustomHeight);
+                            subCamComp.CurrentCamera.targetTexture = lmm.subCameraRenderTexture;
+                            lmm.Begin();
+                        }
+
+                        SetLayerRecursive(subCamRootObj, LayerID.LiveMV);
+                        ctx.subCam = subCamComp;
+                        ctx.subCamAdjustment = subCamRootObj.GetComponent<CameraAdjustment>();
+                        ctx.bindings["SubCamera"] = subCamRootObj;
+                        subCamModel = new MusicVideoCameraModel.MusicVideoSubCameraModel(subCamComp, ctx.subCamAdjustment);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogWarning($"[MvViewer] SubCamera setup warning ({ctx.mvId}): {ex.Message}");
+                }
+            }
+        }
+
+        var wrappedCamModel = new MusicVideoCameraModel(mainCamModel, subCamModel);
         if (ctx.isCutIn) mvModel.RegisterCutInCameraModel(wrappedCamModel, ctx.cutInIndex);
         else mvModel.RegisterMainCameraModel(wrappedCamModel);
     }
@@ -1038,6 +1093,8 @@ public class MvViewer : MonoBehaviour
                 ctx.bindings["WaterSurface"] = waterCtrl;
         }
 
+        RegisterCopyTransforms(ctx, stageRoot);
+
         var stageModel = new MusicVideoStageModel(stageObj, decoList.ToArray(), null);
         if (ctx.isCutIn) mvModel.RegisterCutInStageModel(stageModel, ctx.cutInIndex);
         else mvModel.RegisterMainStageModel(stageModel);
@@ -1286,6 +1343,56 @@ public class MvViewer : MonoBehaviour
             try { ctx.camAdjustment.SetCharacterHeight(heights, heelOffsets, defaultHeelOffsets); }
             catch (Exception ex) { Debug.LogWarning($"[MvViewer] CameraAdjustment.SetCharacterHeight warning ({ctx.mvId}): {ex.Message}"); }
         }
+        if (ctx.subCamAdjustment != null && slots.Length > 0)
+        {
+            try { ctx.subCamAdjustment.SetCharacterHeight(heights, heelOffsets, defaultHeelOffsets); }
+            catch (Exception ex) { Debug.LogWarning($"[MvViewer] SubCameraAdjustment.SetCharacterHeight warning ({ctx.mvId}): {ex.Message}"); }
+        }
+    }
+
+    private void RegisterCopyTransforms(MvPlayerContext ctx, Transform searchRoot)
+    {
+        if (ctx == null || searchRoot == null) return;
+        foreach (var ct in searchRoot.GetComponentsInChildren<CopyTransform>(true))
+        {
+            if (ct == null) continue;
+            try
+            {
+                Transform existingTarget = _copyTransformTargetField != null ? _copyTransformTargetField.GetValue(ct) as Transform : null;
+                if (existingTarget == null && _copyTransformParentNameField != null)
+                {
+                    string nodeName = _copyTransformParentNameField.GetValue(ct) as string;
+                    if (!string.IsNullOrEmpty(nodeName))
+                    {
+                        Transform found = FindTransformByName(ctx.contentRoot != null ? ctx.contentRoot.transform : ctx.root.transform, nodeName);
+                        if (found != null)
+                        {
+                            _copyTransformTargetField?.SetValue(ct, found);
+                            _copyTransformInitField?.SetValue(ct, true);
+                        }
+                    }
+                }
+                ct.Setup();
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning($"[MvViewer] CopyTransform setup warning ({ctx.mvId}/{ct.name}): {ex.Message}");
+            }
+            ctx.copyTransforms.Add(ct);
+        }
+        if (ctx.copyTransforms.Count > 0)
+            Debug.Log($"[MvViewer] Registered {ctx.copyTransforms.Count} CopyTransform(s) for {ctx.mvId}");
+    }
+
+    private static Transform FindTransformByName(Transform root, string targetName)
+    {
+        if (root == null || string.IsNullOrEmpty(targetName)) return null;
+        foreach (var tf in root.GetComponentsInChildren<Transform>(true))
+        {
+            if (tf != null && string.Equals(tf.name, targetName, StringComparison.Ordinal))
+                return tf;
+        }
+        return null;
     }
 
     private void SetupMusicItems(
@@ -1796,6 +1903,7 @@ public class MvViewer : MonoBehaviour
         }
 
         EvaluateAll(_currentTime);
+        SyncActiveCameraPostEffect();
     }
 
     internal void OnLateRenderTick()
@@ -2057,6 +2165,37 @@ public class MvViewer : MonoBehaviour
         if (_renderMode && _recordRT != null && p.cam != null && p.cam.targetTexture != _recordRT)
             p.cam.targetTexture = _recordRT;
         if (p.camAdjustment != null) { try { _camAdjLateUpdateMethod?.Invoke(p.camAdjustment, null); } catch { } }
+        for (int i = 0; i < p.copyTransforms.Count; i++)
+        {
+            var ct = p.copyTransforms[i];
+            if (ct != null && ct.enabled && ct.gameObject.activeInHierarchy)
+            {
+                try { _copyTransformLateUpdateMethod?.Invoke(ct, null); } catch { }
+            }
+        }
+        if (p.subCam != null)
+        {
+            try
+            {
+                var lmm = Sekai.Rendering.Utility.System.SingletonMonoBehaviour<LiveMonitorManager>.Instance;
+                if (lmm != null)
+                {
+                    lmm.SetTime((float)(_renderMode ? _pendingRenderTime : _currentTime));
+                    bool needSub = lmm.IsRequestSubCameraRendering() || lmm.isForceUseAnotherCutSubCamera;
+                    if (p.subCam.gameObject.activeSelf != needSub)
+                        p.subCam.gameObject.SetActive(needSub);
+                    if (_renderMode && needSub && p.subCam.gameObject.activeInHierarchy)
+                    {
+                        if (p.subCamAdjustment != null) { try { _camAdjLateUpdateMethod?.Invoke(p.subCamAdjustment, null); } catch { } }
+                        try { _subCamLateUpdateMethod?.Invoke(p.subCam, null); } catch { }
+                        if (p.subCam.CurrentCamera != null && p.subCam.CurrentCamera.targetTexture != null)
+                            p.subCam.CurrentCamera.Render();
+                    }
+                    lmm.Refresh();
+                }
+            }
+            catch { }
+        }
         if (p.postEffect != null)
         {
             if (!_cfg.enableDof)

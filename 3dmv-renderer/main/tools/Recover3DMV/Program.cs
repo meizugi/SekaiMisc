@@ -106,7 +106,8 @@ foreach (string file in Directory.EnumerateFiles(acsDir, "*.cs", SearchOption.Al
             || name.EndsWith("ParamType", StringComparison.Ordinal)
             || name.EndsWith("Order", StringComparison.Ordinal)
             || name is "MusicVideoController" or "ObjectDisplayCameraLayerUtility"
-                or "EffectDrawCameraSelectController" or "StageObjDrawCameraSelectController"))
+                or "EffectDrawCameraSelectController" or "StageObjDrawCameraSelectController"
+                or "CopyTransform"))
         || (dir == "Sekai.Live" && name is
             "Background3DPlayer" or "CameraNode" or "CameraNodeBase" or "CharacterNode"
             or "CharacterModelParts" or "CharacterModelPartsGroup"
@@ -122,6 +123,7 @@ foreach (string file in Directory.EnumerateFiles(acsDir, "*.cs", SearchOption.Al
             or "MusicVideoData" or "CameraInfo" or "CharacterInfo" or "CutinInfo" or "MotionInfo"
             or "MusicItemInfo" or "MusicItemModel" or "PenlightInfo" or "PostEffectInfo" or "StageDecorationInfo" or "StageInfo"
             or "MeshFlareParaController" or "MeshFlareParaTexData" or "EnablePostEffectToCameraDecoration"
+            or "LiveMonitor" or "LiveMonitorManager" or "LiveMonitorCache"
             or "SekaiCharacterAmbientLight" or "SekaiCharacterRimLight"
             or "SekaiGlobalCharacterShadowLight" or "SekaiGlobalSettings"
             or "SekaiAmbientLight" or "SekaiCharacterDirectionalLight" or "SekaiDirectionalLight"
