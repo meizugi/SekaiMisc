@@ -533,6 +533,39 @@ namespace Sekai.Core
         "BillboardView.cs",
     )
 
+    # 19. Replace ReSekai NativeImports.acos with System.Math.Acos in LookAtCore.cs
+    lac_cs = scripts / "Assembly-CSharp" / "Sekai.Ik" / "LookAtCore.cs"
+    patch_file(
+        lac_cs,
+        [
+            ("global::ReSekai.Decompiler.NativeImports.acos(", "global::System.Math.Acos("),
+        ],
+        dry_run,
+        "LookAtCore.cs",
+    )
+
+    # 20. Replace Roslyn <PrivateImplementationDetails> helper calls in Sekai/ColorUtility.cs
+    cu_cs = scripts / "Assembly-CSharp" / "Sekai" / "ColorUtility.cs"
+    if cu_cs.is_file():
+        cu_src = cu_cs.read_text(encoding="utf-8", errors="replace")
+        cu_edits = [
+            ("_003CPrivateImplementationDetails_003E.ComputeStringHash(text);", "ComputeStringHash(text);"),
+            (
+                "_003CPrivateImplementationDetails_003E.ThrowSwitchExpressionException(current);\r\n\t\t\t\t\tthrow null;",
+                "throw new global::System.InvalidOperationException();",
+            ),
+            (
+                "_003CPrivateImplementationDetails_003E.ThrowSwitchExpressionException(current);\n\t\t\t\t\tthrow null;",
+                "throw new global::System.InvalidOperationException();",
+            ),
+        ]
+        if "private static uint ComputeStringHash(" not in cu_src:
+            cu_edits.append((
+                "\t\tpublic static global::UnityEngine.Color GetDifficultyColor(string difficulty)",
+                "\t\tprivate static uint ComputeStringHash(string s)\n\t\t{\n\t\t\tuint num = 0u;\n\t\t\tif (s != null)\n\t\t\t{\n\t\t\t\tnum = 2166136261u;\n\t\t\t\tfor (int i = 0; i < s.Length; i++)\n\t\t\t\t{\n\t\t\t\t\tnum = (s[i] ^ num) * 16777619u;\n\t\t\t\t}\n\t\t\t}\n\t\t\treturn num;\n\t\t}\n\n\t\tpublic static global::UnityEngine.Color GetDifficultyColor(string difficulty)",
+            ))
+        patch_file(cu_cs, cu_edits, dry_run, "ColorUtility.cs")
+
     print("Done.")
     return 0
 
