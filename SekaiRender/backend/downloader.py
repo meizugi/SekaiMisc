@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Callable
 
@@ -16,6 +17,7 @@ from .audio_decoder import decode_vocal_bundle_to_wav
 from .config import (
     ABCACHE_PATH,
     BUNDLES_DIR,
+    DATA_DIR,
     DEFAULT_PYTHON_EXE,
     IS_FROZEN,
     ensure_dirs,
@@ -59,21 +61,53 @@ def _resolve_anonymous_asset_host(cfg: dict[str, str]) -> str:
     return cfg["asset_host"]
 
 
+def _extract_readable_error(tail_lines: list[str]) -> str:
+    """Return the most informative non-traceback line from sssekai output."""
+    for ln in reversed(tail_lines):
+        s = ln.strip()
+        if not s:
+            continue
+        if s.startswith(("File \"", "Traceback (most recent", "^", "~")):
+            continue
+        return s[:220]
+    return " | ".join(tail_lines[-3:])[:220] if tail_lines else "unknown network error"
+
+
+def _log_download_error(batch: list[str], rc: int, remaining: list[str], tail_lines: list[str]) -> None:
+    try:
+        log_path = DATA_DIR / "download_error.log"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+        block = [
+            f"=== {stamp} rc={rc} batch={len(batch)} remaining={len(remaining)} ===",
+            "Remaining: " + ", ".join(remaining[:15]),
+            *tail_lines,
+            "",
+        ]
+        with open(log_path, "a", encoding="utf-8", errors="replace") as f:
+            f.write("\n".join(block) + "\n")
+    except OSError:
+        pass
+
+
 def refresh_abcache_signatures() -> bool:
     """Refresh only the anonymous CloudFront signed cookie inside data/abcache.db (no user auth)."""
     if not ABCACHE_PATH.is_file():
         return False
-    try:
-        with open(ABCACHE_PATH, "rb") as f:
-            cache = AbCache.from_file(f)
-        cache.update_signatures()
-        tmp_path = ABCACHE_PATH.with_suffix(".db.tmp")
-        with open(tmp_path, "wb") as f:
-            cache.save(f)
-        tmp_path.replace(ABCACHE_PATH)
-        return True
-    except Exception:
-        return False
+    for attempt in range(2):
+        try:
+            with open(ABCACHE_PATH, "rb") as f:
+                cache = AbCache.from_file(f)
+            cache.update_signatures()
+            tmp_path = ABCACHE_PATH.with_suffix(".db.tmp")
+            with open(tmp_path, "wb") as f:
+                cache.save(f)
+            tmp_path.replace(ABCACHE_PATH)
+            return True
+        except Exception:
+            if attempt == 0:
+                time.sleep(1.0)
+    return False
 
 
 def refresh_abcache(on_progress: ProgressCallback | None = None) -> dict:
@@ -158,15 +192,17 @@ def download_bundles(
         )
 
         attempts = 0
+        max_attempts = 3
         while True:
             attempts += 1
             if on_progress:
                 pct = int(done_so_far * 100 / max(1, total_missing))
+                retry_tag = f" [retry {attempts}/{max_attempts}]" if attempts > 1 else ""
                 on_progress(
                     {
                         "stage": "download",
                         "percent": pct,
-                        "message": f"Downloading batch {i // batch_size + 1}/{(total_missing + batch_size - 1) // batch_size} ({len(batch)} bundles)...",
+                        "message": f"Downloading batch {i // batch_size + 1}/{(total_missing + batch_size - 1) // batch_size} ({len(batch)} bundles){retry_tag}...",
                     }
                 )
 
@@ -191,7 +227,7 @@ def download_bundles(
                     if "403" in s or "Forbidden" in s:
                         saw_403 = True
                     tail_lines.append(s)
-                    if len(tail_lines) > 25:
+                    if len(tail_lines) > 35:
                         tail_lines.pop(0)
                     m = re.search(r"(\d{1,3})%\|", s)
                     if m and on_progress:
@@ -210,16 +246,29 @@ def download_bundles(
             if rc == 0 and not still_missing:
                 break
 
-            if (saw_403 or still_missing) and not cookie_refreshed and attempts == 1:
-                cookie_refreshed = True
+            if attempts < max_attempts:
                 if on_progress:
-                    on_progress({"stage": "download", "percent": 5, "message": "Refreshing anonymous JP CDN signature..."})
-                if not refresh_abcache_signatures():
-                    refresh_abcache(on_progress)
+                    on_progress(
+                        {
+                            "stage": "download",
+                            "percent": max(5, int(done_so_far * 100 / max(1, total_missing))),
+                            "message": f"CDN hiccup ({len(still_missing)} left) - refreshing signature & retrying ({attempts + 1}/{max_attempts})...",
+                        }
+                    )
+                time.sleep(1.5 * attempts)
+                if not cookie_refreshed or saw_403:
+                    cookie_refreshed = True
+                    if not refresh_abcache_signatures() and attempts >= 2:
+                        try:
+                            refresh_abcache(on_progress)
+                        except Exception:
+                            pass
                 continue
 
+            _log_download_error(batch, rc, still_missing, tail_lines)
+            summary = _extract_readable_error(tail_lines)
             raise RuntimeError(
-                f"sssekai download failed (rc={rc}, remaining={len(still_missing)}): " + " | ".join(tail_lines[-5:])
+                f"Download failed (rc={rc}, remaining={len(still_missing)}): {summary} (see data/download_error.log)"
             )
 
         done_so_far += len(batch)

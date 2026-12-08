@@ -90,8 +90,9 @@ public class MvViewer : MonoBehaviour
         public int crf = 18;
         public float startSec;
         public float maxDurationSec;
+        public bool trimSilentIntro = true;
         public bool enableSpringBones = true;
-        public bool enableDof;
+        public bool enableDof = true;
         public bool enableCutIn;
         public string[] cutInChildIds;
         public int[] officialSlotCharIds;
@@ -133,6 +134,7 @@ public class MvViewer : MonoBehaviour
         public Camera cam;
         public PostEffectV2 postEffect;
         public CameraAdjustment camAdjustment;
+        public MeshFlareParaController meshFlare;
         public bool enablePlanarReflection;
         public bool enablePlanarReflectionSorting;
         public bool enableEffectDistortion;
@@ -193,9 +195,16 @@ public class MvViewer : MonoBehaviour
     private MethodInfo _postEffectLateUpdateMethod;
     private MethodInfo _applySekaiDofMethod;
     private MethodInfo _camAdjLateUpdateMethod;
+    private MethodInfo _meshFlareUpdateMethod;
+    private FieldInfo _peFadeOutField;
+    private FieldInfo _peFadeOutLerpField;
+    private FieldInfo _peFadeOutBeforePropField;
+    private FieldInfo _peFadeOutBeforePropLerpField;
 
     private double _timelineDuration = 120.0;
     private double _audioOffsetSec = 0.0;
+    private double _autoStartSec = -1.0;
+    private string _autoStartReason = "unset";
     private double _currentTime;
     private bool _paused;
     private bool _showHud = true;
@@ -339,6 +348,11 @@ public class MvViewer : MonoBehaviour
         _postEffectLateUpdateMethod = typeof(PostEffectV2).GetMethod("LateUpdate", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
         _applySekaiDofMethod = typeof(PostEffectV2).GetMethod("ApplySekaiDoF", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
         _camAdjLateUpdateMethod = typeof(CameraAdjustment).GetMethod("LateUpdate", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+        _meshFlareUpdateMethod = typeof(MeshFlareParaController).GetMethod("UpdatePositionAndScale", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+        _peFadeOutField = typeof(PostEffectV2).GetField("fadeOut", BindingFlags.Instance | BindingFlags.NonPublic);
+        _peFadeOutLerpField = typeof(PostEffectV2).GetField("fadeOutLerp", BindingFlags.Instance | BindingFlags.NonPublic);
+        _peFadeOutBeforePropField = typeof(PostEffectV2).GetField("fadeOutBeforeProp", BindingFlags.Instance | BindingFlags.NonPublic);
+        _peFadeOutBeforePropLerpField = typeof(PostEffectV2).GetField("fadeOutBeforePropLerp", BindingFlags.Instance | BindingFlags.NonPublic);
 
         string mvDataPath = $"{OnDemandRoot}live_pv/mv_data/{_cfg.mvId}/data.asset";
         MusicVideoData mainMvData = LoadAsset<MusicVideoData>(mvDataPath);
@@ -754,7 +768,10 @@ public class MvViewer : MonoBehaviour
                     {
                         ctrl.Setup(ctx.cam, texData.Texture2Ds);
                         SetLayerRecursive(flareObj, LayerID.MainCamera);
+                        ctx.meshFlare = ctrl;
                         ctx.bindings["MeshFlareParaTrack"] = ctrl;
+                        var mfShader = Shader.Find("Sekai/Live/MeshFlarePara");
+                        Debug.Log($"[MvViewer] MeshFlarePara ready ({ctx.mvId}): textures={texData.Texture2Ds?.Length ?? 0}, shaderSupported={(mfShader != null && mfShader.isSupported)}");
                     }
                     catch (Exception ex)
                     {
@@ -1563,7 +1580,7 @@ public class MvViewer : MonoBehaviour
         {
             _timelineDuration = audioTimelineEnd + 0.5;
         }
-        Debug.Log($"[MvViewer] TIMING start={DefaultStartSec():F2}s end={_timelineDuration:F2}s audioLen={_audioClip.length:F2}s audioOffset={_audioOffsetSec:F2}s filler={_cfg.fillerSec:F2}s");
+        Debug.Log($"[MvViewer] TIMING start={DefaultStartSec():F2}s ({_autoStartReason}) end={_timelineDuration:F2}s audioLen={_audioClip.length:F2}s audioOffset={_audioOffsetSec:F2}s filler={_cfg.fillerSec:F2}s");
 
         _audioSource = _root.AddComponent<AudioSource>();
         _audioSource.clip = _audioClip;
@@ -1573,14 +1590,136 @@ public class MvViewer : MonoBehaviour
         _audioSource.mute = _cfg.muteAudio;
     }
 
+    private bool IsPostEffectOpaqueFade(PostEffectV2 pe)
+    {
+        if (pe == null) return false;
+        try
+        {
+            float f1 = _peFadeOutField != null ? (float)_peFadeOutField.GetValue(pe) : 0.5f;
+            float f2 = _peFadeOutLerpField != null ? (float)_peFadeOutLerpField.GetValue(pe) : 0.5f;
+            float f3 = _peFadeOutBeforePropField != null ? (float)_peFadeOutBeforePropField.GetValue(pe) : 0.5f;
+            float f4 = _peFadeOutBeforePropLerpField != null ? (float)_peFadeOutBeforePropLerpField.GetValue(pe) : 0.5f;
+            return Mathf.Abs(f1 * 2f - 1f) >= 0.96f
+                || Mathf.Abs(f2 * 2f - 1f) >= 0.96f
+                || Mathf.Abs(f3 * 2f - 1f) >= 0.96f
+                || Mathf.Abs(f4 * 2f - 1f) >= 0.96f;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private double DetectAutoIntroStartSec()
+    {
+        if (_audioOffsetSec >= 0.1 || _cfg.fillerSec <= 1.5f || _timelineDuration <= _cfg.fillerSec + 10.0)
+        {
+            _autoStartReason = "no_preroll";
+            return 0.0;
+        }
+
+        double maxProbe = Math.Min(_cfg.fillerSec, _timelineDuration - 5.0);
+
+        // Signal 1: Probe CameraTimeline PostEffectV2 fade-out curve across 0..fillerSec.
+        // Songs that hold solid black/white during countdown (e.g. Emerald 0..2s, Teo, the WALL)
+        // start automatically right as the fade begins to lift.
+        if (_mainPlayer != null && _mainPlayer.postEffect != null && _peFadeOutField != null)
+        {
+            PlayableDirector camDir = null;
+            for (int i = 0; i < _mainPlayer.directors.Count; i++)
+            {
+                var d = _mainPlayer.directors[i];
+                if (d != null && d.name.IndexOf("Camera", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    camDir = d;
+                    break;
+                }
+            }
+            if (camDir != null && camDir.playableAsset != null)
+            {
+                camDir.time = 0.0;
+                camDir.Evaluate();
+                bool startsOpaque = IsPostEffectOpaqueFade(_mainPlayer.postEffect);
+                double detected = -1.0;
+                if (startsOpaque)
+                {
+                    for (double probe = 0.25; probe <= maxProbe + 0.01; probe += 0.25)
+                    {
+                        camDir.time = probe;
+                        camDir.Evaluate();
+                        if (!IsPostEffectOpaqueFade(_mainPlayer.postEffect))
+                        {
+                            detected = Math.Max(0.0, probe - 0.25);
+                            break;
+                        }
+                    }
+                }
+                _mainPlayer.postEffect.Reset();
+                camDir.time = 0.0;
+                camDir.Evaluate();
+
+                if (detected >= 0.5)
+                {
+                    _autoStartReason = "auto_fade";
+                    return detected;
+                }
+            }
+        }
+
+        // Signal 2: If LightTimeline clips all start after 1.0s (e.g. Tell Your World at 6.0s, MainCamera at 5.73s),
+        // start at the earliest MainCamera/Light clip start.
+        if (_mainPlayer != null)
+        {
+            double minLight = double.MaxValue;
+            double minMainCam = double.MaxValue;
+            for (int i = 0; i < _mainPlayer.directors.Count; i++)
+            {
+                var d = _mainPlayer.directors[i];
+                var tl = d != null ? d.playableAsset as TimelineAsset : null;
+                if (tl == null) continue;
+                bool isLight = d.name.IndexOf("Light", StringComparison.OrdinalIgnoreCase) >= 0;
+                bool isCam = d.name.IndexOf("Camera", StringComparison.OrdinalIgnoreCase) >= 0;
+                if (!isLight && !isCam) continue;
+                foreach (var tr in tl.GetOutputTracks())
+                {
+                    if (tr == null) continue;
+                    bool trackIsMainCam = isCam && string.Equals(tr.name, "MainCamera", StringComparison.OrdinalIgnoreCase);
+                    if (!isLight && !trackIsMainCam) continue;
+                    foreach (var clip in tr.GetClips())
+                    {
+                        if (clip == null || clip.duration <= 0.0) continue;
+                        if (isLight && clip.start < minLight) minLight = clip.start;
+                        if (trackIsMainCam && clip.start < minMainCam) minMainCam = clip.start;
+                    }
+                }
+            }
+            if (minLight < double.MaxValue && minLight >= 1.0 && minLight < maxProbe)
+            {
+                double startPick = (minMainCam < minLight && minMainCam >= 1.0) ? minMainCam : minLight;
+                _autoStartReason = "auto_clips";
+                return startPick;
+            }
+        }
+
+        _autoStartReason = "filler-3.5s";
+        return Math.Max(0.0, _cfg.fillerSec - 3.5);
+    }
+
     private double DefaultStartSec()
     {
         if (_cfg.startSec > 0.01f)
+        {
+            _autoStartReason = "explicit";
             return Math.Max(0.0, Math.Min(_timelineDuration - 1.0, _cfg.startSec));
-        // Skip silent rhythm-countdown pre-roll (fillerSec ~8-9s) while preserving a 2s intro fade-in
-        if (_audioOffsetSec < 0.1 && _cfg.fillerSec > 2.5f && _timelineDuration > _cfg.fillerSec + 10.0)
-            return Math.Max(0.0, _cfg.fillerSec - 2.0);
-        return 0.0;
+        }
+        if (!_cfg.trimSilentIntro)
+        {
+            _autoStartReason = "raw_0s";
+            return 0.0;
+        }
+        if (_autoStartSec < 0.0)
+            _autoStartSec = DetectAutoIntroStartSec();
+        return _autoStartSec;
     }
 
     private void StartAudioAt(double timelineSec)
@@ -1677,6 +1816,8 @@ public class MvViewer : MonoBehaviour
         {
             next.SetVisualActive(true);
             RenderConfig.lookAtTargetCamera = next.cam;
+            if (_renderMode && _recordRT != null && next.cam != null)
+                next.cam.targetTexture = _recordRT;
 
             try
             {
@@ -1913,6 +2054,8 @@ public class MvViewer : MonoBehaviour
     {
         var p = _activePlayer;
         if (p == null) return;
+        if (_renderMode && _recordRT != null && p.cam != null && p.cam.targetTexture != _recordRT)
+            p.cam.targetTexture = _recordRT;
         if (p.camAdjustment != null) { try { _camAdjLateUpdateMethod?.Invoke(p.camAdjustment, null); } catch { } }
         if (p.postEffect != null)
         {
@@ -1927,6 +2070,10 @@ public class MvViewer : MonoBehaviour
             {
                 Shader.SetGlobalVector(ShaderPropertyID.CoCParams, Vector4.zero);
             }
+        }
+        if (p.meshFlare != null)
+        {
+            try { _meshFlareUpdateMethod?.Invoke(p.meshFlare, null); } catch { }
         }
     }
 
@@ -1993,6 +2140,8 @@ public class MvViewer : MonoBehaviour
         _recordRT = new RenderTexture(w, h, 24, RenderTextureFormat.ARGB32) { antiAliasing = 1 };
         _recordRT.Create();
         _readTex = new Texture2D(w, h, TextureFormat.RGB24, false);
+        if (_activePlayer != null && _activePlayer.cam != null)
+            _activePlayer.cam.targetTexture = _recordRT;
 
         string outPath = _cfg.outputMp4Path;
         Directory.CreateDirectory(Path.GetDirectoryName(outPath));

@@ -187,8 +187,9 @@
       crf: state.settings.crf || 18,
       startSec: state.settings.startSec || 0,
       maxDurationSec: state.settings.maxDurationSec || 0,
+      trimSilentIntro: state.settings.trimSilentIntro !== false,
       enableSpringBones: state.settings.enableSpringBones !== false,
-      enableDof: Boolean(state.settings.enableDof),
+      enableDof: state.settings.enableDof !== false,
     };
   }
 

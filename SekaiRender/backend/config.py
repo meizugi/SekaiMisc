@@ -177,7 +177,8 @@ DEFAULT_EXPORT_SETTINGS = {
     "startSec": 0.0,
     "maxDurationSec": 0.0,
     "enableSpringBones": True,
-    "enableDof": False,
+    "enableDof": True,
+    "trimSilentIntro": True,
     "theme": "light",
 }
 

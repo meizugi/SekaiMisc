@@ -1,4 +1,4 @@
-"""Centralized paths and build configuration for Sekai 3DMV Desktop App."""
+"""Centralized paths and build configuration for SekaiRender Desktop App."""
 
 from __future__ import annotations
 
@@ -17,7 +17,28 @@ UI_DIR = (
     else (Path(getattr(sys, "_MEIPASS", APP_ROOT)) / "ui")
 )
 
-DATA_DIR = APP_ROOT / "data"
+def _is_dir_writable(path: Path) -> bool:
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        probe = path / f".write_probe_{os.getpid()}"
+        probe.write_bytes(b"ok")
+        probe.unlink(missing_ok=True)
+        return True
+    except OSError:
+        return False
+
+
+def _resolve_runtime_roots() -> tuple[Path, Path]:
+    """Use APP_ROOT/data and APP_ROOT/output when writable (portable or per-user install),
+    falling back to %LocalAppData%/SekaiRender if installed into a read-only folder (e.g. Program Files)."""
+    if IS_FROZEN and not _is_dir_writable(APP_ROOT / "data"):
+        base = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local")) / "SekaiRender"
+        return base / "data", base / "output"
+    return APP_ROOT / "data", APP_ROOT / "output"
+
+
+BUNDLED_DATA_DIR = APP_ROOT / "data"
+DATA_DIR, OUTPUT_DIR = _resolve_runtime_roots()
 BUNDLES_DIR = DATA_DIR / "bundles"
 AUDIO_DIR = DATA_DIR / "audio"
 THUMBS_DIR = DATA_DIR / "thumbs"
@@ -25,7 +46,6 @@ MASTER_DIR = DATA_DIR / "master"
 ABCACHE_PATH = DATA_DIR / "abcache.db"
 UNITY_PROJECT_DIR = DATA_DIR / "unity_project"
 RECOVERED_SCRIPTS_DIR = DATA_DIR / "recovered_scripts"
-OUTPUT_DIR = APP_ROOT / "output"
 CONFIG_PATH = DATA_DIR / "mv_config.json"
 APP_SETTINGS_PATH = DATA_DIR / "app_settings.json"
 
@@ -125,6 +145,18 @@ UNIT_LABELS = {
 def ensure_dirs() -> None:
     for d in (DATA_DIR, BUNDLES_DIR, AUDIO_DIR, THUMBS_DIR, MASTER_DIR, OUTPUT_DIR):
         d.mkdir(parents=True, exist_ok=True)
+    # If running from a read-only install folder (e.g. Program Files), seed initial catalog/shaders once
+    if DATA_DIR != BUNDLED_DATA_DIR and BUNDLED_DATA_DIR.is_dir():
+        for fname in ("abcache.db", "abcache_slim.msgpack", "costumes_index.msgpack", "app_settings.json"):
+            src = BUNDLED_DATA_DIR / fname
+            dst = DATA_DIR / fname
+            if src.is_file() and not dst.is_file():
+                shutil.copy2(src, dst)
+        for sub in ("master", "bundles/shader"):
+            src_d = BUNDLED_DATA_DIR / sub
+            dst_d = DATA_DIR / sub
+            if src_d.is_dir() and not any(dst_d.iterdir()):
+                shutil.copytree(src_d, dst_d, dirs_exist_ok=True)
 
 
 def get_body_type(figure: str, breast_size: str) -> str:
@@ -145,7 +177,8 @@ DEFAULT_EXPORT_SETTINGS = {
     "startSec": 0.0,
     "maxDurationSec": 0.0,
     "enableSpringBones": True,
-    "enableDof": False,
+    "enableDof": True,
+    "trimSilentIntro": True,
     "theme": "light",
 }
 

@@ -15,7 +15,8 @@ window.Studio = (() => {
       startSec: 0,
       maxDurationSec: 0,
       enableSpringBones: true,
-      enableDof: false,
+      enableDof: true,
+      trimSilentIntro: true,
       theme: "light",
     },
     thumbsBaseUrl: "",
@@ -29,6 +30,16 @@ window.Studio = (() => {
     modalCatalog: null,
     lastAssetCheck: null,
     busy: false,
+    appMode: "3dmv",
+    mvStep: "browser", // "browser" (song select) or "stage" (cast & export)
+    gacha: {
+      pullType: "10",
+      slots: [4, 2, 2, 2, 2, 3, 2, 2, 2, 2],
+      outcome: "auto",
+      muteAudio: false,
+      lastAssetCheck: null,
+      renderPaused: false,
+    },
   };
 
   const $ = (id) => document.getElementById(id);
@@ -64,11 +75,15 @@ window.Studio = (() => {
 
   function setBusy(busy) {
     state.busy = busy;
-    $("btnWatchLive").disabled = busy || !state.currentMv;
+    $("btnWatchLive").disabled = busy || (state.appMode === "3dmv" && (!state.currentMv || state.mvStep !== "stage"));
     $("btnExportMp4").disabled = busy || !state.currentMv;
     $("btnDownloadSync").disabled = busy || !state.currentMv || Boolean(state.lastAssetCheck && state.lastAssetCheck.readyToPlay);
     $("btnConfirmDownload").disabled = busy;
     $("btnRefreshIndex").disabled = busy;
+    const gExp = $("btnGachaExportMp4");
+    if (gExp) gExp.disabled = busy;
+    const gDl = $("btnGachaDownload");
+    if (gDl) gDl.disabled = busy || Boolean(state.gacha.lastAssetCheck && state.gacha.lastAssetCheck.readyToPlay);
   }
 
   window.__onProgress = (payload) => {
@@ -90,5 +105,9 @@ window.Studio = (() => {
     return name ? `${thumbsBase()}/costume/${name}.webp` : "";
   }
 
-  return { state, $, apiCall, fmtBytes, setProgress, setBusy, charThumbUrl, costumeThumbUrl };
+  function jacketThumbUrl(asset) {
+    return asset ? `${thumbsBase()}/jacket/${asset}.webp` : "";
+  }
+
+  return { state, $, apiCall, fmtBytes, setProgress, setBusy, charThumbUrl, costumeThumbUrl, jacketThumbUrl };
 })();
