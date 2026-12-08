@@ -8,10 +8,10 @@ from typing import Any
 import msgpack
 
 from .abcache_index import AbcacheIndex, scan_local_bundles
-from .config import DATA_DIR, MASTER_DIR
+from .config import DATA_DIR, MASTER_DIR, UNIT_LABELS
 
 COSTUME_CACHE_PATH = DATA_DIR / "costumes_index.msgpack"
-COSTUME_CACHE_VERSION = 3
+COSTUME_CACHE_VERSION = 4
 
 
 class CostumeCatalog:
@@ -194,6 +194,18 @@ class CostumeCatalog:
                         "size": sizes.get(head_bundle, 0) + (sizes.get(color_bundle, 0) if color_bundle else 0),
                     }
 
+        # Disambiguate Virtual Singer (cid 21..26) multi-SEKAI items that share the same name (e.g. 6x "デフォルト")
+        vs_gcu_unit: dict[int, tuple[int, str]] = {}
+        try:
+            for row in self._read_master_json("gameCharacterUnits.json"):
+                gid = int(row.get("id", 0) or 0)
+                gcid = int(row.get("gameCharacterId", 0) or 0)
+                unit_key = str(row.get("unit") or "")
+                if gid >= 21 and 21 <= gcid <= 26:
+                    vs_gcu_unit[gid] = (gcid, UNIT_LABELS.get(unit_key, unit_key))
+        except Exception:
+            pass
+
         self._by_char = {}
         for cid in self._characters:
             def_face = f"{cid:02d}/0001"
@@ -207,6 +219,27 @@ class CostumeCatalog:
                     "bundle": def_face_bundle,
                     "size": sizes.get(def_face_bundle, 0),
                 }
+
+            if 21 <= cid <= 26 and vs_gcu_unit:
+                for pkey in ("body", "hair", "head"):
+                    by_name_units: dict[str, set[int]] = {}
+                    for it in per_char[cid][pkey].values():
+                        ab_name = str(it.get("assetName") or "")
+                        pref = ab_name.split("/", 1)[0] if "/" in ab_name else ""
+                        if len(pref) == 2 and pref.isdigit():
+                            gid = int(pref)
+                            if gid in vs_gcu_unit and vs_gcu_unit[gid][0] == cid:
+                                by_name_units.setdefault(str(it.get("name") or ""), set()).add(gid)
+                    for it in per_char[cid][pkey].values():
+                        base_nm = str(it.get("name") or "")
+                        if len(by_name_units.get(base_nm, ())) > 1:
+                            ab_name = str(it.get("assetName") or "")
+                            pref = ab_name.split("/", 1)[0] if "/" in ab_name else ""
+                            if len(pref) == 2 and pref.isdigit():
+                                gid = int(pref)
+                                if gid in vs_gcu_unit and vs_gcu_unit[gid][0] == cid:
+                                    it["name"] = f"{base_nm} ({vs_gcu_unit[gid][1]})"
+
             bodies = sorted(
                 per_char[cid]["body"].values(),
                 key=lambda x: (0 if not x["assetName"].startswith("99/") else 1, x["assetName"], x["colorId"]),
