@@ -49,19 +49,42 @@ def write_text(path: Path, text: str, dry_run: bool) -> None:
         path.write_text(text, encoding="utf-8", newline="\n")
 
 
-def patch_file(path: Path, replacements: list[tuple[str, str]], dry_run: bool, label: str) -> bool:
+_PATCH_WARNINGS: list[str] = []
+
+
+def patch_file(
+    path: Path,
+    replacements: list[tuple[str, str]],
+    dry_run: bool,
+    label: str,
+    require_all: bool = True,
+) -> bool:
     if not path.is_file():
         print(f"  [skip] missing {label}: {path}")
+        _PATCH_WARNINGS.append(f"missing {label}: {path}")
         return False
     original = path.read_text(encoding="utf-8", errors="replace")
     updated = original
+    # Normalize CRLF/LF views when checking whether `new` is already present so
+    # substring replacements (where `old` appears inside `new`) remain strictly idempotent.
     for old, new in replacements:
-        if old in updated:
+        norm_updated = updated.replace("\r\n", "\n")
+        norm_new = new.replace("\r\n", "\n")
+        if old in updated and norm_new not in norm_updated:
             updated = updated.replace(old, new)
     if updated != original:
         print(f"  [patch] {label}")
         write_text(path, updated, dry_run)
         return True
+    # Verify expected normalized `new` targets are actually present in the file
+    norm_final = updated.replace("\r\n", "\n")
+    distinct_targets = list(dict.fromkeys(new.replace("\r\n", "\n") for _, new in replacements))
+    present = [t for t in distinct_targets if t in norm_final]
+    ok = (len(present) == len(distinct_targets)) if require_all else (len(present) >= 1)
+    if not ok:
+        print(f"  [WARN: unmatched] {label} ({len(distinct_targets) - len(present)}/{len(distinct_targets)} targets missing)")
+        _PATCH_WARNINGS.append(f"unmatched {label} ({len(distinct_targets) - len(present)}/{len(distinct_targets)})")
+        return False
     print(f"  [ok] {label} (already patched)")
     return False
 
@@ -110,7 +133,13 @@ def main() -> int:
         action="store_true",
         help="Report planned changes without modifying any files.",
     )
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="Exit non-zero if any expected patch target is missing or unmatched.",
+    )
     args = parser.parse_args()
+    _PATCH_WARNINGS.clear()
 
     project: Path = args.project.resolve()
     assets = project / "Assets"
@@ -249,6 +278,7 @@ def main() -> int:
             ],
             dry_run,
             cwvp.name,
+            require_all=False,
         )
 
     patch_file(
@@ -316,11 +346,14 @@ def main() -> int:
         "CharacterModel.cs",
     )
 
-    # 10. Implement Sekai.Extensions.TransformExtensions.FindDeep and Sekai.Live.Extensions.FindDeep
+    # 10. Implement FindDeep only if still a stub (Sekai.Extensions.TransformExtensions is fully recovered in v1.1.1+)
     for tr_ext in (
         scripts / "Assembly-CSharp" / "Sekai.Extensions" / "TransformExtensions.cs",
         scripts / "Assembly-CSharp" / "Sekai.Live" / "Extensions.cs",
     ):
+        if tr_ext.is_file() and "throw null;" not in tr_ext.read_text(encoding="utf-8", errors="replace"):
+            print(f"  [ok] {tr_ext.parent.name}/{tr_ext.name} (fully recovered)")
+            continue
         patch_file(
             tr_ext,
             [
@@ -566,7 +599,12 @@ namespace Sekai.Core
             ))
         patch_file(cu_cs, cu_edits, dry_run, "ColorUtility.cs")
 
-    print("Done.")
+    if _PATCH_WARNINGS:
+        print(f"Done with {len(_PATCH_WARNINGS)} patch warning(s):")
+        for w in _PATCH_WARNINGS:
+            print(f"  - {w}")
+        return 1 if args.strict else 0
+    print("Done (all patches verified).")
     return 0
 
 

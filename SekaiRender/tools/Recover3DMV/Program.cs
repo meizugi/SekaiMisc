@@ -145,6 +145,16 @@ foreach (string file in Directory.EnumerateFiles(acsDir, "*.cs", SearchOption.Al
     }
 }
 
+if (string.IsNullOrEmpty(extraTypesPath) && !onlyExtra)
+{
+    string defaultExtra = Path.GetFullPath(Path.Join(projRoot, "..", "..", "tools", "recovery_extra_types.txt"));
+    if (File.Exists(defaultExtra))
+    {
+        extraTypesPath = defaultExtra;
+        Console.WriteLine($"Using default extra types list: {defaultExtra}");
+    }
+}
+
 if (!string.IsNullOrEmpty(extraTypesPath))
 {
     if (!File.Exists(extraTypesPath))

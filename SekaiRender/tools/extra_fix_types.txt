@@ -1,3 +1,0 @@
-Sekai.Core.CharacterCrossShadow
-Sekai.Core.Live.WaterEyePresetSettings
-Sekai.WaterEyePresetLoader

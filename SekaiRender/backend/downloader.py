@@ -149,11 +149,56 @@ def refresh_abcache(on_progress: ProgressCallback | None = None) -> dict:
     return {"ok": True, "path": str(ABCACHE_PATH), "assetHost": asset_host}
 
 
+def _run_with_stall_watchdog(
+    proc: subprocess.Popen,
+    last_activity: list[float],
+    count_present: Callable[[], int],
+    stall_timeout_sec: float,
+    cancel_event: threading.Event | None,
+    poll_interval_sec: float = 1.5,
+) -> tuple[threading.Event, list[bool]]:
+    """Background watchdog that terminates `proc` on cancel or prolonged CDN inactivity."""
+    stop_flag = threading.Event()
+    stalled = [False]
+
+    def _watch() -> None:
+        last_count = count_present()
+        while not stop_flag.wait(poll_interval_sec):
+            if proc.poll() is not None:
+                return
+            if cancel_event and cancel_event.is_set():
+                try:
+                    proc.terminate()
+                except OSError:
+                    pass
+                return
+            cur_count = count_present()
+            if cur_count != last_count:
+                last_count = cur_count
+                last_activity[0] = time.monotonic()
+            elif time.monotonic() - last_activity[0] >= stall_timeout_sec:
+                stalled[0] = True
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=3.0)
+                except Exception:
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+                return
+
+    t = threading.Thread(target=_watch, name="sssekai-stall-watchdog", daemon=True)
+    t.start()
+    return stop_flag, stalled
+
+
 def download_bundles(
     bundle_names: list[str],
     on_progress: ProgressCallback | None = None,
     workers: int = 8,
     cancel_event: threading.Event | None = None,
+    stall_timeout_sec: float = 60.0,
 ) -> dict:
     """Download missing bundles into data/bundles using sssekai abcache (auto-refreshes expired CDN cookies)."""
     ensure_dirs()
@@ -176,25 +221,25 @@ def download_bundles(
             return {"ok": False, "cancelled": True, "downloaded": done_so_far}
 
         batch = missing[i : i + batch_size]
-        pattern = "^(" + "|".join(re.escape(b) for b in batch) + ")$"
-        cmd = _sssekai_cmd(
-            "abcache",
-            "--db",
-            str(ABCACHE_PATH),
-            "--no-update",
-            "--download-dir",
-            str(BUNDLES_DIR),
-            "--download-filter",
-            pattern,
-            "--download-workers",
-            str(workers),
-            "--download-no-overwrite",
-        )
-
+        active_batch = list(batch)
         attempts = 0
-        max_attempts = 3
+        max_attempts = 4
         while True:
             attempts += 1
+            pattern = "^(" + "|".join(re.escape(b) for b in active_batch) + ")$"
+            cmd = _sssekai_cmd(
+                "abcache",
+                "--db",
+                str(ABCACHE_PATH),
+                "--no-update",
+                "--download-dir",
+                str(BUNDLES_DIR),
+                "--download-filter",
+                pattern,
+                "--download-workers",
+                str(workers),
+                "--download-no-overwrite",
+            )
             if on_progress:
                 pct = int(done_so_far * 100 / max(1, total_missing))
                 retry_tag = f" [retry {attempts}/{max_attempts}]" if attempts > 1 else ""
@@ -202,7 +247,7 @@ def download_bundles(
                     {
                         "stage": "download",
                         "percent": pct,
-                        "message": f"Downloading batch {i // batch_size + 1}/{(total_missing + batch_size - 1) // batch_size} ({len(batch)} bundles){retry_tag}...",
+                        "message": f"Downloading batch {i // batch_size + 1}/{(total_missing + batch_size - 1) // batch_size} ({len(active_batch)} bundles){retry_tag}...",
                     }
                 )
 
@@ -217,42 +262,58 @@ def download_bundles(
             )
             tail_lines: list[str] = []
             saw_403 = False
+            last_activity = [time.monotonic()]
+            stop_watch, stalled = _run_with_stall_watchdog(
+                proc,
+                last_activity,
+                count_present=lambda: sum(1 for b in active_batch if (BUNDLES_DIR / b).is_file()),
+                stall_timeout_sec=stall_timeout_sec,
+                cancel_event=cancel_event,
+            )
             assert proc.stdout is not None
-            for line in proc.stdout:
-                if cancel_event and cancel_event.is_set():
-                    proc.terminate()
-                    return {"ok": False, "cancelled": True, "downloaded": done_so_far}
-                s = line.strip()
-                if s:
-                    if "403" in s or "Forbidden" in s:
-                        saw_403 = True
-                    tail_lines.append(s)
-                    if len(tail_lines) > 35:
-                        tail_lines.pop(0)
-                    m = re.search(r"(\d{1,3})%\|", s)
-                    if m and on_progress:
-                        batch_pct = int(m.group(1))
-                        overall = int((done_so_far + len(batch) * batch_pct / 100.0) * 100 / max(1, total_missing))
-                        on_progress(
-                            {
-                                "stage": "download",
-                                "percent": min(99, overall),
-                                "message": f"Downloading assets ({overall}%)...",
-                            }
-                        )
+            try:
+                for line in proc.stdout:
+                    last_activity[0] = time.monotonic()
+                    if cancel_event and cancel_event.is_set():
+                        proc.terminate()
+                        return {"ok": False, "cancelled": True, "downloaded": done_so_far}
+                    s = line.strip()
+                    if s:
+                        if "403" in s or "Forbidden" in s:
+                            saw_403 = True
+                        tail_lines.append(s)
+                        if len(tail_lines) > 35:
+                            tail_lines.pop(0)
+                        m = re.search(r"(\d{1,3})%\|", s)
+                        if m and on_progress:
+                            batch_pct = int(m.group(1))
+                            overall = int((done_so_far + len(batch) * batch_pct / 100.0) * 100 / max(1, total_missing))
+                            on_progress(
+                                {
+                                    "stage": "download",
+                                    "percent": min(99, overall),
+                                    "message": f"Downloading assets ({overall}%)...",
+                                }
+                            )
+            finally:
+                stop_watch.set()
 
             rc = proc.wait()
+            if cancel_event and cancel_event.is_set():
+                return {"ok": False, "cancelled": True, "downloaded": done_so_far}
             still_missing = [b for b in batch if not (BUNDLES_DIR / b).is_file()]
             if rc == 0 and not still_missing:
                 break
 
+            active_batch = still_missing or active_batch
             if attempts < max_attempts:
+                reason = "CDN stall detected" if stalled[0] else "CDN hiccup"
                 if on_progress:
                     on_progress(
                         {
                             "stage": "download",
                             "percent": max(5, int(done_so_far * 100 / max(1, total_missing))),
-                            "message": f"CDN hiccup ({len(still_missing)} left) - refreshing signature & retrying ({attempts + 1}/{max_attempts})...",
+                            "message": f"{reason} ({len(still_missing)} left) - retrying ({attempts + 1}/{max_attempts})...",
                         }
                     )
                 time.sleep(1.5 * attempts)
@@ -265,6 +326,8 @@ def download_bundles(
                             pass
                 continue
 
+            if stalled[0]:
+                tail_lines.append(f"Inactivity stall watchdog triggered after {stall_timeout_sec:.0f}s with no progress.")
             _log_download_error(batch, rc, still_missing, tail_lines)
             summary = _extract_readable_error(tail_lines)
             raise RuntimeError(

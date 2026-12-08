@@ -1,3 +1,0 @@
-﻿Sekai.Core.AccessoryTransform
-Sekai.Core.CharacterAccessoryTransformData
-Sekai.SekaiSpringBone
