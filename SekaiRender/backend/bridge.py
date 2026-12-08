@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
+import webbrowser
 from typing import Any
 
 from .bundle_retarget import ensure_win64_bundles
 from .config import (
     ABCACHE_PATH,
+    APP_VERSION,
     BUNDLES_DIR,
     OUTPUT_DIR,
     THUMBS_DIR,
@@ -21,7 +24,7 @@ from .config import (
 )
 from .downloader import download_bundles, refresh_abcache
 from .gacha_audio import GACHA_AUDIO_BUNDLES, ensure_gacha_audio_wav
-from .master_db import MasterCatalog, ensure_master_db
+from .master_db import MasterCatalog, check_catalog_update, ensure_master_db
 from .mv_catalog import BASE_SHADER_BUNDLES, resolve_music_id
 from .presets import (
     clear_local_cache,
@@ -37,6 +40,7 @@ from .presets import (
 from .project_sync import get_unsynced_bundles, sync_bundles_to_unity
 from .runner import UnityRunner, write_gacha_config, write_mv_config
 from .thumbnails import thumbnail_store
+from .updater import check_app_update, download_and_stage_update
 
 GACHA_UNITY_BUNDLES = [
     "live_pv/sp/gacha/main",
@@ -113,6 +117,7 @@ class DesktopApi:
         cfg = load_cdn_config()
         return {
             "ok": True,
+            "appVersion": APP_VERSION,
             "mvs": self.catalog.mv_list,
             "characters": chars_out,
             "settings": load_app_settings(),
@@ -656,3 +661,46 @@ class DesktopApi:
 
     def delete_preset(self, name: str) -> dict[str, Any]:
         return delete_preset(name)
+
+    def check_catalog_update(self) -> dict[str, Any]:
+        return check_catalog_update()
+
+    def check_app_update(self) -> dict[str, Any]:
+        return check_app_update()
+
+    def open_external_url(self, url: str) -> dict[str, Any]:
+        clean = str(url or "").strip()
+        if clean.startswith(("https://", "http://")):
+            webbrowser.open(clean)
+            return {"ok": True}
+        return {"ok": False, "error": "Invalid URL"}
+
+    def _shutdown_for_update(self) -> None:
+        try:
+            if self._window is not None:
+                self._window.destroy()
+        except Exception:
+            pass
+        os._exit(0)
+
+    def install_app_update(self, update_info: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            if self._busy:
+                return {"ok": False, "error": "Stop any active download or render before updating."}
+            self._busy = True
+            self._cancel_event.clear()
+        try:
+            res = download_and_stage_update(
+                update_info or {},
+                on_progress=self._emit_progress,
+                cancel_event=self._cancel_event,
+            )
+            if res.get("ok") and res.get("restarting"):
+                threading.Timer(0.6, self._shutdown_for_update).start()
+            return res
+        except Exception as exc:
+            self._emit_progress({"stage": "error", "percent": 0, "message": str(exc)})
+            return {"ok": False, "error": str(exc)}
+        finally:
+            with self._lock:
+                self._busy = False

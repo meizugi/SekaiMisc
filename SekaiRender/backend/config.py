@@ -9,6 +9,8 @@ import sys
 from pathlib import Path
 
 IS_FROZEN = bool(getattr(sys, "frozen", False))
+APP_VERSION = "1.1.0"
+GITHUB_RELEASES_API = "https://api.github.com/repos/meizugi/SekaiMisc/releases/latest"
 APP_ROOT = Path(sys.executable).resolve().parent if IS_FROZEN else Path(__file__).resolve().parents[1]
 WORKSPACE_ROOT = APP_ROOT.parent
 UI_DIR = (

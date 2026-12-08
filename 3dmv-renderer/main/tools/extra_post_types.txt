@@ -1,2 +1,0 @@
-Sekai.Scripts.Live.Character.CharacterEyeMaterialController
-Sekai.Core.CharacterShadowBase

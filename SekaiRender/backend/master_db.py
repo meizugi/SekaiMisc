@@ -46,6 +46,44 @@ def ensure_master_db(force: bool = False) -> None:
             download_master_file(fn)
 
 
+def check_catalog_update(timeout: float = 6.0) -> dict[str, Any]:
+    """Compare local data/master/versions.json against GitHub sekai-master-db-diff/versions.json."""
+    local_ver: dict[str, Any] = {}
+    local_path = MASTER_DIR / "versions.json"
+    if local_path.is_file():
+        try:
+            local_ver = json.loads(local_path.read_text(encoding="utf-8"))
+        except Exception:
+            local_ver = {}
+
+    try:
+        req = urllib.request.Request(
+            MASTER_DB_BASE_URL + "versions.json",
+            headers={"User-Agent": "SekaiRender/1.1"},
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            remote_ver = json.loads(resp.read().decode("utf-8"))
+    except Exception as exc:
+        return {"ok": False, "updateAvailable": False, "error": str(exc)}
+
+    loc_asset = str(local_ver.get("assetVersion") or "")
+    loc_data = str(local_ver.get("dataVersion") or "")
+    rem_asset = str(remote_ver.get("assetVersion") or "")
+    rem_data = str(remote_ver.get("dataVersion") or "")
+    rem_app = str(remote_ver.get("appVersion") or "")
+
+    changed = bool((rem_asset and rem_asset != loc_asset) or (rem_data and rem_data != loc_data))
+    return {
+        "ok": True,
+        "updateAvailable": changed,
+        "localAssetVersion": loc_asset,
+        "remoteAssetVersion": rem_asset,
+        "localDataVersion": loc_data,
+        "remoteDataVersion": rem_data,
+        "remoteAppVersion": rem_app,
+    }
+
+
 class MasterCatalog:
     """Fast unified catalog for JP 3DMVs, characters, vocals, and lazy-loaded V2 costumes."""
 

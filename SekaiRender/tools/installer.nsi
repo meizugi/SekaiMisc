@@ -97,6 +97,9 @@ Section "${APP_NAME} (Required)" SecCore
   SectionIn RO
   SetOutPath "$INSTDIR"
 
+  ; Clean stale Python/UI runtime files during in-place upgrades while preserving data/ and output/
+  RMDir /r "$INSTDIR\_internal"
+
   ; Install staged application files
   File /r "${STAGE_DIR}\*.*"
 

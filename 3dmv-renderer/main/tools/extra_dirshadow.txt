@@ -1,1 +1,0 @@
-Sekai.Core.CharacterDirectionalShadow

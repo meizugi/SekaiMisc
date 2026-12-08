@@ -46,6 +46,8 @@
       </div>
 
       <div class="topbar-actions">
+        <button id="btnCatalogUpdate" class="btn btn-sm btn-update-catalog hidden" type="button" title="New Project SEKAI JP songs or costumes available — click to refresh">New JP Songs · Refresh</button>
+        <button id="btnAppUpdate" class="btn btn-sm btn-update-app hidden" type="button" title="New SekaiRender update available">Update Available</button>
         <button id="btnSettings" class="btn btn-icon" type="button" title="Export settings & live hotkeys">Settings</button>
         <button id="btnTheme" class="btn btn-icon" type="button" title="Toggle Daylight / Stage Night theme">Night</button>
         <button id="btnWatchLive" class="btn btn-primary btn-chamfer" type="button" disabled>Watch Live 3D</button>
@@ -468,6 +470,41 @@
             <button id="btnRefreshIndex" class="btn btn-sm btn-ghost" type="button">Refresh Index</button>
           </div>
         </section>
+
+        <section class="settings-group">
+          <div class="eyebrow">APP UPDATES</div>
+          <div class="settings-action-row">
+            <span id="settingsAppUpdateSummary" class="cdn-note">SekaiRender v1.1.0 · Checks GitHub Releases on startup.</span>
+            <button id="btnCheckAppUpdate" class="btn btn-sm btn-ghost" type="button">Check Updates</button>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <!-- App Update Dialog -->
+  <div id="updateModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="updateModalTitle">
+    <div class="modal-backdrop" id="updateModalBackdrop"></div>
+    <div class="modal-box modal-box-sm">
+      <div class="modal-head">
+        <div>
+          <span class="eyebrow">APP UPDATE</span>
+          <h2 id="updateModalTitle">New Version Available</h2>
+        </div>
+        <button id="btnCloseUpdateModal" class="btn btn-xs btn-ghost" type="button">Close</button>
+      </div>
+      <div class="download-modal-body">
+        <div id="updModalVersion" class="dl-song-name">SekaiRender</div>
+        <div class="dl-size-box">
+          <span id="updModalKindLabel" class="dl-size-label">Update package</span>
+          <strong id="updModalSize" class="dl-size-value">0 MB</strong>
+        </div>
+        <pre id="updModalNotes" class="update-notes-box hidden"></pre>
+        <p id="updModalDesc" class="dl-desc">Your downloaded songs, outfits, presets, and rendered MP4s will be kept intact. SekaiRender will restart automatically after installing.</p>
+        <div class="dl-actions">
+          <button id="btnOpenReleasePage" class="btn btn-ghost" type="button">GitHub</button>
+          <button id="btnConfirmAppUpdate" class="btn btn-primary" type="button">Install &amp; Restart</button>
+        </div>
       </div>
     </div>
   </div>

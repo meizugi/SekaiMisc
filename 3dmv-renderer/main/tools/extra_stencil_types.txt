@@ -1,6 +1,0 @@
-Sekai.Core.CharacterStencilData
-Sekai.Core.CharacterStencilDataFactory
-Sekai.Core.CharacterMaterialData
-Sekai.Core.CharacterMaterialType
-Sekai.Core.CharacterEyeMaterialController
-Sekai.Core.CharacterHairShadow
