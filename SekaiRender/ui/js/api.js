@@ -17,6 +17,7 @@ window.Studio = (() => {
       enableSpringBones: true,
       enableDof: true,
       trimSilentIntro: true,
+      syncInsertCharacters: true,
       theme: "light",
     },
     thumbsBaseUrl: "",

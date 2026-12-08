@@ -370,6 +370,29 @@
   border-color: var(--sekai-teal);
 }
 
+.slot-card.is-synced-insert {
+  opacity: 0.72;
+  background: var(--surface-2);
+}
+
+.slot-card.is-synced-insert:hover {
+  border-color: var(--line);
+}
+
+.slot-card.is-synced-insert .char-select:disabled,
+.slot-card.is-synced-insert .slot-thumb-btn:disabled,
+.slot-card.is-synced-insert .outfit-row:disabled {
+  cursor: not-allowed;
+  opacity: 0.8;
+}
+
+.slot-card.is-synced-insert .slot-thumb-btn:disabled:hover,
+.slot-card.is-synced-insert .outfit-row:disabled:hover {
+  border-color: var(--line);
+  background: transparent;
+  transform: none;
+}
+
 .slot-top {
   display: flex;
   align-items: center;

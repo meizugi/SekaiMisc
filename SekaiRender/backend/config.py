@@ -179,6 +179,7 @@ DEFAULT_EXPORT_SETTINGS = {
     "enableSpringBones": True,
     "enableDof": True,
     "trimSilentIntro": True,
+    "syncInsertCharacters": True,
     "theme": "light",
 }
 

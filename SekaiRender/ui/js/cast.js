@@ -22,6 +22,86 @@
     "headColorBundle",
   ];
 
+  function isSyncInsertEnabled() {
+    return state.settings.syncInsertCharacters !== false;
+  }
+
+  /**
+   * Map each linked INSERT slot index -> its parent MAIN slot index using the MV's
+   * original official cast (`state.officialSlots`), so links stay stable even after
+   * the user swaps characters or puts duplicates in MAIN slots.
+   * INSERT slots whose official character never appears in MAIN are left unmapped
+   * so cameo/guest insert characters stay visible and editable.
+   */
+  function getInsertParentMap() {
+    const src =
+      state.officialSlots && state.officialSlots.length === state.slots.length
+        ? state.officialSlots
+        : state.slots;
+    const mainsByChar = new Map();
+    for (let i = 0; i < src.length; i++) {
+      const s = src[i];
+      if (!s || s.isInsertCharacter) continue;
+      if (!mainsByChar.has(s.characterId)) mainsByChar.set(s.characterId, []);
+      mainsByChar.get(s.characterId).push(i);
+    }
+    const parentMap = new Map();
+    const seenByChar = new Map();
+    for (let i = 0; i < src.length; i++) {
+      const s = src[i];
+      if (!s || !s.isInsertCharacter) continue;
+      const mains = mainsByChar.get(s.characterId);
+      if (!mains || mains.length === 0) continue;
+      const k = seenByChar.get(s.characterId) || 0;
+      seenByChar.set(s.characterId, k + 1);
+      parentMap.set(i, mains[k % mains.length]);
+    }
+    return parentMap;
+  }
+
+  function isSlotLockedInsert(slotIdx, parentMap = null) {
+    if (!isSyncInsertEnabled()) return false;
+    const map = parentMap || getInsertParentMap();
+    return map.has(slotIdx);
+  }
+
+  function syncLinkedInsertSlots(onlyMainIdx = null) {
+    if (!isSyncInsertEnabled()) return false;
+    const parentMap = getInsertParentMap();
+    let changed = false;
+    for (const [insIdx, mainIdx] of parentMap.entries()) {
+      if (onlyMainIdx !== null && mainIdx !== onlyMainIdx) continue;
+      const src = state.slots[mainIdx];
+      const dst = state.slots[insIdx];
+      if (!src || !dst) continue;
+      for (const f of SWAP_FIELDS) {
+        if (dst[f] !== src[f]) {
+          dst[f] = src[f];
+          changed = true;
+        }
+      }
+    }
+    return changed;
+  }
+
+  function onSyncInsertToggleChanged(enabled) {
+    if (enabled) {
+      const parentMap = getInsertParentMap();
+      if (state.swapSourceIdx !== null && parentMap.has(state.swapSourceIdx)) {
+        state.swapSourceIdx = null;
+        updateSwapBanner();
+      }
+      if (state.modalSlotIdx !== null && parentMap.has(state.modalSlotIdx) && S.closeCostumeModal) {
+        S.closeCostumeModal();
+      }
+      syncLinkedInsertSlots();
+      renderSlots();
+      S.refreshAssetCheck();
+    } else {
+      renderSlots();
+    }
+  }
+
   function buildGroupedCharacterSelect(selectedId) {
     const csel = document.createElement("select");
     csel.className = "select-field char-select";
@@ -64,6 +144,7 @@
   }
 
   function handleSwapClick(slotIdx) {
+    if (isSlotLockedInsert(slotIdx)) return;
     if (state.swapSourceIdx === null) {
       state.swapSourceIdx = slotIdx;
     } else if (state.swapSourceIdx === slotIdx) {
@@ -77,12 +158,15 @@
         b[f] = tmp;
       }
       state.swapSourceIdx = null;
+      syncLinkedInsertSlots();
+      S.refreshAssetCheck();
     }
     updateSwapBanner();
     renderSlots();
   }
 
   async function onCharacterChanged(slotIdx, newCharId) {
+    if (isSlotLockedInsert(slotIdx)) return;
     const ch = state.charById[newCharId];
     if (!ch) return;
     const s = state.slots[slotIdx];
@@ -111,15 +195,17 @@
       s.faceDisplayName = ch.defaultFace;
       s.faceThumb = ch.defaultFaceThumb || "";
     }
+    syncLinkedInsertSlots(slotIdx);
     renderSlots();
     S.refreshAssetCheck();
   }
 
-  function makeThumbButton(thumbName, tab, title, slotIdx, placeholder) {
+  function makeThumbButton(thumbName, tab, title, slotIdx, placeholder, disabled = false) {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "slot-thumb-btn";
-    btn.title = `${title} (click to edit)`;
+    btn.disabled = disabled;
+    btn.title = disabled ? title : `${title} (click to edit)`;
     if (thumbName) {
       const img = document.createElement("img");
       img.src = costumeThumbUrl(thumbName);
@@ -132,7 +218,9 @@
     } else {
       btn.innerHTML = `<span class="slot-thumb-empty">${placeholder}</span>`;
     }
-    btn.addEventListener("click", () => S.openCostumeModal(slotIdx, tab));
+    if (!disabled) {
+      btn.addEventListener("click", () => S.openCostumeModal(slotIdx, tab));
+    }
     return btn;
   }
 
@@ -140,27 +228,60 @@
     const grid = $("slotGrid");
     grid.innerHTML = "";
     let visible = 0;
+    let hiddenSynced = 0;
+    const syncOn = isSyncInsertEnabled();
+    const parentMap = getInsertParentMap();
     const frag = document.createDocumentFragment();
 
     for (let i = 0; i < state.slots.length; i++) {
       const s = state.slots[i];
+      const parentMainIdx = parentMap.has(i) ? parentMap.get(i) : null;
+      const isLocked = syncOn && parentMainIdx !== null;
+
       if (state.slotFilter === "main" && s.isInsertCharacter) continue;
       if (state.slotFilter === "insert" && !s.isInsertCharacter) continue;
+      if (state.slotFilter === "all" && isLocked) {
+        hiddenSynced++;
+        continue;
+      }
       visible++;
 
       const ch = state.charById[s.characterId] || { name: `Char ${s.characterId}`, color: "#00aba1" };
       const card = document.createElement("div");
       card.className = "slot-card";
       card.style.borderLeftColor = ch.color || "#00aba1";
-      if (state.swapSourceIdx === i) card.classList.add("swap-source");
-      else if (state.swapSourceIdx !== null) card.classList.add("swap-target");
+      if (isLocked) {
+        card.classList.add("is-synced-insert");
+      } else if (state.swapSourceIdx === i) {
+        card.classList.add("swap-source");
+      } else if (state.swapSourceIdx !== null) {
+        card.classList.add("swap-target");
+      }
+
+      const parentPosStr = parentMainIdx !== null ? String(parentMainIdx + 1).padStart(2, "0") : "";
+      const lockTip = isLocked
+        ? `Synced with POS ${parentPosStr} — turn off "Sync insert characters" in Settings to edit separately`
+        : "";
 
       const top = document.createElement("div");
       top.className = "slot-top";
 
       const pos = document.createElement("div");
       pos.className = "slot-pos";
-      pos.innerHTML = `<span>POS ${String(i + 1).padStart(2, "0")}</span><span class="role-tag ${s.isInsertCharacter ? "role-insert" : "role-main"}">${s.isInsertCharacter ? "INSERT" : "MAIN"}</span>`;
+      const roleClass = s.isInsertCharacter
+        ? isLocked
+          ? "role-insert role-insert-synced"
+          : "role-insert"
+        : "role-main";
+      const roleLabel = s.isInsertCharacter
+        ? isLocked
+          ? `INSERT · #${parentPosStr}`
+          : "INSERT"
+        : "MAIN";
+      pos.innerHTML = `<span>POS ${String(i + 1).padStart(2, "0")}</span><span class="role-tag ${roleClass}"></span>`;
+      const roleEl = pos.querySelector(".role-tag");
+      roleEl.textContent = roleLabel;
+      if (lockTip) roleEl.title = lockTip;
 
       const btns = document.createElement("div");
       btns.className = "slot-btns";
@@ -168,15 +289,19 @@
       const btnSwap = document.createElement("button");
       btnSwap.type = "button";
       btnSwap.className = "btn btn-xs btn-ghost";
-      btnSwap.textContent = state.swapSourceIdx === i ? "Cancel" : state.swapSourceIdx !== null ? "Swap Here" : "Swap";
-      btnSwap.addEventListener("click", () => handleSwapClick(i));
+      btnSwap.textContent = state.swapSourceIdx === i ? "Cancel" : state.swapSourceIdx !== null && !isLocked ? "Swap Here" : "Swap";
+      btnSwap.disabled = isLocked;
+      if (lockTip) btnSwap.title = lockTip;
+      else btnSwap.addEventListener("click", () => handleSwapClick(i));
       btns.appendChild(btnSwap);
 
       const btnOutfit = document.createElement("button");
       btnOutfit.type = "button";
       btnOutfit.className = "btn btn-xs btn-sky";
       btnOutfit.textContent = "Outfit";
-      btnOutfit.addEventListener("click", () => S.openCostumeModal(i, "body"));
+      btnOutfit.disabled = isLocked;
+      if (lockTip) btnOutfit.title = lockTip;
+      else btnOutfit.addEventListener("click", () => S.openCostumeModal(i, "body"));
       btns.appendChild(btnOutfit);
 
       top.appendChild(pos);
@@ -199,14 +324,16 @@
       visualRight.className = "slot-visual-right";
 
       const csel = buildGroupedCharacterSelect(s.characterId);
-      csel.addEventListener("change", () => onCharacterChanged(i, parseInt(csel.value, 10)));
+      csel.disabled = isLocked;
+      if (lockTip) csel.title = lockTip;
+      else csel.addEventListener("change", () => onCharacterChanged(i, parseInt(csel.value, 10)));
       visualRight.appendChild(csel);
 
       const thumbStrip = document.createElement("div");
       thumbStrip.className = "slot-thumb-strip";
-      thumbStrip.appendChild(makeThumbButton(s.bodyThumb, "body", `Body: ${s.bodyDisplayName || s.bodyName}`, i, "BDY"));
-      thumbStrip.appendChild(makeThumbButton(s.faceThumb, "hair", `Hair: ${s.faceDisplayName || s.faceName}`, i, "HAIR"));
-      thumbStrip.appendChild(makeThumbButton(s.headThumb, "head", `Head: ${s.headDisplayName || "None"}`, i, "ACC"));
+      thumbStrip.appendChild(makeThumbButton(s.bodyThumb, "body", lockTip || `Body: ${s.bodyDisplayName || s.bodyName}`, i, "BDY", isLocked));
+      thumbStrip.appendChild(makeThumbButton(s.headThumb, "head", lockTip || `Accessory: ${s.headDisplayName || "None"}`, i, "ACC", isLocked));
+      thumbStrip.appendChild(makeThumbButton(s.faceThumb, "hair", lockTip || `Hairstyle: ${s.faceDisplayName || s.faceName}`, i, "HAIR", isLocked));
       visualRight.appendChild(thumbStrip);
 
       visual.appendChild(visualRight);
@@ -216,21 +343,24 @@
       const rows = document.createElement("div");
       rows.className = "outfit-rows";
       const bodyText = `${s.bodyDisplayName || s.bodyName || "Default"}${s.bodyColorId > 1 ? ` (C${s.bodyColorId})` : ""}`;
-      const hairText = s.faceDisplayName || s.faceName || "Default";
       const headText = s.headDisplayName || s.headName || "None";
+      const hairText = s.faceDisplayName || s.faceName || "Default";
 
       for (const [tab, label, val, tip] of [
         ["body", "Body", bodyText, s.bodyName || ""],
+        ["head", "Acc", headText, s.headName || "None"],
         ["hair", "Hair", hairText, s.faceName || ""],
-        ["head", "Head", headText, s.headName || "None"],
       ]) {
         const rbtn = document.createElement("button");
         rbtn.type = "button";
         rbtn.className = "outfit-row";
-        rbtn.title = `${label}: ${tip} (click to change)`;
+        rbtn.disabled = isLocked;
+        rbtn.title = lockTip || `${label}: ${tip} (click to change)`;
         rbtn.innerHTML = `<span class="outfit-k">${label}</span><span class="outfit-v"></span>`;
         rbtn.querySelector(".outfit-v").textContent = val;
-        rbtn.addEventListener("click", () => S.openCostumeModal(i, tab));
+        if (!isLocked) {
+          rbtn.addEventListener("click", () => S.openCostumeModal(i, tab));
+        }
         rows.appendChild(rbtn);
       }
       card.appendChild(rows);
@@ -238,7 +368,10 @@
     }
 
     grid.appendChild(frag);
-    $("slotVisibleCount").textContent = `${visible} of ${state.slots.length} positions`;
+    $("slotVisibleCount").textContent =
+      hiddenSynced > 0
+        ? `${visible} of ${state.slots.length} positions (${hiddenSynced} synced hidden)`
+        : `${visible} of ${state.slots.length} positions`;
   }
 
   function renderPresetsDropdown(presets) {
@@ -305,19 +438,28 @@
         s.headThumb = "";
         s.headColorBundle = "";
       }
+      syncLinkedInsertSlots();
       renderSlots();
       S.refreshAssetCheck();
     });
 
     $("btnRandomCast").addEventListener("click", () => {
-      for (let i = state.slots.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
+      const parentMap = isSyncInsertEnabled() ? getInsertParentMap() : new Map();
+      const editableIdxs = [];
+      for (let i = 0; i < state.slots.length; i++) {
+        if (!parentMap.has(i)) editableIdxs.push(i);
+      }
+      for (let k = editableIdxs.length - 1; k > 0; k--) {
+        const r = Math.floor(Math.random() * (k + 1));
+        const a = state.slots[editableIdxs[k]];
+        const b = state.slots[editableIdxs[r]];
         for (const f of SWAP_FIELDS) {
-          const tmp = state.slots[i][f];
-          state.slots[i][f] = state.slots[j][f];
-          state.slots[j][f] = tmp;
+          const tmp = a[f];
+          a[f] = b[f];
+          b[f] = tmp;
         }
       }
+      syncLinkedInsertSlots();
       renderSlots();
       S.refreshAssetCheck();
     });
@@ -374,5 +516,8 @@
   S.renderSlots = renderSlots;
   S.updateSwapBanner = updateSwapBanner;
   S.renderPresetsDropdown = renderPresetsDropdown;
+  S.isSlotLockedInsert = isSlotLockedInsert;
+  S.syncLinkedInsertSlots = syncLinkedInsertSlots;
+  S.onSyncInsertToggleChanged = onSyncInsertToggleChanged;
   S.wireCast = wireCast;
 })();

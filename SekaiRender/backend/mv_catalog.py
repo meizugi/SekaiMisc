@@ -302,6 +302,19 @@ class MvCatalog:
                         hair_name = f"{cid:02d}/0001"
                         face_bundle = alt_face
 
+                head_color_bundle = ci.get("headOptionalColorVariation") or ""
+                head_display = self._costumes.resolve_name(cid, "head", head_opt, "None") if head_opt else "None"
+                head_thumb = self._costumes.resolve_thumb(cid, "head", head_opt) if head_opt else ""
+                if not head_opt:
+                    split = self._costumes.split_official_face(cid, hair_name)
+                    if split:
+                        hair_name = split["faceName"]
+                        head_opt = split["headName"]
+                        head_display = split["headDisplayName"]
+                        head_thumb = split["headThumb"]
+                        head_color_bundle = split["headColorBundle"]
+                        face_bundle = f"live_pv/model/characterv2/face/{hair_name}"
+
                 music_items = [
                     {
                         "id": int(mi.get("id", 0) or 0),
@@ -330,9 +343,9 @@ class MvCatalog:
                         "faceDisplayName": self._costumes.resolve_name(cid, "hair", hair_name, hair_name),
                         "faceThumb": self._costumes.resolve_thumb(cid, "hair", hair_name),
                         "headName": head_opt,
-                        "headDisplayName": self._costumes.resolve_name(cid, "head", head_opt, "None") if head_opt else "None",
-                        "headThumb": self._costumes.resolve_thumb(cid, "head", head_opt) if head_opt else "",
-                        "headColorBundle": ci.get("headOptionalColorVariation") or "",
+                        "headDisplayName": head_display,
+                        "headThumb": head_thumb,
+                        "headColorBundle": head_color_bundle,
                         "bodyBundle": body_bundle,
                         "faceBundle": face_bundle,
                     }
@@ -469,15 +482,20 @@ class MvCatalog:
             ch = self.characters.get(cid, {})
             btype = ch.get("bodyType", "ladies_m")
             body_name = s.get("bodyName") or f"{cid:02d}/0001"
-            face_name = s.get("faceName") or f"{cid:02d}/0001"
+            face_name, head_name, head_color_bundle = self._costumes.resolve_effective_head_face(
+                cid,
+                s.get("faceName") or f"{cid:02d}/0001",
+                s.get("headName") or "",
+                s.get("headColorBundle") or "",
+            )
             roots.append(f"live_pv/model/characterv2/body/{body_name}/{btype}")
             if s.get("bodyColorBundle"):
                 roots.append(s["bodyColorBundle"])
             roots.append(f"live_pv/model/characterv2/face/{face_name}")
-            if s.get("headName"):
-                roots.append(f"live_pv/model/characterv2/head_optional/{s['headName']}")
-            if s.get("headColorBundle"):
-                roots.append(s["headColorBundle"])
+            if head_name:
+                roots.append(f"live_pv/model/characterv2/head_optional/{head_name}")
+            if head_color_bundle:
+                roots.append(head_color_bundle)
 
         if vocal_bundle:
             roots.append(vocal_bundle)

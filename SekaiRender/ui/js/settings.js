@@ -32,6 +32,7 @@
     $("expSpring").checked = state.settings.enableSpringBones !== false;
     $("expDof").checked = state.settings.enableDof !== false;
     if ($("expTrimIntro")) $("expTrimIntro").checked = state.settings.trimSilentIntro !== false;
+    if ($("expSyncInsert")) $("expSyncInsert").checked = state.settings.syncInsertCharacters !== false;
     if (cfg.theme) applyTheme(cfg.theme, false);
     updateExportSummary();
   }
@@ -42,11 +43,17 @@
     state.settings.crf = parseInt($("expCrf").value, 10) || 18;
     state.settings.startSec = Math.max(0, parseFloat($("expStart").value) || 0);
     state.settings.maxDurationSec = Math.max(0, parseFloat($("expDur").value) || 0);
+    const prevSyncInsert = state.settings.syncInsertCharacters !== false;
     state.settings.enableSpringBones = $("expSpring").checked;
     state.settings.enableDof = $("expDof").checked;
     if ($("expTrimIntro")) state.settings.trimSilentIntro = $("expTrimIntro").checked;
+    if ($("expSyncInsert")) state.settings.syncInsertCharacters = $("expSyncInsert").checked;
     updateExportSummary();
     apiCall("save_settings", state.settings).catch(() => {});
+    const nextSyncInsert = state.settings.syncInsertCharacters !== false;
+    if (nextSyncInsert !== prevSyncInsert && S.onSyncInsertToggleChanged) {
+      S.onSyncInsertToggleChanged(nextSyncInsert);
+    }
   }
 
   function updateExportSummary() {
@@ -90,7 +97,7 @@
     $("btnCloseSettings").addEventListener("click", closeSettingsModal);
     $("settingsModalBackdrop").addEventListener("click", closeSettingsModal);
 
-    for (const id of ["expRes", "expFps", "expCrf", "expStart", "expDur", "expSpring", "expDof", "expTrimIntro"]) {
+    for (const id of ["expRes", "expFps", "expCrf", "expStart", "expDur", "expSpring", "expDof", "expTrimIntro", "expSyncInsert"]) {
       if ($(id)) $(id).addEventListener("change", readSettingsFromUi);
     }
   }

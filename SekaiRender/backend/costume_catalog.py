@@ -11,7 +11,7 @@ from .abcache_index import AbcacheIndex, scan_local_bundles
 from .config import DATA_DIR, MASTER_DIR, UNIT_LABELS
 
 COSTUME_CACHE_PATH = DATA_DIR / "costumes_index.msgpack"
-COSTUME_CACHE_VERSION = 6
+COSTUME_CACHE_VERSION = 7
 
 
 class CostumeCatalog:
@@ -23,6 +23,8 @@ class CostumeCatalog:
         self._by_char: dict[int, dict[str, list[dict[str, Any]]]] = {}
         self._name_lookup: dict[tuple[int, str, str], str] = {}
         self._thumb_lookup: dict[tuple[int, str, str], str] = {}
+        self._hah_by_head_key: dict[tuple[int, str, str], tuple[str, str]] = {}
+        self._hah_by_face: dict[tuple[int, str], dict[str, str]] = {}
         self._loaded = False
 
     def reset(self, characters: dict[int, dict[str, Any]]) -> None:
@@ -30,6 +32,8 @@ class CostumeCatalog:
         self._by_char.clear()
         self._name_lookup.clear()
         self._thumb_lookup.clear()
+        self._hah_by_head_key.clear()
+        self._hah_by_face.clear()
         self._loaded = False
 
     def _cache_signature(self) -> list[int]:
@@ -101,6 +105,10 @@ class CostumeCatalog:
         per_char: dict[int, dict[str, dict[str, dict[str, Any]]]] = {
             cid: {"body": {}, "hair": {}, "head": {}} for cid in self._characters
         }
+        hair_by_cid_group: dict[tuple[int, int], str] = {}
+        hair_by_cid_name: dict[tuple[int, str], str] = {}
+        hah_entries: list[dict[str, Any]] = []
+        head_only_by_key: dict[tuple[int, str, int], dict[str, Any]] = {}
 
         for m in c3dm:
             c = c3ds.get(int(m["costume3dId"]))
@@ -163,26 +171,28 @@ class CostumeCatalog:
                         "bundle": face_bundle,
                         "size": sizes.get(face_bundle, 0),
                     }
+                if group_id:
+                    hair_by_cid_group.setdefault((cid, group_id), norm_ab)
+                if name:
+                    hair_by_cid_name.setdefault((cid, name), norm_ab)
 
             elif pt == "head":
                 if m.get("headCostume3dAssetbundleType") == "head_and_hair" and ab:
                     face_bundle = f"live_pv/model/characterv2/face/{ab}"
                     if sizes and face_bundle not in sizes:
                         continue
-                    if ab not in per_char[cid]["hair"]:
-                        per_char[cid]["hair"][ab] = {
-                            "id": int(c["id"]),
-                            "groupId": group_id,
-                            "groupKey": f"hah#{group_id}" if group_id else ab,
-                            "withHeadpiece": True,
-                            "assetName": ab,
-                            "name": f"{name} (w/ Headpiece)",
-                            "thumb": thumb,
-                            "colorId": color_id,
-                            "colorName": color_name,
-                            "bundle": face_bundle,
-                            "size": sizes.get(face_bundle, 0),
-                        }
+                    hah_entries.append({
+                        "cid": cid,
+                        "id": int(c["id"]),
+                        "groupId": group_id,
+                        "ab": ab,
+                        "name": name,
+                        "thumb": thumb,
+                        "colorId": color_id,
+                        "colorName": color_name,
+                        "bundle": face_bundle,
+                        "size": sizes.get(face_bundle, 0),
+                    })
                     continue
 
                 opt = opt_by_model.get(int(m["id"]))
@@ -204,7 +214,7 @@ class CostumeCatalog:
                         continue
                 key = f"{opt_ab}#{color_id}"
                 if key not in per_char[cid]["head"]:
-                    per_char[cid]["head"][key] = {
+                    entry = {
                         "id": int(c["id"]),
                         "groupId": group_id,
                         "assetName": opt_ab,
@@ -216,6 +226,53 @@ class CostumeCatalog:
                         "bundle": head_bundle,
                         "colorBundle": color_bundle,
                         "size": sizes.get(head_bundle, 0) + (sizes.get(color_bundle, 0) if color_bundle else 0),
+                    }
+                    per_char[cid]["head"][key] = entry
+                    head_only_by_key.setdefault((cid, name, color_id), entry)
+
+        # Attach head_and_hair bundles onto matching Accessory items (so Accessory stays deduplicated
+        # and Hairstyle stays strictly hairstyles). Items with no head_only fallback are added directly
+        # to Accessory using `hah:{ab}` as their assetName.
+        for h in hah_entries:
+            cid = h["cid"]
+            gid = h["groupId"]
+            nm = h["name"]
+            col_id = h["colorId"]
+            ab = h["ab"]
+            req_face = (
+                (hair_by_cid_group.get((cid, gid)) if gid else None)
+                or hair_by_cid_name.get((cid, nm))
+                or f"{cid:02d}/0001"
+            )
+            matched = head_only_by_key.get((cid, nm, col_id))
+            if matched is not None:
+                matched["combinedFace"] = ab
+                matched["combinedRequiredFace"] = req_face
+                matched["combinedFaceBundle"] = h["bundle"]
+                matched["combinedFaceSize"] = h["size"]
+                if gid:
+                    matched["groupId"] = gid
+            else:
+                hah_asset = f"hah:{ab}"
+                key = f"{hah_asset}#{col_id}"
+                if key not in per_char[cid]["head"]:
+                    per_char[cid]["head"][key] = {
+                        "id": h["id"],
+                        "groupId": gid,
+                        "groupKey": f"hah#{gid}" if gid else f"hah:{nm}",
+                        "assetName": hah_asset,
+                        "part": "",
+                        "name": nm,
+                        "thumb": h["thumb"],
+                        "colorId": col_id,
+                        "colorName": h["colorName"],
+                        "bundle": h["bundle"],
+                        "colorBundle": "",
+                        "combinedFace": ab,
+                        "combinedRequiredFace": req_face,
+                        "combinedFaceBundle": h["bundle"],
+                        "combinedFaceSize": h["size"],
+                        "size": h["size"],
                     }
 
         # Disambiguate Virtual Singer (cid 21..26) multi-SEKAI items that share the same name (e.g. 6x "デフォルト")
@@ -293,6 +350,8 @@ class CostumeCatalog:
     def _build_name_lookup(self) -> None:
         self._name_lookup.clear()
         self._thumb_lookup.clear()
+        self._hah_by_head_key.clear()
+        self._hah_by_face.clear()
         for cid, cat in self._by_char.items():
             for item in cat["body"]:
                 if item.get("colorId", 1) == 1:
@@ -304,10 +363,60 @@ class CostumeCatalog:
                 if item.get("thumb"):
                     self._thumb_lookup[(cid, "hair", item["assetName"])] = item["thumb"]
             for item in cat["head"]:
-                if item["assetName"] and item.get("colorId", 1) == 1:
-                    self._name_lookup[(cid, "head", item["assetName"])] = item["name"]
+                ab = item.get("assetName") or ""
+                if ab and item.get("colorId", 1) == 1:
+                    self._name_lookup[(cid, "head", ab)] = item["name"]
                     if item.get("thumb"):
-                        self._thumb_lookup[(cid, "head", item["assetName"])] = item["thumb"]
+                        self._thumb_lookup[(cid, "head", ab)] = item["thumb"]
+                cface = item.get("combinedFace") or ""
+                req_face = item.get("combinedRequiredFace") or ""
+                if ab and cface:
+                    cb = item.get("colorBundle") or ""
+                    self._hah_by_head_key[(cid, ab, cb)] = (cface, req_face)
+                    col_id = int(item.get("colorId", 1) or 1)
+                    disp = f"{item['name']} (C{col_id})" if col_id > 1 else item["name"]
+                    self._hah_by_face.setdefault(
+                        (cid, cface),
+                        {
+                            "faceName": req_face or f"{cid:02d}/0001",
+                            "headName": ab,
+                            "headDisplayName": disp,
+                            "headThumb": item.get("thumb") or "",
+                            "headColorBundle": cb,
+                        },
+                    )
+
+    def resolve_effective_head_face(
+        self,
+        cid: int,
+        face_name: str,
+        head_name: str,
+        head_color_bundle: str = "",
+    ) -> tuple[str, str, str]:
+        """Resolve UI (hairstyle, accessory) into runtime (faceName, headOptionalName, headColorBundle)."""
+        self.ensure_loaded()
+        cid_i = int(cid)
+        face = face_name or f"{cid_i:02d}/0001"
+        head = head_name or ""
+        hcb = head_color_bundle or ""
+        if not head:
+            return face, "", ""
+        if head.startswith("hah:"):
+            return head[4:], "", ""
+        pair = self._hah_by_head_key.get((cid_i, head, hcb))
+        if pair:
+            cface, req_face = pair
+            if not req_face or face == req_face:
+                return cface, "", ""
+        return face, head, hcb
+
+    def split_official_face(self, cid: int, raw_face_name: str) -> dict[str, str] | None:
+        """If an official MV slot's faceName is a head_and_hair bundle, split it into (Hairstyle, Accessory)."""
+        if not raw_face_name:
+            return None
+        self.ensure_loaded()
+        hit = self._hah_by_face.get((int(cid), raw_face_name))
+        return dict(hit) if hit else None
 
     def resolve_name(self, cid: int, part: str, asset_name: str, fallback: str = "") -> str:
         if not asset_name:

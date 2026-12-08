@@ -109,11 +109,40 @@
       s.faceName = it.assetName;
       s.faceDisplayName = it.name;
       s.faceThumb = it.thumb || "";
+      // If a head_and_hair-only accessory is equipped for a different hairstyle, clear it so UI stays accurate
+      if (s.headName && s.headName.startsWith("hah:")) {
+        const src = fullCatalog || state.modalCatalog;
+        const curHead = ((src && src.head) || []).find((h) => h.assetName === s.headName);
+        if (curHead && curHead.combinedRequiredFace && curHead.combinedRequiredFace !== s.faceName) {
+          s.headName = "";
+          s.headDisplayName = "None";
+          s.headThumb = "";
+          s.headColorBundle = "";
+        }
+      }
     } else if (tab === "head") {
       s.headName = it.assetName || "";
       s.headDisplayName = (it.colorId || 1) > 1 ? `${it.name} (C${it.colorId})` : it.name;
       s.headThumb = it.thumb || "";
       s.headColorBundle = it.colorBundle || "";
+      // If this accessory is head_and_hair-only (no head_optional mesh), pair its required hairstyle automatically
+      if (s.headName.startsWith("hah:") && it.combinedRequiredFace && s.faceName !== it.combinedRequiredFace) {
+        const src = fullCatalog || state.modalCatalog;
+        const reqHair = ((src && src.hair) || []).find((h) => h.assetName === it.combinedRequiredFace);
+        if (reqHair) {
+          s.faceName = reqHair.assetName;
+          s.faceDisplayName = reqHair.name;
+          s.faceThumb = reqHair.thumb || "";
+        } else {
+          s.faceName = it.combinedRequiredFace;
+          s.faceDisplayName = it.combinedRequiredFace;
+          s.faceThumb = "";
+        }
+      }
+    }
+
+    if (S.syncLinkedInsertSlots) {
+      S.syncLinkedInsertSlots(state.modalSlotIdx);
     }
 
     if (opts.updateAnchor !== false) {
@@ -164,31 +193,29 @@
     const bodyPick = pickColorPreferred(bodies, prefColorId);
     if (bodyPick) parts.push({ tab: "body", label: "Body", item: bodyPick });
 
-    const hairs = (src.hair || []).filter((x) => Number(x.groupId || 0) === groupId && !x.withHeadpiece);
-    if (hairs.length > 0) parts.push({ tab: "hair", label: "Hair", item: hairs[0] });
-
-    const hairHeadpieces = (src.hair || []).filter((x) => Number(x.groupId || 0) === groupId && x.withHeadpiece);
-    const hairHeadPick = pickColorPreferred(hairHeadpieces, prefColorId);
-    if (hairHeadPick) parts.push({ tab: "hair", label: "Hair + Acc", item: hairHeadPick, isHairWithHead: true });
-
-    const headsByAsset = new Map();
+    const headsByKey = new Map();
     for (const h of src.head || []) {
       if (Number(h.groupId || 0) !== groupId || !h.assetName) continue;
-      if (!headsByAsset.has(h.assetName)) headsByAsset.set(h.assetName, []);
-      headsByAsset.get(h.assetName).push(h);
+      const gkey = h.groupKey || h.assetName;
+      if (!headsByKey.has(gkey)) headsByKey.set(gkey, []);
+      headsByKey.get(gkey).push(h);
     }
     let accIdx = 0;
-    for (const list of headsByAsset.values()) {
+    for (const list of headsByKey.values()) {
       const pick = pickColorPreferred(list, prefColorId);
       if (pick) {
         accIdx++;
         parts.push({
           tab: "head",
-          label: headsByAsset.size > 1 ? `Acc ${accIdx}` : "Accessory",
+          label: headsByKey.size > 1 ? `Acc ${accIdx}` : "Accessory",
           item: pick,
         });
       }
     }
+
+    const hairs = (src.hair || []).filter((x) => Number(x.groupId || 0) === groupId);
+    if (hairs.length > 0) parts.push({ tab: "hair", label: "Hairstyle", item: hairs[0] });
+
     return parts;
   }
 
@@ -294,13 +321,12 @@
 
       // Determine whether the full set (body + a matching hair/hair+acc + at least one matching accessory if present) is already equipped
       const bodyPart = parts.find((p) => p.tab === "body");
-      const hairParts = parts.filter((p) => p.tab === "hair");
-      const preferredHairPart = hairParts.find((p) => p.isHairWithHead) || hairParts[0] || null;
       const headParts = parts.filter((p) => p.tab === "head");
+      const hairParts = parts.filter((p) => p.tab === "hair");
       const bodyOk = !bodyPart || isItemSelected(bodyPart.item, curSlot, "body");
-      const hairOk = hairParts.length === 0 || hairParts.some((hp) => isItemSelected(hp.item, curSlot, "hair"));
       const headOk = headParts.length === 0 || headParts.some((hp) => isItemSelected(hp.item, curSlot, "head"));
-      const allEquipped = bodyOk && hairOk && headOk;
+      const hairOk = hairParts.length === 0 || hairParts.some((hp) => isItemSelected(hp.item, curSlot, "hair"));
+      const allEquipped = bodyOk && headOk && hairOk;
 
       const cta = document.createElement("button");
       cta.type = "button";
@@ -309,8 +335,8 @@
       cta.textContent = allEquipped ? "Set Equipped" : "Equip Matching Set";
       cta.addEventListener("click", () => {
         if (bodyPart) equipItemForTab(bodyPart.item, "body", { updateAnchor: false, deferUi: true });
-        if (preferredHairPart && !hairParts.some((hp) => isItemSelected(hp.item, curSlot, "hair"))) {
-          equipItemForTab(preferredHairPart.item, "hair", { updateAnchor: false, deferUi: true });
+        if (hairParts.length > 0 && !hairParts.some((hp) => isItemSelected(hp.item, curSlot, "hair"))) {
+          equipItemForTab(hairParts[0].item, "hair", { updateAnchor: false, deferUi: true });
         }
         if (headParts.length > 0 && !headParts.some((hp) => isItemSelected(hp.item, curSlot, "head"))) {
           equipItemForTab(headParts[0].item, "head", { updateAnchor: false, deferUi: true });
@@ -542,8 +568,8 @@
     const s = state.slots[state.modalSlotIdx];
     const parts = [
       ["body", "Body", s.bodyThumb, s.bodyDisplayName || s.bodyName || "Default"],
-      ["hair", "Hair", s.faceThumb, s.faceDisplayName || s.faceName || "Default"],
       ["head", "Acc", s.headThumb, s.headDisplayName || "None"],
+      ["hair", "Hair", s.faceThumb, s.faceDisplayName || s.faceName || "Default"],
     ];
     for (const [tab, label, thumb, tip] of parts) {
       const box = document.createElement("button");
@@ -567,6 +593,7 @@
   }
 
   async function openCostumeModal(slotIdx, initialTab = "body") {
+    if (S.isSlotLockedInsert && S.isSlotLockedInsert(slotIdx)) return;
     closeVariantOverlay();
     state.modalSlotIdx = slotIdx;
     state.modalTab = initialTab;

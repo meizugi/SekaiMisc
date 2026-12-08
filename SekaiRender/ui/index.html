@@ -304,13 +304,13 @@
           <button id="btnPick3dmv" class="mode-card" type="button">
             <span class="mode-card-badge">3DMV STUDIO</span>
             <h3>3DMV Renderer</h3>
-            <p>Browse all 203 Project SEKAI 3DMVs with song jackets, customize characters and outfits, toggle Cut-In or Solo VL, and watch live or export 60fps MP4.</p>
+            <p>Watch or render 3DMV with customizable characters</p>
             <span class="mode-card-cta">Browse 3DMV Songs →</span>
           </button>
           <button id="btnPickGacha" class="mode-card mode-card-gacha" type="button">
             <span class="mode-card-badge">GACHA STUDIO</span>
             <h3>Gacha Renderer</h3>
-            <p>Play live or export 60fps 3D Hatsune Miku gacha pulls with custom 1-pull / 10-pull orb slots, fakeout flips, synced audio, pause, and mute.</p>
+            <p>Watch or render gacha pulls</p>
             <span class="mode-card-cta">Open Gacha Renderer →</span>
           </button>
         </div>
@@ -331,7 +331,7 @@
               <span id="modalPosLabel" class="eyebrow">POS #01</span>
             </div>
             <h2 id="modalTitle">Select Costume</h2>
-            <div id="modalSub" class="modal-sub">Body, Hairstyle, and Head Accessory</div>
+            <div id="modalSub" class="modal-sub">Body, Accessory, and Hairstyle</div>
           </div>
         </div>
         <div class="modal-head-right">
@@ -343,8 +343,8 @@
       <div class="modal-controls">
         <div class="seg-group" id="modalTabGroup">
           <button class="seg active" type="button" data-tab="body">Body <span id="tabCntBody" class="tab-cnt">0</span></button>
-          <button class="seg" type="button" data-tab="hair">Hair / Face <span id="tabCntHair" class="tab-cnt">0</span></button>
           <button class="seg" type="button" data-tab="head">Accessory <span id="tabCntHead" class="tab-cnt">0</span></button>
+          <button class="seg" type="button" data-tab="hair">Hairstyle <span id="tabCntHair" class="tab-cnt">0</span></button>
         </div>
         <input id="costumeSearch" class="input-field modal-search" type="text" placeholder="Filter by costume name, color, or ID (e.g. 99/0001)..." />
         <label class="check-chip">
@@ -431,6 +431,10 @@
             <label class="form-cell check-cell" title="Automatically skip silent pre-roll before each 3DMV visually starts (uncheck to start at exact 0:00)">
               <input id="expTrimIntro" type="checkbox" checked />
               <span>Trim silent intro</span>
+            </label>
+            <label class="form-cell check-cell" title="Automatically sync matching Insert slots to their Main slot and hide locked Insert cards (uncheck to customize Insert shots separately)">
+              <input id="expSyncInsert" type="checkbox" checked />
+              <span>Sync insert characters</span>
             </label>
           </div>
         </section>

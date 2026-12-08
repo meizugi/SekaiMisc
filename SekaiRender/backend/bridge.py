@@ -194,13 +194,13 @@ class DesktopApi:
         res = self.catalog.search_costumes(character_id, search, limit)
         # Pre-warm first 60 unique base costumes per tab so the initial grouped view renders immediately
         thumbs: list[str] = []
-        for tab in ("body", "hair", "head"):
+        for tab in ("body", "head", "hair"):
             seen_assets: set[str] = set()
             for it in res.get(tab, ()):
                 t = it.get("thumb")
                 if not t:
                     continue
-                ab = it.get("assetName") or t
+                ab = it.get("groupKey") or it.get("assetName") or t
                 if ab in seen_assets:
                     continue
                 seen_assets.add(ab)
@@ -327,6 +327,24 @@ class DesktopApi:
             "officialSlotCharIds": [int(s["characterId"]) for s in (mv_data.get("slots") or [])],
         }
 
+    def _resolve_slots_for_unity(self, slots: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Resolve paired (Hairstyle, Accessory) UI slots into runtime Unity (faceName, headName, headColorBundle)."""
+        out: list[dict[str, Any]] = []
+        for s in slots:
+            copy = dict(s)
+            cid = int(copy["characterId"])
+            eff_face, eff_head, eff_hcb = self.catalog.costumes.resolve_effective_head_face(
+                cid,
+                copy.get("faceName") or f"{cid:02d}/0001",
+                copy.get("headName") or "",
+                copy.get("headColorBundle") or "",
+            )
+            copy["faceName"] = eff_face
+            copy["headName"] = eff_head
+            copy["headColorBundle"] = eff_hcb
+            out.append(copy)
+        return out
+
     def launch_live(self, payload: dict[str, Any]) -> dict[str, Any]:
         mv_id = str(payload["mvId"])
         slots = self._enrich_slots(list(payload["slots"]))
@@ -347,7 +365,7 @@ class DesktopApi:
         cfg = write_mv_config(
             mv_id=mv_id,
             title=str(payload.get("title") or f"MV {mv_id}"),
-            slots=slots,
+            slots=self._resolve_slots_for_unity(slots),
             filler_sec=float(payload.get("fillerSec", 0.0) or 0.0),
             vocal_assetbundle_name=vocal_ab or None,
             mute_audio=bool(payload.get("muteAudio", False)),
@@ -391,7 +409,7 @@ class DesktopApi:
             cfg = write_mv_config(
                 mv_id=mv_id,
                 title=str(payload.get("title") or f"MV {mv_id}"),
-                slots=slots,
+                slots=self._resolve_slots_for_unity(slots),
                 filler_sec=float(payload.get("fillerSec", 0.0) or 0.0),
                 vocal_assetbundle_name=vocal_ab or None,
                 mute_audio=bool(payload.get("muteAudio", False)),
