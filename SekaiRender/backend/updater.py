@@ -252,6 +252,24 @@ def download_and_stage_update(
     exe_path = str((APP_ROOT / "SekaiRender.exe").resolve())
     pid = os.getpid()
     helper_ps1 = stage_root / "apply_update.ps1"
+    log_path = str((Path(tempfile.gettempdir()) / "SekaiRender_update.log").resolve())
+
+    def _ps_quote(val: str) -> str:
+        return val.replace("'", "''")
+
+    wait_block = f"""$ErrorActionPreference = 'Stop'
+$logFile = '{_ps_quote(log_path)}'
+function Log($m) {{ Add-Content -LiteralPath $logFile -Value ("[" + (Get-Date -Format 'HH:mm:ss') + "] " + $m) }}
+Set-Content -LiteralPath $logFile -Value ("[" + (Get-Date -Format 'HH:mm:ss') + "] Updater started (kind={kind}, waitPid={pid})")
+try {{
+    $appPid = {pid}
+    for ($i = 0; $i -lt 80; $i++) {{
+        if (-not (Get-Process -Id $appPid -ErrorAction SilentlyContinue)) {{ break }}
+        Start-Sleep -Milliseconds 300
+    }}
+    Start-Sleep -Milliseconds 800
+    Log "Parent PID $appPid exited."
+"""
 
     if kind == "app_patch":
         if on_progress:
@@ -274,45 +292,59 @@ def download_and_stage_update(
             shutil.rmtree(stage_root, ignore_errors=True)
             return {"ok": False, "error": "Invalid app patch zip (missing SekaiRender.exe or _internal/)."}
 
-        script = f"""$ErrorActionPreference = 'Stop'
-$appPid = {pid}
-for ($i = 0; $i -lt 60; $i++) {{
-    if (-not (Get-Process -Id $appPid -ErrorAction SilentlyContinue)) {{ break }}
-    Start-Sleep -Milliseconds 300
+        script = wait_block + f"""    $src = '{_ps_quote(str(src_root))}'
+    $dst = '{_ps_quote(app_dir)}'
+    $dstInt = Join-Path $dst '_internal'
+    for ($try = 1; $try -le 10; $try++) {{
+        try {{
+            Copy-Item -LiteralPath (Join-Path $src 'SekaiRender.exe') -Destination (Join-Path $dst 'SekaiRender.exe') -Force
+            if (Test-Path -LiteralPath $dstInt) {{ Remove-Item -LiteralPath $dstInt -Recurse -Force }}
+            Copy-Item -LiteralPath (Join-Path $src '_internal') -Destination $dstInt -Recurse -Force
+            break
+        }} catch {{
+            Log "Retry $try failed: $($_.Exception.Message)"
+            if ($try -eq 10) {{ throw }}
+            Start-Sleep -Milliseconds 600
+        }}
+    }}
+    Log "App patch applied to $dst. Relaunching..."
+    Start-Process -FilePath '{_ps_quote(exe_path)}' -WorkingDirectory $dst
+    Start-Sleep -Seconds 2
+    Remove-Item -LiteralPath '{_ps_quote(str(stage_root))}' -Recurse -Force -ErrorAction SilentlyContinue
+    Log "Update complete."
+}} catch {{
+    Log ("ERROR: " + $_.Exception.ToString())
+    exit 1
 }}
-Start-Sleep -Milliseconds 400
-$src = '{str(src_root).replace("'", "''")}'
-$dst = '{app_dir.replace("'", "''")}'
-Copy-Item -LiteralPath (Join-Path $src 'SekaiRender.exe') -Destination (Join-Path $dst 'SekaiRender.exe') -Force
-$dstInt = Join-Path $dst '_internal'
-if (Test-Path -LiteralPath $dstInt) {{ Remove-Item -LiteralPath $dstInt -Recurse -Force }}
-Copy-Item -LiteralPath (Join-Path $src '_internal') -Destination $dstInt -Recurse -Force
-Start-Process -FilePath '{exe_path.replace("'", "''")}' -WorkingDirectory $dst
-Start-Sleep -Seconds 2
-Remove-Item -LiteralPath '{str(stage_root).replace("'", "''")}' -Recurse -Force -ErrorAction SilentlyContinue
 """
     else:
         # Full NSIS silent in-place upgrade (updates Unity player + app, preserves output/ and cached bundles)
-        script = f"""$ErrorActionPreference = 'Stop'
-$appPid = {pid}
-for ($i = 0; $i -lt 60; $i++) {{
-    if (-not (Get-Process -Id $appPid -ErrorAction SilentlyContinue)) {{ break }}
-    Start-Sleep -Milliseconds 300
+        # Note: NSIS requires /D=<path> to be the final, UNQUOTED argument even if path contains spaces.
+        script = wait_block + f"""    $installer = '{_ps_quote(str(pkg_path))}'
+    $dst = '{_ps_quote(app_dir)}'
+    Log "Running silent installer: $installer /S /D=$dst"
+    $proc = Start-Process -FilePath $installer -ArgumentList ("/S /D=" + $dst) -Wait -PassThru
+    Log ("Installer exited with code " + $proc.ExitCode)
+    if ($proc.ExitCode -ne 0) {{ throw ("Installer failed with exit code " + $proc.ExitCode) }}
+    Start-Sleep -Milliseconds 600
+    Log "Relaunching SekaiRender..."
+    Start-Process -FilePath '{_ps_quote(exe_path)}' -WorkingDirectory $dst
+    Start-Sleep -Seconds 2
+    Remove-Item -LiteralPath '{_ps_quote(str(stage_root))}' -Recurse -Force -ErrorAction SilentlyContinue
+    Log "Update complete."
+}} catch {{
+    Log ("ERROR: " + $_.Exception.ToString())
+    exit 1
 }}
-Start-Sleep -Milliseconds 400
-$installer = '{str(pkg_path).replace("'", "''")}'
-$dst = '{app_dir.replace("'", "''")}'
-Start-Process -FilePath $installer -ArgumentList @('/S', "/D=$dst") -Wait
-Start-Sleep -Milliseconds 500
-Start-Process -FilePath '{exe_path.replace("'", "''")}' -WorkingDirectory $dst
-Start-Sleep -Seconds 2
-Remove-Item -LiteralPath '{str(stage_root).replace("'", "''")}' -Recurse -Force -ErrorAction SilentlyContinue
 """
 
     helper_ps1.write_text(script, encoding="utf-8")
     if on_progress:
         on_progress({"stage": "update", "percent": 100, "message": "Applying update and restarting SekaiRender..."})
 
+    # IMPORTANT: Do NOT combine CREATE_NO_WINDOW with DETACHED_PROCESS — on Windows that
+    # combination causes powershell.exe to exit immediately (rc=0) without executing -File.
+    spawn_flags = _NO_WINDOW | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     subprocess.Popen(
         [
             "powershell",
@@ -324,7 +356,10 @@ Remove-Item -LiteralPath '{str(stage_root).replace("'", "''")}' -Recurse -Force 
             "-File",
             str(helper_ps1),
         ],
-        creationflags=_NO_WINDOW | getattr(subprocess, "DETACHED_PROCESS", 0),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=spawn_flags,
         close_fds=True,
     )
     return {"ok": True, "restarting": True, "updateKind": kind}
