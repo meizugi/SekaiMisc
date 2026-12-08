@@ -285,7 +285,7 @@ public class MvViewer : MonoBehaviour
         {
             Application.targetFrameRate = 60;
             Time.captureFramerate = 0;
-            _currentTime = Math.Max(0.0, _cfg.startSec);
+            _currentTime = DefaultStartSec();
             EvaluateAll(_currentTime);
             StartAudioAt(_currentTime);
         }
@@ -557,8 +557,10 @@ public class MvViewer : MonoBehaviour
         effectRoot.SetParent(ctx.contentRoot.transform, false);
         ctx.effectRoot = effectRoot.gameObject;
 
-        // 1. Timelines
+        // 1. Timelines (prefer Character timeline duration so untrimmed 180s light/stage templates do not add dead tail)
         var directorArray = new PlayableDirector[TimelineNames.Length];
+        double charTimelineDur = 0.0;
+        double maxTimelineDur = 0.0;
         for (int i = 0; i < TimelineNames.Length; i++)
         {
             string tName = TimelineNames[i];
@@ -574,8 +576,10 @@ public class MvViewer : MonoBehaviour
             if (tlAsset != null)
             {
                 dir.playableAsset = tlAsset;
-                if (tlAsset.duration > ctx.timelineDuration)
-                    ctx.timelineDuration = tlAsset.duration;
+                if (tlAsset.duration > maxTimelineDur)
+                    maxTimelineDur = tlAsset.duration;
+                if (tLower == "character" && tlAsset.duration > charTimelineDur)
+                    charTimelineDur = tlAsset.duration;
 
                 foreach (var output in tlAsset.outputs)
                 {
@@ -608,6 +612,7 @@ public class MvViewer : MonoBehaviour
             ctx.directors.Add(dir);
             directorArray[i] = dir;
         }
+        ctx.timelineDuration = charTimelineDur > 10.0 ? charTimelineDur : maxTimelineDur;
 
         var timelineModel = new MusicVideoTimelineModel(directorArray);
         if (isCutIn) mvModel.RegisterCutInTimelineModel(timelineModel, cutInIndex);
@@ -1548,6 +1553,12 @@ public class MvViewer : MonoBehaviour
 
         double diff = _audioClip.length - _timelineDuration;
         _audioOffsetSec = (_cfg.fillerSec > 0.5f && Math.Abs(diff - _cfg.fillerSec) < 2.5) ? _cfg.fillerSec : 0.0;
+        double audioTimelineEnd = _audioClip.length - _audioOffsetSec;
+        if (audioTimelineEnd > 10.0 && _timelineDuration > audioTimelineEnd + 1.5)
+        {
+            _timelineDuration = audioTimelineEnd + 0.5;
+        }
+        Debug.Log($"[MvViewer] TIMING start={DefaultStartSec():F2}s end={_timelineDuration:F2}s audioLen={_audioClip.length:F2}s audioOffset={_audioOffsetSec:F2}s filler={_cfg.fillerSec:F2}s");
 
         _audioSource = _root.AddComponent<AudioSource>();
         _audioSource.clip = _audioClip;
@@ -1555,6 +1566,16 @@ public class MvViewer : MonoBehaviour
         _audioSource.loop = false;
         _audioSource.spatialBlend = 0f;
         _audioSource.mute = _cfg.muteAudio;
+    }
+
+    private double DefaultStartSec()
+    {
+        if (_cfg.startSec > 0.01f)
+            return Math.Max(0.0, Math.Min(_timelineDuration - 1.0, _cfg.startSec));
+        // Skip silent rhythm-countdown pre-roll (fillerSec ~8-9s) while preserving a 2s intro fade-in
+        if (_audioOffsetSec < 0.1 && _cfg.fillerSec > 2.5f && _timelineDuration > _cfg.fillerSec + 10.0)
+            return Math.Max(0.0, _cfg.fillerSec - 2.0);
+        return 0.0;
     }
 
     private void StartAudioAt(double timelineSec)
@@ -1594,7 +1615,7 @@ public class MvViewer : MonoBehaviour
             _cfg.muteAudio = !_cfg.muteAudio;
             if (_audioSource != null) _audioSource.mute = _cfg.muteAudio;
         }
-        if (Input.GetKeyDown(KeyCode.R)) SeekTo(0.0);
+        if (Input.GetKeyDown(KeyCode.R)) SeekTo(DefaultStartSec());
         if (Input.GetKeyDown(KeyCode.LeftArrow)) SeekTo(_currentTime - 5.0);
         if (Input.GetKeyDown(KeyCode.RightArrow)) SeekTo(_currentTime + 5.0);
 #if !UNITY_EDITOR
@@ -1614,8 +1635,8 @@ public class MvViewer : MonoBehaviour
 
             if (_currentTime >= _timelineDuration)
             {
-                _currentTime = 0.0;
-                StartAudioAt(0.0);
+                _currentTime = DefaultStartSec();
+                StartAudioAt(_currentTime);
             }
         }
     }
@@ -1949,7 +1970,7 @@ public class MvViewer : MonoBehaviour
         int fps = Mathf.Clamp(_cfg.fps, 15, 60);
         int crf = Mathf.Clamp(_cfg.crf, 12, 35);
 
-        _renderStartSec = Math.Max(0.0, _cfg.startSec);
+        _renderStartSec = DefaultStartSec();
         double maxDur = _cfg.maxDurationSec > 0.1f ? _cfg.maxDurationSec : (_timelineDuration - _renderStartSec);
         _renderEndSec = Math.Min(_timelineDuration, _renderStartSec + maxDur);
         if (_renderEndSec <= _renderStartSec + 0.05)
