@@ -103,8 +103,8 @@ public static class BuildMvScene
         }
         Directory.CreateDirectory(Path.GetDirectoryName(outExe)!);
 
-        PlayerSettings.productName = "Sekai 3DMV Player";
-        PlayerSettings.companyName = "Sekai3DMVStudio";
+        PlayerSettings.productName = "SekaiRender Player";
+        PlayerSettings.companyName = "SekaiRender";
         PlayerSettings.runInBackground = true;
         PlayerSettings.fullScreenMode = FullScreenMode.Windowed;
         PlayerSettings.defaultScreenWidth = 1280;

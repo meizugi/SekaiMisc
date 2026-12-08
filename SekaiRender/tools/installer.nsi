@@ -2,6 +2,7 @@
 ; Built via tools/build_installer.py
 
 Unicode True
+ManifestDPIAware true
 
 !ifndef APP_NAME
   !define APP_NAME "SekaiRender"
@@ -45,20 +46,26 @@ SetCompressorDictSize 32
 !define MUI_ICON "${ASSETS_DIR}\app_icon.ico"
 !define MUI_UNICON "${ASSETS_DIR}\app_icon.ico"
 !define MUI_WELCOMEFINISHPAGE_BITMAP "${ASSETS_DIR}\installer_welcome.bmp"
+!define MUI_WELCOMEFINISHPAGE_BITMAP_STRETCH AspectFitHeight
 !define MUI_UNWELCOMEFINISHPAGE_BITMAP "${ASSETS_DIR}\installer_welcome.bmp"
+!define MUI_UNWELCOMEFINISHPAGE_BITMAP_STRETCH AspectFitHeight
 !define MUI_HEADERIMAGE
 !define MUI_HEADERIMAGE_RIGHT
 !define MUI_HEADERIMAGE_BITMAP "${ASSETS_DIR}\installer_header.bmp"
 !define MUI_HEADERIMAGE_UNBITMAP "${ASSETS_DIR}\installer_header.bmp"
 
-; Welcome Page copy
-!define MUI_WELCOMEPAGE_TITLE "Welcome to ${APP_NAME} Setup"
-!define MUI_WELCOMEPAGE_TEXT "This wizard will install ${APP_NAME} on your computer.$\r$\n$\r$\nPlay and export Project SEKAI 3DMVs and 3D Gacha Pull animations in HD/60fps with custom character lineups, costumes, synced audio, pause, mute, Cut-In scenes, and Solo Virtual Lives — no Unity or Python required.$\r$\n$\r$\nSongs, outfits, and gacha assets are downloaded automatically on demand when you select them.$\r$\n$\r$\nClick Next to continue."
+ReserveFile "${ASSETS_DIR}\installer_welcome.bmp"
+ReserveFile "${ASSETS_DIR}\installer_header.bmp"
 
-; Finish Page — Launch App checkbox
+; Welcome Page copy (plain ASCII so it never mojibakes)
+!define MUI_WELCOMEPAGE_TITLE "Welcome to ${APP_NAME} Setup"
+!define MUI_WELCOMEPAGE_TEXT "This wizard will install ${APP_NAME} on your computer.$\r$\n$\r$\nPlay and export Project SEKAI 3DMVs and 3D Gacha Pull animations in HD/60fps with custom character lineups, costumes, synced audio, pause, mute, Cut-In scenes, and Solo Virtual Lives - no Unity or Python required.$\r$\n$\r$\nSongs, outfits, and gacha assets are downloaded automatically on demand when you select them.$\r$\n$\r$\nClick Next to continue."
+
+; Finish Page - Launch App checkbox
 !define MUI_FINISHPAGE_TITLE "${APP_NAME} Installed"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${APP_EXE}"
 !define MUI_FINISHPAGE_RUN_TEXT "Launch ${APP_NAME}"
+!define MUI_PAGE_CUSTOMFUNCTION_PRE EnsureFinishWizardBitmap
 
 ; Installer Pages
 !insertmacro MUI_PAGE_WELCOME
@@ -66,6 +73,12 @@ SetCompressorDictSize 32
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
+
+Function EnsureFinishWizardBitmap
+  InitPluginsDir
+  IfFileExists "$PLUGINSDIR\modern-wizard.bmp" +2 0
+    File "/oname=$PLUGINSDIR\modern-wizard.bmp" "${ASSETS_DIR}\installer_welcome.bmp"
+FunctionEnd
 
 ; Uninstaller Pages
 !insertmacro MUI_UNPAGE_CONFIRM

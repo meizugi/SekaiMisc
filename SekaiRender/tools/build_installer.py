@@ -96,6 +96,8 @@ def main() -> int:
     cmd = [
         str(makensis),
         "/V3",
+        "/INPUTCHARSET",
+        "UTF8",
         f"/DAPP_VERSION={args.version}",
         f"/DSTAGE_DIR={STAGE_DIR}",
         f"/DASSETS_DIR={ASSETS_DIR}",

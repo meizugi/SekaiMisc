@@ -58,6 +58,9 @@ public class GachaViewer : MonoBehaviour
     }
 
     private const string GachaAssetRoot = "assets/sekai/assetbundle/resources/ondemand/live_pv/sp/gacha/";
+    // FadeOut clip runs 18.3333..19.3667s; holding slightly before 19.3667 keeps the full white fade active
+    // and prevents post-clip teardown from exposing Miku in an unlit black void.
+    private const double GachaEndHoldSec = 19.28;
 
     [Header("Core Prefab")]
     public GameObject mainTimelinePrefab;
@@ -658,7 +661,8 @@ public class GachaViewer : MonoBehaviour
             _triggered = true;
         }
 
-        double targetDuration = (_director != null && _director.duration > 1.0) ? _director.duration : 19.37;
+        double rawDur = (_director != null && _director.duration > 1.0) ? _director.duration : 19.3667;
+        double targetDuration = Math.Min(rawDur - 0.06, GachaEndHoldSec);
         _totalRecordFrames = Math.Max(1, (int)Math.Ceiling(targetDuration * fps));
 
         bool muxAudio = !muteAudio && !string.IsNullOrEmpty(_audioWavPath) && File.Exists(_audioWavPath);
@@ -718,6 +722,19 @@ public class GachaViewer : MonoBehaviour
 
         if (_director != null && !_paused)
         {
+            double rawDur = _director.duration > 1.0 ? _director.duration : 19.3667;
+            double endHold = Math.Min(rawDur - 0.06, GachaEndHoldSec);
+            if (_triggered && _director.time >= endHold)
+            {
+                _director.time = endHold;
+                _director.Evaluate();
+                _director.Pause();
+                _paused = true;
+                if (_audioSrc != null && _audioSrc.isPlaying) _audioSrc.Stop();
+                _status = "Complete (Press R to Replay)";
+                return;
+            }
+
             float t = (float)_director.time;
             Shader.SetGlobalFloat("_PerformanceElapsedTime", t);
             try { Shader.SetGlobalFloat(ShaderPropertyID.PERFORMANCE_ELAPSED_TIME_ID, t); } catch { }
@@ -831,7 +848,8 @@ public class GachaViewer : MonoBehaviour
 
         _recordedFrames++;
         _elapsedSimTime = _recordedFrames / (double)_recordFps;
-        double targetDuration = (_director != null && _director.duration > 1.0) ? _director.duration : 19.37;
+        double rawDurRec = (_director != null && _director.duration > 1.0) ? _director.duration : 19.3667;
+        double targetDuration = Math.Min(rawDurRec - 0.06, GachaEndHoldSec);
         if (_recordedFrames % Math.Max(1, _recordFps / 2) == 0 || _recordedFrames >= _totalRecordFrames)
             Debug.Log($"[MvViewer] PROGRESS {_recordedFrames}/{_totalRecordFrames} ({_elapsedSimTime:F2}s/{targetDuration:F2}s)");
 
@@ -862,6 +880,13 @@ public class GachaViewer : MonoBehaviour
     private void TogglePause()
     {
         if (_director == null) return;
+        double rawDur = _director.duration > 1.0 ? _director.duration : 19.3667;
+        double endHold = Math.Min(rawDur - 0.06, GachaEndHoldSec);
+        if (_triggered && _director.time >= endHold - 0.02)
+        {
+            SpawnAndPlay(currentMode);
+            return;
+        }
         _paused = !_paused;
         if (_paused)
         {

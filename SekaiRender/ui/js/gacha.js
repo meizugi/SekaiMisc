@@ -4,7 +4,7 @@
   const S = window.Studio;
   const { state, $, apiCall, fmtBytes, setProgress, setBusy } = S;
 
-  const RARITY_STARS = { 2: "★★", 3: "★★★", 4: "★★★★" };
+  const RARITY_LABELS = { 2: "2★", 3: "3★", 4: "4★" };
 
   function effectiveGachaOutcome() {
     const g = state.gacha;
@@ -49,9 +49,8 @@
       btn.dataset.rarity = String(r);
       btn.title = "Click to cycle rarity (2★ → 3★ → 4★)";
       btn.innerHTML = `
-        <span class="gacha-orb-slot-idx">${isSingle ? "SINGLE PULL" : `SLOT #${String(i + 1).padStart(2, "0")}`}</span>
-        <span class="gacha-orb-gem" aria-hidden="true"></span>
-        <span class="gacha-orb-stars">${RARITY_STARS[r] || "★★"}</span>
+        <span class="gacha-orb-slot-idx">${isSingle ? "SINGLE" : String(i + 1).padStart(2, "0")}</span>
+        <span class="gacha-orb-stars">${RARITY_LABELS[r] || "2★"}</span>
       `;
       btn.addEventListener("click", () => {
         const cur = state.gacha.slots[i] || 2;
