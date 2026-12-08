@@ -1,0 +1,11 @@
+# Final transitive helper & section-timeline stubs from 100% 10,344-bundle + 342-class closure audit
+Sekai.Scripts.Live.CutIn.CutInTransition
+Sekai.Core.Streaming.EyeController
+Sekai.Core.Streaming.MirrorPortalManager
+Sekai.Streaming.BlendShapeController
+Sekai.Timeline.SectionControlTrack
+Sekai.Timeline.SectionJumpTargetClip
+Sekai.Timeline.SectionPauseBehaviour
+Sekai.Timeline.SectionPauseClip
+Sekai.Timeline.SectionStopBehaviour
+Sekai.Timeline.SectionStopClip
