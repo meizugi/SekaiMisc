@@ -107,11 +107,11 @@
 
   function renderRendersList(renders) {
     state.renders = renders || [];
-    for (const badgeId of ["renderCountBadge", "gachaRenderCountBadge"]) {
+    for (const badgeId of ["renderCountBadge", "gachaRenderCountBadge", "storyRenderCountBadge"]) {
       const b = $(badgeId);
       if (b) b.textContent = String(state.renders.length);
     }
-    for (const listId of ["renderList", "gachaRenderList"]) {
+    for (const listId of ["renderList", "gachaRenderList", "storyRenderList"]) {
       const el = $(listId);
       if (!el) continue;
       el.innerHTML = "";
@@ -300,6 +300,10 @@
         if (S.launchGachaLive) await S.launchGachaLive();
         return;
       }
+      if (state.appMode === "story") {
+        if (S.launchStoryLive) await S.launchStoryLive();
+        return;
+      }
       if (!state.currentMv) return;
       setBusy(true);
       try {
@@ -368,6 +372,7 @@
   S.wireCast();
   S.wireCostumes();
   if (S.wireGacha) S.wireGacha();
+  if (S.wireStory) S.wireStory();
   if (S.wireUpdater) S.wireUpdater();
   wireActions();
 

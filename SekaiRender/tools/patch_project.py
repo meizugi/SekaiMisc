@@ -623,6 +623,182 @@ namespace Sekai.Core
             "DebugTalkLogWindowDialog.cs",
         )
 
+    # 22. Fix ReSekai placeholder [DllImportAttribute("待验证")] in CubismCoreDll.cs & guard CubismLogging
+    ccd_cs = scripts / "Assembly-CSharp" / "Live2D.Cubism.Core.Unmanaged" / "CubismCoreDll.cs"
+    if ccd_cs.is_file():
+        ccd_src = ccd_cs.read_text(encoding="utf-8", errors="replace")
+        if 'DllImportAttribute("待验证")' in ccd_src:
+            ccd_new = re.sub(
+                r'\[global::System\.Runtime\.InteropServices\.DllImportAttribute\("待验证"\)\](\r?\n\s*public\s+(?:unsafe\s+)?static\s+extern\s+[^\r\n]+\s+([A-Za-z0-9_]+)\()',
+                lambda m: (
+                    f'[global::System.Runtime.InteropServices.DllImportAttribute(DllName, EntryPoint = "csm{m.group(2)}", '
+                    f'CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]{m.group(1)}'
+                ),
+                ccd_src,
+            )
+            if 'DllImportAttribute("待验证")' in ccd_new:
+                _PATCH_WARNINGS.append("CubismCoreDll.cs: unresolved DllImportAttribute(\"待验证\") remained")
+            elif not dry_run:
+                ccd_cs.write_text(ccd_new, encoding="utf-8")
+                print("  [PATCH] CubismCoreDll.cs (fixed 35 Live2DCubismCore P/Invoke EntryPoints)")
+        elif 'EntryPoint = "csmGetVersion"' in ccd_src:
+            print("  [OK]    CubismCoreDll.cs (already patched)")
+        else:
+            _PATCH_WARNINGS.append("CubismCoreDll.cs: unexpected DllImport state")
+
+    cl_cs = scripts / "Assembly-CSharp" / "Live2D.Cubism.Core" / "CubismLogging.cs"
+    if cl_cs.is_file():
+        patch_file(
+            cl_cs,
+            [(
+                "csmSetLogFunction(global::System.Runtime.InteropServices.Marshal.GetFunctionPointerForDelegate(LogDelegate));",
+                "try { csmSetLogFunction(global::System.Runtime.InteropServices.Marshal.GetFunctionPointerForDelegate(LogDelegate)); } catch (global::System.DllNotFoundException) {}",
+            )],
+            dry_run,
+            "CubismLogging.cs",
+        )
+
+    # 23. Bypass unrecovered MasterDataManager singleton check inside Live2D Masking scripts
+    for mask_fn in ("CubismMaskController.cs", "CubismMaskTexture.cs"):
+        mf = scripts / "Assembly-CSharp" / "Live2D.Cubism.Rendering.Masking" / mask_fn
+        if mf.is_file():
+            patch_file(
+                mf,
+                [(
+                    "if (global::CP.SingletonMonoBehaviour<global::Sekai.MasterDataManager>.ExistsInstance)",
+                    "if (false && global::CP.SingletonMonoBehaviour<global::Sekai.MasterDataManager>.ExistsInstance)",
+                )],
+                dry_run,
+                mask_fn,
+            )
+
+    # 24. Guard WordingManager lookup inside CustomTextMesh so official UI prefabs instantiate offline
+    ctm_cs = scripts / "Assembly-CSharp" / "Sekai.UI" / "CustomTextMesh.cs"
+    if ctm_cs.is_file():
+        patch_file(
+            ctm_cs,
+            [(
+                "string format = global::Sekai.WordingManager.Get(wordingKey);",
+                "string format = wordingKey; try { format = global::Sekai.WordingManager.Get(wordingKey); } catch { return; }",
+            )],
+            dry_run,
+            "CustomTextMesh.cs",
+        )
+
+    # 25. Fix Live2D Cubism mask RT viewport & OpenGLCore/URP clip-pos inside CubismMaskTexture + shaders
+    cmt_cs = scripts / "Assembly-CSharp" / "Live2D.Cubism.Rendering.Masking" / "CubismMaskTexture.cs"
+    if cmt_cs.is_file():
+        patch_file(
+            cmt_cs,
+            [(
+                "buffer.SetRenderTarget(_renderTexture);\n\t\t\tbuffer.ClearRenderTarget(clearDepth: false, clearColor: true, default);",
+                "buffer.SetRenderTarget(_renderTexture);\n\t\t\tbuffer.SetViewport(new global::UnityEngine.Rect(0f, 0f, _renderTexture.width, _renderTexture.height));\n\t\t\tbuffer.ClearRenderTarget(clearDepth: false, clearColor: true, default);",
+            )],
+            dry_run,
+            "CubismMaskTexture.cs (SetViewport)",
+        )
+
+    cubism_shaders = scripts.parent / "Resources" / "live2d" / "cubism" / "shaders"
+    cginc = cubism_shaders / "CubismCG.cginc"
+    if cginc.is_file():
+        patch_file(
+            cginc,
+            [(
+                "    result *= 2;\n    result.xy = float2(result.x, (result.y * _ProjectionParams.x));\n    result.xy -= float2(1, _ProjectionParams.x);\n\n\n    return float4(result.xy, 1, 1);",
+                "    result *= 2.0;\n#if UNITY_UV_STARTS_AT_TOP\n    float flipY = -1.0;\n#else\n    float flipY = 1.0;\n#endif\n    result.xy = float2(result.x, result.y * flipY);\n    result.xy -= float2(1.0, flipY);\n\n    return float4(result.xy, 0.0, 1.0);",
+            )],
+            dry_run,
+            "CubismCG.cginc (URP/GLCore mask clip-pos)",
+        )
+    mask_sh = cubism_shaders / "mask.shader"
+    if mask_sh.is_file():
+        patch_file(
+            mask_sh,
+            [(
+                "        LOD      100\n        ZWrite   Off\n        Lighting Off\n        Cull     [_Cull]\n        Blend    One One",
+                "        LOD      100\n        ZWrite   Off\n        ZTest    Always\n        Lighting Off\n        Cull     Off\n        Blend    One One",
+            )],
+            dry_run,
+            "mask.shader (ZTest Always + Cull Off)",
+        )
+
+    # 26. Implement UiEffectObjectPool & UiEffectListPool stubs so GradientAlpha renders NameBackground & ScenarioTelop
+    ui_obj_pool = scripts / "Assembly-CSharp" / "UiEffect" / "UiEffectObjectPool.cs"
+    if ui_obj_pool.is_file():
+        obj_src = ui_obj_pool.read_text(encoding="utf-8", errors="replace")
+        if "throw null;" in obj_src:
+            if not dry_run:
+                ui_obj_pool.write_text(
+                    "using System.Collections.Generic;\n"
+                    "using UnityEngine.Events;\n\n"
+                    "namespace UiEffect\n"
+                    "{\n"
+                    "\tpublic class UiEffectObjectPool<T> where T : new()\n"
+                    "\t{\n"
+                    "\t\tprivate readonly Stack<T> m_Stack = new Stack<T>();\n"
+                    "\t\tprivate readonly UnityAction<T> m_ActionOnGet;\n"
+                    "\t\tprivate readonly UnityAction<T> m_ActionOnRelease;\n\n"
+                    "\t\tpublic int countAll { get; private set; }\n"
+                    "\t\tpublic int countActive => countAll - countInactive;\n"
+                    "\t\tpublic int countInactive => m_Stack.Count;\n\n"
+                    "\t\tpublic UiEffectObjectPool(UnityAction<T> actionOnGet, UnityAction<T> actionOnRelease)\n"
+                    "\t\t{\n"
+                    "\t\t\tm_ActionOnGet = actionOnGet;\n"
+                    "\t\t\tm_ActionOnRelease = actionOnRelease;\n"
+                    "\t\t}\n\n"
+                    "\t\tpublic T Get()\n"
+                    "\t\t{\n"
+                    "\t\t\tT element;\n"
+                    "\t\t\tif (m_Stack.Count == 0)\n"
+                    "\t\t\t{\n"
+                    "\t\t\t\telement = new T();\n"
+                    "\t\t\t\tcountAll++;\n"
+                    "\t\t\t}\n"
+                    "\t\t\telse\n"
+                    "\t\t\t{\n"
+                    "\t\t\t\telement = m_Stack.Pop();\n"
+                    "\t\t\t}\n"
+                    "\t\t\tm_ActionOnGet?.Invoke(element);\n"
+                    "\t\t\treturn element;\n"
+                    "\t\t}\n\n"
+                    "\t\tpublic void Release(T element)\n"
+                    "\t\t{\n"
+                    "\t\t\tm_ActionOnRelease?.Invoke(element);\n"
+                    "\t\t\tm_Stack.Push(element);\n"
+                    "\t\t}\n"
+                    "\t}\n"
+                    "}\n",
+                    encoding="utf-8",
+                )
+            print("  [patch] UiEffectObjectPool.cs (implemented pool)")
+        else:
+            print("  [ok] UiEffectObjectPool.cs (already patched)")
+
+    ui_list_pool = scripts / "Assembly-CSharp" / "UiEffect" / "UiEffectListPool.cs"
+    if ui_list_pool.is_file():
+        list_src = ui_list_pool.read_text(encoding="utf-8", errors="replace")
+        if "throw null;" in list_src:
+            if not dry_run:
+                ui_list_pool.write_text(
+                    "using System.Collections.Generic;\n\n"
+                    "namespace UiEffect\n"
+                    "{\n"
+                    "\tpublic static class UiEffectListPool<T>\n"
+                    "\t{\n"
+                    "\t\tprivate static readonly UiEffectObjectPool<List<T>> s_ListPool = new UiEffectObjectPool<List<T>>(null, l => l.Clear());\n\n"
+                    "\t\tpublic static List<T> Get() => s_ListPool.Get();\n\n"
+                    "\t\tpublic static void Release(List<T> toRelease)\n"
+                    "\t\t{\n"
+                    "\t\t\tif (toRelease != null) s_ListPool.Release(toRelease);\n"
+                    "\t\t}\n"
+                    "\t}\n"
+                    "}\n",
+                    encoding="utf-8",
+                )
+            print("  [patch] UiEffectListPool.cs (implemented list pool)")
+        else:
+            print("  [ok] UiEffectListPool.cs (already patched)")
+
     if _PATCH_WARNINGS:
         print(f"Done with {len(_PATCH_WARNINGS)} patch warning(s):")
         for w in _PATCH_WARNINGS:

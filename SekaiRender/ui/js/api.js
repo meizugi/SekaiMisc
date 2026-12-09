@@ -41,6 +41,15 @@ window.Studio = (() => {
       lastAssetCheck: null,
       renderPaused: false,
     },
+    story: {
+      category: "event",
+      query: "",
+      groups: [],
+      currentGroup: null,
+      currentEpisode: null,
+      lastPlan: null,
+      loadedOnce: false,
+    },
   };
 
   const $ = (id) => document.getElementById(id);
@@ -76,7 +85,10 @@ window.Studio = (() => {
 
   function setBusy(busy) {
     state.busy = busy;
-    $("btnWatchLive").disabled = busy || (state.appMode === "3dmv" && (!state.currentMv || state.mvStep !== "stage"));
+    $("btnWatchLive").disabled =
+      busy ||
+      (state.appMode === "3dmv" && (!state.currentMv || state.mvStep !== "stage")) ||
+      (state.appMode === "story" && !state.story.currentEpisode);
     $("btnExportMp4").disabled = busy || !state.currentMv;
     $("btnDownloadSync").disabled = busy || !state.currentMv || Boolean(state.lastAssetCheck && state.lastAssetCheck.readyToPlay);
     $("btnConfirmDownload").disabled = busy;
@@ -85,6 +97,8 @@ window.Studio = (() => {
     if (gExp) gExp.disabled = busy;
     const gDl = $("btnGachaDownload");
     if (gDl) gDl.disabled = busy || Boolean(state.gacha.lastAssetCheck && state.gacha.lastAssetCheck.readyToPlay);
+    const sExp = $("btnStoryExportMp4");
+    if (sExp) sExp.disabled = busy || !state.story.currentEpisode;
   }
 
   window.__onProgress = (payload) => {

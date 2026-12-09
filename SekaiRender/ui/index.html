@@ -13,6 +13,7 @@
   <link rel="stylesheet" href="css/components.css" />
   <link rel="stylesheet" href="css/modals.css" />
   <link rel="stylesheet" href="css/gacha.css" />
+  <link rel="stylesheet" href="css/story.css" />
 </head>
 <body>
   <div class="app-shell">
@@ -32,6 +33,7 @@
         <div class="mode-switch" id="modeSwitchGroup" role="tablist" aria-label="Renderer mode">
           <button class="mode-tab active" type="button" data-app-mode="3dmv">3DMV</button>
           <button class="mode-tab" type="button" data-app-mode="gacha">Gacha</button>
+          <button class="mode-tab" type="button" data-app-mode="story">Story</button>
         </div>
       </div>
 
@@ -285,6 +287,84 @@
         </section>
       </aside>
     </div>
+
+    <!-- Story Reader Studio View -->
+    <div id="storyView" class="cockpit hidden">
+      <main class="stage-main">
+        <section class="stage-hero">
+          <div class="stage-hero-top">
+            <div class="stage-title-wrap">
+              <span class="eyebrow">STORY STUDIO · LIVE2D + VOICES</span>
+              <h1 class="mv-heading">Story Reader</h1>
+            </div>
+            <input id="storySearch" class="input-field mv-browser-search" type="text" placeholder="Search event, unit, card, or episode title..." />
+          </div>
+          <div class="cast-toolbar">
+            <div class="filter-bar" id="storyCatGroup">
+              <button class="filter-pill active" type="button" data-story-cat="event">Events <span class="tab-cnt">0</span></button>
+              <button class="filter-pill" type="button" data-story-cat="unit">Unit <span class="tab-cnt">0</span></button>
+              <button class="filter-pill" type="button" data-story-cat="card">Card Side <span class="tab-cnt">0</span></button>
+              <button class="filter-pill" type="button" data-story-cat="special">Special <span class="tab-cnt">0</span></button>
+            </div>
+            <div class="story-opts-grid">
+              <label class="check-chip"><input id="storyAutoToggle" type="checkbox" checked /><span>Auto-Advance</span></label>
+              <label class="check-chip"><input id="storyMuteToggle" type="checkbox" /><span>Mute All</span></label>
+              <label class="check-chip"><input id="storyMuteBgmToggle" type="checkbox" /><span>Mute BGM</span></label>
+              <label class="check-chip"><input id="storyHideUiToggle" type="checkbox" /><span>Hide Textbox</span></label>
+            </div>
+          </div>
+        </section>
+
+        <div class="story-studio-grid">
+          <section class="story-pane">
+            <div class="story-pane-head">
+              <span class="eyebrow">STORIES</span>
+              <span id="storyGroupCount" class="mono-count">0</span>
+            </div>
+            <div id="storyGroupList" class="story-list"></div>
+          </section>
+
+          <section class="story-pane">
+            <div class="story-pane-head">
+              <span id="storySelectedGroupTitle" class="eyebrow">EPISODES</span>
+            </div>
+            <div id="storySelectedOutline" class="story-outline hidden"></div>
+            <div id="storyEpisodeList" class="story-list"></div>
+          </section>
+        </div>
+      </main>
+
+      <aside class="rail-inspector">
+        <section class="insp-section">
+          <div class="insp-head">
+            <span class="eyebrow">EPISODE ASSETS</span>
+            <span id="storyAssetBadge" class="status-pill pill-warn">Select Episode</span>
+          </div>
+          <div id="storyAssetMsg" class="asset-status-msg">Pick an episode to inspect Live2D models, backgrounds, and voices.</div>
+          <div id="storyMetaChips" class="story-meta-chips"></div>
+        </section>
+
+        <section class="insp-section export-cta-section">
+          <div class="insp-head">
+            <span class="eyebrow">EXPORT STORY VIDEO</span>
+            <button id="btnStoryOpenOut" class="btn btn-xs btn-ghost" type="button">Open Folder</button>
+          </div>
+          <button id="btnStoryExportMp4" class="btn btn-sky btn-chamfer btn-export-lg" type="button" disabled>Export Story MP4</button>
+          <div class="export-spec-row">
+            <span id="storyExportSpecSummary" class="mono-muted">1080p · 60 fps · CRF 18</span>
+            <button id="btnStoryOpenSettings" class="link-btn" type="button">Settings</button>
+          </div>
+        </section>
+
+        <section class="insp-section insp-grow">
+          <div class="insp-head">
+            <span class="eyebrow">RECENT RENDERS</span>
+            <span id="storyRenderCountBadge" class="mono-count">0</span>
+          </div>
+          <div id="storyRenderList" class="render-list"></div>
+        </section>
+      </aside>
+    </div>
   </div>
 
   <!-- Full-Screen Startup Mode Picker (hides underlying studio completely) -->
@@ -314,6 +394,12 @@
             <h3>Gacha Renderer</h3>
             <p>Watch or render gacha pulls</p>
             <span class="mode-card-cta">Open Gacha Renderer →</span>
+          </button>
+          <button id="btnPickStory" class="mode-card mode-card-story" type="button">
+            <span class="mode-card-badge">STORY STUDIO</span>
+            <h3>Story Reader</h3>
+            <p>Read or export stories with Live2D and voices</p>
+            <span class="mode-card-cta">Browse Stories →</span>
           </button>
         </div>
       </div>
@@ -568,6 +654,7 @@
   <script defer src="js/cast.js"></script>
   <script defer src="js/costumes.js"></script>
   <script defer src="js/gacha.js"></script>
+  <script defer src="js/story.js"></script>
   <script defer src="js/updater.js"></script>
   <script defer src="js/main.js"></script>
 </body>

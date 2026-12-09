@@ -40,6 +40,8 @@ from .presets import (
 from .preflight import run_preflight
 from .project_sync import get_unsynced_bundles, sync_bundles_to_unity
 from .runner import UnityRunner, write_gacha_config, write_mv_config
+from .story_catalog import StoryCatalog
+from .story_launcher import run_story_session
 from .thumbnails import thumbnail_store
 from .updater import check_app_update, download_and_stage_update
 
@@ -59,7 +61,9 @@ class DesktopApi:
     def __init__(self, preflight_report: dict[str, Any] | None = None) -> None:
         ensure_dirs()
         self.catalog = MasterCatalog()
+        self.story_catalog = StoryCatalog(self.catalog.abcache)
         self.runner = UnityRunner()
+        self._story_procs: list[Any] = []
         self._preflight: dict[str, Any] | None = preflight_report
         self._window: Any = None
         self._busy = False
@@ -456,6 +460,14 @@ class DesktopApi:
     def stop_unity(self) -> dict[str, Any]:
         self._cancel_event.set()
         stopped = self.runner.stop()
+        for p in list(self._story_procs):
+            try:
+                if p is not None and p.poll() is None:
+                    p.terminate()
+                    stopped = True
+            except Exception:
+                pass
+        self._story_procs.clear()
         self._emit_progress({"stage": "idle", "percent": 0, "message": "Stopped active job." if stopped else "Cancelled."})
         return {"ok": True, "stopped": stopped}
 
@@ -615,6 +627,100 @@ class DesktopApi:
                 bundle_files=bundle_files,
             )
             res = self.runner.render_mp4(cfg["outputMp4Path"], on_progress=self._emit_progress, label="Gacha")
+            res["renders"] = list_renders()
+            return res
+        except Exception as exc:
+            self._emit_progress({"stage": "error", "percent": 0, "message": str(exc)})
+            return {"ok": False, "error": str(exc)}
+        finally:
+            with self._lock:
+                self._busy = False
+
+    # --- Story Reader API ---
+
+    def list_stories(self, category: str = "event", query: str = "", limit: int = 100) -> dict[str, Any]:
+        try:
+            self.catalog.load()
+            self.story_catalog.ensure_loaded()
+            items = self.story_catalog.list_stories(category=category, query=query, limit=int(limit or 100))
+            return {
+                "ok": True,
+                "category": category,
+                "stories": items,
+                "counts": {
+                    "event": len(self.story_catalog.event_stories),
+                    "unit": len(self.story_catalog.unit_stories),
+                    "card": len(self.story_catalog.card_stories),
+                    "special": len(self.story_catalog.special_stories),
+                },
+            }
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def check_story_episode(self, uid: str) -> dict[str, Any]:
+        try:
+            self.catalog.load()
+            plan = self.story_catalog.resolve_episode_plan(uid)
+            disk = compute_disk_stats()
+            return {
+                "ok": True,
+                "uid": uid,
+                "scenarioId": plan["scenarioId"],
+                "talksCount": plan["talksCount"],
+                "snippetsCount": plan["snippetsCount"],
+                "appearCharacters": plan["appearCharacters"],
+                "missingCount": len(plan["missingBundles"]),
+                "missingBytes": plan["missingBytes"],
+                "totalBytes": plan["totalBytes"],
+                "cachedBundles": plan["cachedBundles"],
+                "readyToPlay": len(plan["missingBundles"]) == 0,
+                "downloadedBytes": disk.get("downloadedBytes", 0),
+            }
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def launch_story_live(self, payload: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            if self._busy:
+                return {"ok": False, "error": "Another operation is already running."}
+            self._busy = True
+            self._cancel_event.clear()
+        try:
+            self.catalog.load()
+            req = dict(payload or {})
+            req["mode"] = "live"
+            res = run_story_session(
+                req,
+                self.story_catalog,
+                on_progress=self._emit_progress,
+                cancel_event=self._cancel_event,
+                proc_holder=self._story_procs,
+            )
+            return res
+        except Exception as exc:
+            self._emit_progress({"stage": "error", "percent": 0, "message": str(exc)})
+            return {"ok": False, "error": str(exc)}
+        finally:
+            with self._lock:
+                self._busy = False
+
+    def export_story_mp4(self, payload: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            if self._busy:
+                return {"ok": False, "error": "Another operation is already running."}
+            self._busy = True
+            self._cancel_event.clear()
+        try:
+            self.catalog.load()
+            req = dict(payload or {})
+            req["mode"] = "render"
+            res = run_story_session(
+                req,
+                self.story_catalog,
+                on_progress=self._emit_progress,
+                cancel_event=self._cancel_event,
+                proc_holder=self._story_procs,
+            )
             res["renders"] = list_renders()
             return res
         except Exception as exc:

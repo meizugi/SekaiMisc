@@ -12,10 +12,22 @@ from .config import ABCACHE_PATH, BUNDLES_DIR, DATA_DIR
 
 CACHE_MAGIC = b"SSSKCACHE"
 SLIM_CACHE_PATH = DATA_DIR / "abcache_slim.msgpack"
-SLIM_CACHE_VERSION = 2
+SLIM_CACHE_VERSION = 4
 
-# Root prefixes needed by the 3DMV player/renderer (plus any transitive deps they reference)
-RELEVANT_PREFIXES = ("live_pv/", "music/", "shader/")
+# Root prefixes needed by 3DMV, Gacha, and Story Reader (plus any transitive deps they reference)
+RELEVANT_PREFIXES = (
+    "live_pv/",
+    "music/",
+    "shader/",
+    "scenario/",
+    "live2d/",
+    "event_story/",
+    "unit_story/",
+    "sound/scenario/",
+    "sound/card_scenario/",
+    "character/scenario_data",
+    "character/member/",
+)
 
 
 def scan_local_bundles(root: Path = BUNDLES_DIR) -> set[str]:

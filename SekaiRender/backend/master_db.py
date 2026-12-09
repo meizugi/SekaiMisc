@@ -25,6 +25,17 @@ MASTER_FILES = [
     "costume3dModelDefaultHairs.json",
 ]
 
+# Story Reader master DB tables (loaded lazily by Story mode so 3DMV-only startup stays lightweight)
+STORY_MASTER_FILES = [
+    "character2ds.json",
+    "events.json",
+    "eventStories.json",
+    "unitStories.json",
+    "specialStories.json",
+    "cardEpisodes.json",
+    "cards.json",
+]
+
 
 def download_master_file(fn: str) -> Path:
     """Atomically download and JSON-validate a single master DB file."""
@@ -41,6 +52,15 @@ def download_master_file(fn: str) -> Path:
 def ensure_master_db(force: bool = False) -> None:
     MASTER_DIR.mkdir(parents=True, exist_ok=True)
     for fn in MASTER_FILES:
+        dst = MASTER_DIR / fn
+        if force or not dst.is_file() or dst.stat().st_size == 0:
+            download_master_file(fn)
+
+
+def ensure_story_master_db(force: bool = False) -> None:
+    """Ensure all Story Reader JP master JSON tables exist locally and are valid JSON."""
+    MASTER_DIR.mkdir(parents=True, exist_ok=True)
+    for fn in STORY_MASTER_FILES:
         dst = MASTER_DIR / fn
         if force or not dst.is_file() or dst.stat().st_size == 0:
             download_master_file(fn)

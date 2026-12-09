@@ -68,6 +68,10 @@
     if (gSpec) {
       gSpec.textContent = [`${h || "1080"}p`, `${state.settings.fps || 60} fps`, `CRF ${state.settings.crf || 18}`].join(" · ");
     }
+    const sSpec = $("storyExportSpecSummary");
+    if (sSpec) {
+      sSpec.textContent = [`${h || "1080"}p`, `${state.settings.fps || 60} fps`, `CRF ${state.settings.crf || 18}`].join(" · ");
+    }
   }
 
   function openSettingsModal() {

@@ -181,10 +181,11 @@
   }
 
   function setAppMode(mode, closePicker = true) {
-    const target = mode === "gacha" ? "gacha" : "3dmv";
+    const target = mode === "gacha" ? "gacha" : mode === "story" ? "story" : "3dmv";
     state.appMode = target;
+    $("gachaView").classList.toggle("hidden", target !== "gacha");
+    if ($("storyView")) $("storyView").classList.toggle("hidden", target !== "story");
     if (target === "3dmv") {
-      $("gachaView").classList.add("hidden");
       if (state.mvStep === "stage" && state.currentMv) {
         $("mvBrowserView").classList.add("hidden");
         $("mvStageView").classList.remove("hidden");
@@ -197,12 +198,12 @@
     } else {
       $("mvBrowserView").classList.add("hidden");
       $("mvStageView").classList.add("hidden");
-      $("gachaView").classList.remove("hidden");
     }
     for (const btn of document.querySelectorAll("#modeSwitchGroup .mode-tab")) {
       btn.classList.toggle("active", btn.dataset.appMode === target);
     }
-    $("btnWatchLive").textContent = target === "gacha" ? "Watch Gacha 3D" : "Watch Live 3D";
+    $("btnWatchLive").textContent =
+      target === "gacha" ? "Watch Gacha 3D" : target === "story" ? "Read Live Story" : "Watch Live 3D";
     setBusy(state.busy);
     if (closePicker) {
       $("modePickerModal").classList.add("hidden");
@@ -210,6 +211,9 @@
     if (target === "gacha") {
       renderOrbGrid();
       refreshGachaAssetCheck().catch(() => {});
+    } else if (target === "story" && !state.story.loadedOnce) {
+      state.story.loadedOnce = true;
+      S.loadStories?.("event", "");
     }
     if (S.refreshRenders) S.refreshRenders(true);
   }

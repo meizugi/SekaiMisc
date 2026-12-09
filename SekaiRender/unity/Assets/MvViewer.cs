@@ -272,6 +272,15 @@ public partial class MvViewer : MonoBehaviour
             return;
         }
 
+        if (string.Equals(_cfg.appMode, "story", StringComparison.OrdinalIgnoreCase))
+        {
+            Debug.Log("[MvViewer] Dispatching to StoryViewer (appMode=story)");
+            var storyGo = new GameObject("StoryViewer");
+            storyGo.AddComponent<StoryViewer>();
+            enabled = false;
+            return;
+        }
+
         _renderMode = string.Equals(_cfg.mode, "render", StringComparison.OrdinalIgnoreCase);
         _showHud = !_renderMode;
         Application.runInBackground = true;

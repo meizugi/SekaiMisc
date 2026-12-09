@@ -133,4 +133,97 @@ public static class BuildMvScene
             EditorApplication.Exit(summary.result == BuildResult.Succeeded ? 0 : 1);
         }
     }
+
+    [MenuItem("Sekai 3DMV/Verify Story Reader Prereqs")]
+    public static void VerifyStoryPrereqs()
+    {
+        bool ok = true;
+        try
+        {
+            uint ver = Live2D.Cubism.Core.Unmanaged.CubismCoreDll.GetVersion();
+            uint mocVer = Live2D.Cubism.Core.Unmanaged.CubismCoreDll.GetLatestMocVersion();
+            Debug.Log($"[StoryPrereqs] Live2DCubismCore OK: version=0x{ver:X8} ({(ver >> 24) & 0xFF}.{(ver >> 16) & 0xFF}.{ver & 0xFFFF}), latestMocVersion={mocVer}");
+        }
+        catch (Exception ex)
+        {
+            Debug.LogError($"[StoryPrereqs] Live2DCubismCore FAILED: {ex}");
+            ok = false;
+        }
+
+        var fontDb = Resources.Load<Font>("font/fot-rodinntlgpro-db");
+        var fontEb = Resources.Load<Font>("font/fot-rodinntlgpro-eb");
+        Debug.Log($"[StoryPrereqs] Fonts: db={(fontDb != null ? fontDb.name : "NULL")}, eb={(fontEb != null ? fontEb.name : "NULL")}");
+        if (fontDb == null || fontEb == null) ok = false;
+
+        string probeDir = Environment.GetEnvironmentVariable("SEKAI_STORY_PROBE_DIR");
+        if (!string.IsNullOrEmpty(probeDir) && Directory.Exists(probeDir))
+        {
+            string scenPath = Path.Combine(probeDir, "event_story", "event_addcolor_2026", "scenario");
+            if (File.Exists(scenPath))
+            {
+                var ab = AssetBundle.LoadFromFile(scenPath);
+                try
+                {
+                    var scenes = ab != null ? ab.LoadAllAssets<Sekai.ScenarioSceneData>() : Array.Empty<Sekai.ScenarioSceneData>();
+                    int firstSnips = (scenes.Length > 0 && scenes[0].Snippets != null) ? scenes[0].Snippets.Length : 0;
+                    int firstTalks = (scenes.Length > 0 && scenes[0].TalkData != null) ? scenes[0].TalkData.Length : 0;
+                    Debug.Log($"[StoryPrereqs] ScenarioSceneData bundle OK: episodes={scenes.Length}, first={((scenes.Length > 0) ? scenes[0].ScenarioId : "none")}, snippets={firstSnips}, talks={firstTalks}");
+                    if (scenes.Length == 0 || firstSnips == 0) ok = false;
+                }
+                finally { if (ab != null) ab.Unload(true); }
+            }
+
+            string l2dPath = Path.Combine(probeDir, "live2d", "model", "v2_18mafuyu_casual");
+            if (File.Exists(l2dPath))
+            {
+                var ab = AssetBundle.LoadFromFile(l2dPath);
+                try
+                {
+                    var buildData = ab != null ? ab.LoadAllAssets<Sekai.Live2D.Live2DBuildModelData>() : Array.Empty<Sekai.Live2D.Live2DBuildModelData>();
+                    var texts = ab != null ? ab.LoadAllAssets<TextAsset>() : Array.Empty<TextAsset>();
+                    var texs = ab != null ? ab.LoadAllAssets<Texture2D>() : Array.Empty<Texture2D>();
+                    TextAsset mocAsset = null;
+                    foreach (var ta in texts)
+                    {
+                        if (ta.name.EndsWith(".moc3", StringComparison.OrdinalIgnoreCase) || (ta.bytes != null && ta.bytes.Length > 4 && ta.bytes[0] == 'M' && ta.bytes[1] == 'O' && ta.bytes[2] == 'C' && ta.bytes[3] == '3'))
+                        {
+                            mocAsset = ta;
+                            break;
+                        }
+                    }
+                    int paramCount = -1, partCount = -1, drawCount = -1;
+                    if (mocAsset != null)
+                    {
+                        var moc = Live2D.Cubism.Core.CubismMoc.CreateFrom(mocAsset.bytes);
+                        if (moc != null)
+                        {
+                            var unMoc = moc.AcquireUnmanagedMoc();
+                            if (unMoc != null)
+                            {
+                                var unModel = Live2D.Cubism.Core.Unmanaged.CubismUnmanagedModel.FromMoc(unMoc);
+                                if (unModel != null)
+                                {
+                                    paramCount = unModel.Parameters.Count;
+                                    partCount = unModel.Parts.Count;
+                                    drawCount = unModel.Drawables.Count;
+                                    unModel.Release();
+                                }
+                                moc.ReleaseUnmanagedMoc();
+                            }
+                            UnityEngine.Object.DestroyImmediate(moc);
+                        }
+                    }
+                    Debug.Log($"[StoryPrereqs] Live2D bundle OK: buildData={buildData.Length}, texs={texs.Length}, mocAsset={(mocAsset != null ? mocAsset.name : "NULL")}, instantiated params={paramCount}, parts={partCount}, drawables={drawCount}");
+                    if (buildData.Length == 0 || paramCount <= 0 || drawCount <= 0) ok = false;
+                }
+                finally { if (ab != null) ab.Unload(true); }
+            }
+        }
+
+        Debug.Log($"[StoryPrereqs] RESULT: {(ok ? "PASS" : "FAIL")}");
+        if (Application.isBatchMode)
+        {
+            EditorApplication.Exit(ok ? 0 : 1);
+        }
+    }
 }

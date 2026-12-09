@@ -170,3 +170,10 @@ Sekai.Live2D.ScenarioModelView
 Sekai.Live2D.TitleModel
 Sekai.Live2D.TitleModelView
 Sekai.Live2D.UIModelView
+Sekai.SoundBundleBuildData
+Sekai.AtlasImage
+Sekai.UI.CustomImage
+Sekai.UI.CustomTextMesh
+Sekai.UI.CustomButton
+UiEffect.GradientAlpha
+CP.ClickDetector
