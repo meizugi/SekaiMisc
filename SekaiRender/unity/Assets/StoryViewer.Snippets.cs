@@ -162,7 +162,7 @@ public partial class StoryViewer
         bool pausedByOverlay = !_renderMode && (_logOpen || _menuDrawerOpen);
         if (pausedByOverlay)
         {
-            UpdateAllActors(dt * 0.25f);
+            UpdateAllActors(dt * 0.25f, dt * 0.25f);
             return;
         }
 
@@ -347,8 +347,8 @@ public partial class StoryViewer
                 _storyFinished = true;
         }
 
-        // Update all Live2D models (PlayableGraph, blinking, breathing, lip-sync, mesh update)
-        UpdateAllActors(dt);
+        // Update all Live2D models (animDt keeps fades/moves/motions locked in sync during Fast Forward & Skip)
+        UpdateAllActors(dt, effDt);
         UpdateNextPromptPulse(dt);
     }
 
@@ -563,23 +563,36 @@ public partial class StoryViewer
                 Vector3 fromPos = SideToWorldPosition(sideFrom, ld.SideFromOffsetX, actor.PosTarget.z > 0.1f ? actor.PosTarget.z : 4f);
                 Vector3 toPos = SideToWorldPosition(sideTo, ld.SideToOffsetX, actor.PosTarget.z > 0.1f ? actor.PosTarget.z : 4f);
                 bool slides = (fromPos - toPos).sqrMagnitude > 0.001f;
-                float fadeDur = slides ? moveDur : 0.22f;
+                // Exact Project SEKAI ScenarioPlayer.AppearCharacter: FadeOpacity(1f, 0.1f), or 0.2f move if already visible
+                float actionDur;
+                if (actor.Visible && actor.Alpha > 0.5f && !slides)
+                {
+                    actionDur = 0.20f;
+                    actor.PosStart = actor.PosCurrent;
+                    actor.PosTarget = toPos;
+                    actor.MoveElapsed = 0f;
+                    actor.MoveDuration = (actor.PosCurrent - toPos).sqrMagnitude > 0.001f ? actionDur : 0.001f;
+                }
+                else
+                {
+                    actionDur = slides ? moveDur : 0.10f;
+                    actor.PosStart = fromPos;
+                    actor.PosCurrent = fromPos;
+                    actor.PosTarget = toPos;
+                    actor.MoveElapsed = 0f;
+                    actor.MoveDuration = slides ? moveDur : 0.001f;
+                }
 
                 actor.CurrentSide = sideTo;
                 actor.OffsetX = ld.SideToOffsetX;
-                actor.PosStart = fromPos;
-                actor.PosCurrent = fromPos;
-                actor.PosTarget = toPos;
-                actor.MoveElapsed = 0f;
-                actor.MoveDuration = slides ? moveDur : 0.001f;
                 actor.ScaleCurrent = actor.ScaleTarget = CurrentModeActorScale();
                 actor.Visible = true;
                 actor.TargetAlpha = 1f;
-                actor.AlphaSpeed = 1f / fadeDur;
+                actor.AlphaSpeed = 1f / 0.10f;
                 actor.Root.SetActive(true);
                 ApplyDepthType(actor, ld.DepthType);
                 PlayActorMotion(actor, ld.MotionName, ld.FacialName);
-                return fadeDur;
+                return actionDur;
             }
             case ScenarioSnippetCharacterLayout.ActionType.Move:
             {
@@ -598,7 +611,8 @@ public partial class StoryViewer
             case ScenarioSnippetCharacterLayout.ActionType.Hide:
             {
                 bool slides = ld.SideTo != ScenarioCharacterLayout.Side.None && ld.SideTo != actor.CurrentSide;
-                float fadeDur = slides ? moveDur : 0.22f;
+                // Exact Project SEKAI ScenarioPlayer.HideCharacter: FadeOpacity(0f, 0.1f)
+                float fadeDur = slides ? moveDur : 0.10f;
                 if (slides)
                 {
                     actor.PosStart = actor.PosCurrent;

@@ -549,6 +549,8 @@ public partial class StoryViewer
 
         if (listViewTr != null && contentTr != null)
         {
+            if (viewportTr != null && viewportTr.GetComponent<RectMask2D>() == null)
+                viewportTr.gameObject.AddComponent<RectMask2D>();
             _logContentContainer = contentTr.GetComponent<RectTransform>();
             var vlg = contentTr.gameObject.GetComponent<VerticalLayoutGroup>() ?? contentTr.gameObject.AddComponent<VerticalLayoutGroup>();
             vlg.padding = new RectOffset(0, 0, 28, 36);

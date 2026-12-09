@@ -554,7 +554,7 @@ public partial class StoryViewer
         return new Vector3(s, s, 1f);
     }
 
-    private void UpdateAllActors(float dt)
+    private void UpdateAllActors(float dt, float animDt)
     {
         float voiceMouthTarget = SampleActiveVoiceMouthOpening();
         Color ambientChar = GetAmbientCharacterTint();
@@ -566,7 +566,7 @@ public partial class StoryViewer
 
             if (Mathf.Abs(a.Alpha - a.TargetAlpha) > 0.001f)
             {
-                a.Alpha = Mathf.MoveTowards(a.Alpha, a.TargetAlpha, a.AlphaSpeed * dt);
+                a.Alpha = Mathf.MoveTowards(a.Alpha, a.TargetAlpha, a.AlphaSpeed * animDt);
             }
             bool shouldBeActive = a.Alpha > 0.002f || a.TargetAlpha > 0.002f;
             if (a.Root.activeSelf != shouldBeActive)
@@ -575,7 +575,7 @@ public partial class StoryViewer
 
             if (a.MoveElapsed < a.MoveDuration)
             {
-                a.MoveElapsed = Mathf.Min(a.MoveDuration, a.MoveElapsed + dt);
+                a.MoveElapsed = Mathf.Min(a.MoveDuration, a.MoveElapsed + animDt);
                 float t = a.MoveDuration > 0.0001f ? (a.MoveElapsed / a.MoveDuration) : 1f;
                 float ease = 1f - Mathf.Pow(1f - t, 3f);
                 a.PosCurrent = Vector3.Lerp(a.PosStart, a.PosTarget, ease);
@@ -585,7 +585,7 @@ public partial class StoryViewer
                 a.PosCurrent = a.PosTarget;
             }
 
-            a.ScaleCurrent = Vector3.Lerp(a.ScaleCurrent, a.ScaleTarget, Mathf.Min(1f, dt * 8f));
+            a.ScaleCurrent = Vector3.Lerp(a.ScaleCurrent, a.ScaleTarget, Mathf.Min(1f, animDt * 10f));
 
             Vector3 shakeOff = Vector3.zero;
             if (a.ShakeXTimer > 0f)
@@ -606,17 +606,17 @@ public partial class StoryViewer
             {
                 if (a.HasBodyClip && a.BodyBlend < 1f)
                 {
-                    a.BodyBlend = Mathf.Min(1f, a.BodyBlend + a.BodyBlendSpeed * dt);
+                    a.BodyBlend = Mathf.Min(1f, a.BodyBlend + a.BodyBlendSpeed * animDt);
                     a.BodyMixer.SetInputWeight(0, 1f - a.BodyBlend);
                     a.BodyMixer.SetInputWeight(1, a.BodyBlend);
                 }
                 if (a.HasFaceClip && a.FaceBlend < 1f)
                 {
-                    a.FaceBlend = Mathf.Min(1f, a.FaceBlend + a.FaceBlendSpeed * dt);
+                    a.FaceBlend = Mathf.Min(1f, a.FaceBlend + a.FaceBlendSpeed * animDt);
                     a.FaceMixer.SetInputWeight(0, 1f - a.FaceBlend);
                     a.FaceMixer.SetInputWeight(1, a.FaceBlend);
                 }
-                a.Graph.Evaluate(dt);
+                a.Graph.Evaluate(animDt);
             }
 
             if (a.ParamBreath != null)

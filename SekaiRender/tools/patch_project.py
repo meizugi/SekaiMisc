@@ -799,6 +799,45 @@ namespace Sekai.Core
         else:
             print("  [ok] UiEffectListPool.cs (already patched)")
 
+    # 27. Implement remaining Live2D CubismSortingModeExtensionMethods & CharacterScenarioData constructor stubs
+    csm_ext = scripts / "Assembly-CSharp" / "Live2D.Cubism.Rendering" / "CubismSortingModeExtensionMethods.cs"
+    if csm_ext.is_file():
+        csm_src = csm_ext.read_text(encoding="utf-8", errors="replace")
+        if "throw null;" in csm_src:
+            if not dry_run:
+                csm_ext.write_text(
+                    "namespace Live2D.Cubism.Rendering\n"
+                    "{\n"
+                    "\tpublic static class CubismSortingModeExtensionMethods\n"
+                    "\t{\n"
+                    "\t\tpublic static bool SortByDepth(this CubismSortingMode self)\n"
+                    "\t\t{\n"
+                    "\t\t\treturn self == CubismSortingMode.BackToFrontZ || self == CubismSortingMode.FrontToBackZ;\n"
+                    "\t\t}\n\n"
+                    "\t\tpublic static bool SortByOrder(this CubismSortingMode self)\n"
+                    "\t\t{\n"
+                    "\t\t\treturn self == CubismSortingMode.BackToFrontOrder || self == CubismSortingMode.FrontToBackOrder;\n"
+                    "\t\t}\n"
+                    "\t}\n"
+                    "}\n",
+                    encoding="utf-8",
+                )
+            print("  [patch] CubismSortingModeExtensionMethods.cs")
+        else:
+            print("  [ok] CubismSortingModeExtensionMethods.cs (already patched)")
+
+    csd_cs = scripts / "Assembly-CSharp" / "Sekai" / "CharacterScenarioData.cs"
+    if csd_cs.is_file():
+        patch_file(
+            csd_cs,
+            [(
+                "public CharacterScenarioData()\n\t\t{\n\t\t\tthrow null;\n\t\t}",
+                "public CharacterScenarioData() { }",
+            )],
+            dry_run,
+            "CharacterScenarioData.cs",
+        )
+
     if _PATCH_WARNINGS:
         print(f"Done with {len(_PATCH_WARNINGS)} patch warning(s):")
         for w in _PATCH_WARNINGS:
