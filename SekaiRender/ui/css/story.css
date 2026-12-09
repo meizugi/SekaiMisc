@@ -421,31 +421,41 @@
   display: block;
 }
 
-.story-rarity-pill {
-  font-family: var(--font-mono);
-  font-size: 10px;
-  font-weight: 700;
-  padding: 2px 7px;
-  border-radius: 4px;
-  color: #fff;
-  background: rgba(15, 23, 42, 0.8);
-  backdrop-filter: blur(4px);
+.story-rarity-icons {
+  display: inline-flex;
+  align-items: center;
+  gap: 0;
+  filter: drop-shadow(0 1px 3px rgba(15, 23, 42, 0.72));
 }
 
-.story-rarity-pill.is-r4 {
-  background: linear-gradient(135deg, #ec4899, #8b5cf6, #06b6d4);
+.story-rarity-icon {
+  width: 21px;
+  height: 21px;
+  object-fit: contain;
+  display: block;
+  margin-right: -2px;
 }
 
-.story-rarity-pill.is-bd {
-  background: linear-gradient(135deg, #f43f5e, #fb7185);
+.story-rarity-icon:last-child {
+  margin-right: 0;
 }
 
-.story-rarity-pill.is-r3 {
-  background: linear-gradient(135deg, #d97706, #f59e0b);
+.story-rarity-icon.is-birthday {
+  width: 25px;
+  height: 25px;
 }
 
-.story-rarity-pill.is-r2 {
-  background: #2563eb;
+.story-rarity-filter-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.story-filter-rarity-icon {
+  width: 14px;
+  height: 14px;
+  object-fit: contain;
+  display: block;
 }
 
 /* Area Location Cards (Option B: clean full-bleed 16:9 location background) */

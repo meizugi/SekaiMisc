@@ -65,8 +65,8 @@
           : kind === "card_art"
             ? cardArtThumbUrl
             : areaBgThumbUrl;
-      // Stream in progressive chunks of 12 so the top visible rows appear quickly instead of waiting on all cards
-      const chunkSize = 12;
+      // Stream in progressive chunks of 24 (in-process keep-alive downloader fetches 24 tiny bundles in ~0.4s)
+      const chunkSize = 24;
       for (let i = 0; i < allPending.length; i += chunkSize) {
         const batch = allPending.slice(i, i + chunkSize);
         try {
@@ -85,7 +85,7 @@
           // ignore offline miss
         }
       }
-    }, 80);
+    }, 40);
   }
 
   function applyStoryStepVisibility() {
@@ -387,12 +387,18 @@
     }
   }
 
-  function rarityBadgeClass(rarity) {
-    if (rarity === "rarity_4") return "is-r4";
-    if (rarity === "rarity_birthday") return "is-bd";
-    if (rarity === "rarity_3") return "is-r3";
-    if (rarity === "rarity_2") return "is-r2";
-    return "";
+  function renderRarityIconsHtml(rarity) {
+    if (rarity === "rarity_birthday") {
+      return `<span class="story-rarity-icons is-birthday" title="Birthday"><img class="story-rarity-icon is-birthday" src="assets/rarity/birthday.webp" alt="Birthday" /></span>`;
+    }
+    const countMap = { rarity_4: 4, rarity_3: 3, rarity_2: 2, rarity_1: 1 };
+    const n = countMap[rarity] || 0;
+    if (n <= 0) return "";
+    const stars = Array.from(
+      { length: n },
+      () => `<img class="story-rarity-icon" src="assets/rarity/star_normal.webp" alt="" />`
+    ).join("");
+    return `<span class="story-rarity-icons" title="${n}★">${stars}</span>`;
   }
 
   function renderCardBrowser() {
@@ -412,12 +418,12 @@
       const card = document.createElement("button");
       card.type = "button";
       card.className = "story-banner-card";
-      const rCls = rarityBadgeClass(grp.rarity);
+      const rarityIconsHtml = renderRarityIconsHtml(grp.rarity);
       card.innerHTML = `
         <div class="story-card-art-wrap">
           <img class="story-card-art-img" loading="lazy" alt="" />
           <div class="mv-card-badges">
-            <span class="story-rarity-pill ${rCls}">${grp.rarityLabel || ""}</span>
+            ${rarityIconsHtml}
           </div>
         </div>
         <div class="mv-card-body">

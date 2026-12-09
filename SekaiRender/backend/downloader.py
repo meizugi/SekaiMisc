@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import os
-import re
 import subprocess
 import sys
 import threading
 import time
 from typing import Callable
 
+from requests.adapters import HTTPAdapter
 from sssekai.abcache import AbCache, AbCacheConfig
+from sssekai.abcache.fs import AbCacheFilesystem
 
 from .audio_decoder import decode_vocal_bundle_to_wav
 from .config import (
@@ -25,6 +27,63 @@ from .config import (
 
 ProgressCallback = Callable[[dict], None]
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+
+_ABCACHE_LOCK = threading.Lock()
+_CACHED_ABCACHE_SIG: tuple[int, int] = (0, 0)
+_CACHED_ABCACHE: AbCache | None = None
+_CACHED_FS: AbCacheFilesystem | None = None
+
+
+def _invalidate_cached_abcache() -> None:
+    global _CACHED_ABCACHE_SIG, _CACHED_ABCACHE, _CACHED_FS
+    with _ABCACHE_LOCK:
+        if _CACHED_ABCACHE is not None:
+            try:
+                _CACHED_ABCACHE.close()
+            except Exception:
+                pass
+        _CACHED_ABCACHE_SIG = (0, 0)
+        _CACHED_ABCACHE = None
+        _CACHED_FS = None
+
+
+def _get_cached_abcache_fs(force_reload: bool = False) -> tuple[AbCache, AbCacheFilesystem]:
+    """Return a cached in-process AbCache + AbCacheFilesystem with a persistent keep-alive pool."""
+    global _CACHED_ABCACHE_SIG, _CACHED_ABCACHE, _CACHED_FS
+    st = ABCACHE_PATH.stat()
+    sig = (st.st_size, st.st_mtime_ns)
+    with _ABCACHE_LOCK:
+        if not force_reload and _CACHED_ABCACHE is not None and _CACHED_FS is not None and _CACHED_ABCACHE_SIG == sig:
+            return _CACHED_ABCACHE, _CACHED_FS
+        if _CACHED_ABCACHE is not None:
+            try:
+                _CACHED_ABCACHE.close()
+            except Exception:
+                pass
+        with open(ABCACHE_PATH, "rb") as f:
+            ab = AbCache.from_file(f)
+        adapter = HTTPAdapter(pool_connections=32, pool_maxsize=32, max_retries=1)
+        ab.mount("https://", adapter)
+        ab.mount("http://", adapter)
+        fs = AbCacheFilesystem(cache_obj=ab)
+        _CACHED_ABCACHE = ab
+        _CACHED_FS = fs
+        _CACHED_ABCACHE_SIG = sig
+        return ab, fs
+
+
+def warm_abcache_downloader_async() -> None:
+    """Pre-load abcache.db on a background thread so the first thumbnail or story download has 0ms startup lag."""
+    if not ABCACHE_PATH.is_file():
+        return
+
+    def _run() -> None:
+        try:
+            _get_cached_abcache_fs(force_reload=False)
+        except Exception:
+            pass
+
+    threading.Thread(target=_run, name="abcache-warm", daemon=True).start()
 
 
 def _python_exe() -> str:
@@ -102,6 +161,7 @@ def refresh_abcache_signatures() -> bool:
             with open(tmp_path, "wb") as f:
                 cache.save(f)
             tmp_path.replace(ABCACHE_PATH)
+            _invalidate_cached_abcache()
             return True
         except Exception:
             if attempt == 0:
@@ -143,63 +203,21 @@ def refresh_abcache(on_progress: ProgressCallback | None = None) -> dict:
     res = subprocess.run(cmd, capture_output=True, text=True, creationflags=_NO_WINDOW)
     if res.returncode != 0:
         raise RuntimeError(f"sssekai abcache refresh failed (rc={res.returncode}): {(res.stderr or res.stdout)[-500:]}")
+    _invalidate_cached_abcache()
     if on_progress:
         on_progress({"stage": "abcache", "percent": 100, "message": "Bundle index refreshed."})
     return {"ok": True, "path": str(ABCACHE_PATH), "assetHost": asset_host}
 
 
-def _run_with_stall_watchdog(
-    proc: subprocess.Popen,
-    last_activity: list[float],
-    count_present: Callable[[], int],
-    stall_timeout_sec: float,
-    cancel_event: threading.Event | None,
-    poll_interval_sec: float = 1.5,
-) -> tuple[threading.Event, list[bool]]:
-    """Background watchdog that terminates `proc` on cancel or prolonged CDN inactivity."""
-    stop_flag = threading.Event()
-    stalled = [False]
-
-    def _watch() -> None:
-        last_count = count_present()
-        while not stop_flag.wait(poll_interval_sec):
-            if proc.poll() is not None:
-                return
-            if cancel_event and cancel_event.is_set():
-                try:
-                    proc.terminate()
-                except OSError:
-                    pass
-                return
-            cur_count = count_present()
-            if cur_count != last_count:
-                last_count = cur_count
-                last_activity[0] = time.monotonic()
-            elif time.monotonic() - last_activity[0] >= stall_timeout_sec:
-                stalled[0] = True
-                try:
-                    proc.terminate()
-                    proc.wait(timeout=3.0)
-                except Exception:
-                    try:
-                        proc.kill()
-                    except OSError:
-                        pass
-                return
-
-    t = threading.Thread(target=_watch, name="sssekai-stall-watchdog", daemon=True)
-    t.start()
-    return stop_flag, stalled
-
-
 def download_bundles(
     bundle_names: list[str],
     on_progress: ProgressCallback | None = None,
-    workers: int = 8,
+    workers: int = 12,
     cancel_event: threading.Event | None = None,
     stall_timeout_sec: float = 60.0,
 ) -> dict:
-    """Download missing bundles into data/bundles using sssekai abcache (auto-refreshes expired CDN cookies)."""
+    """Download missing bundles into data/bundles using an in-process keep-alive AbCache pool
+    (zero subprocess spawns, O(1) bundle lookup, and automatic expired CDN cookie refresh)."""
     ensure_dirs()
     missing = sorted({b for b in bundle_names if b and not (BUNDLES_DIR / b).is_file()})
     if not missing:
@@ -210,130 +228,130 @@ def download_bundles(
     if not ABCACHE_PATH.is_file():
         refresh_abcache(on_progress)
 
-    batch_size = 80
     total_missing = len(missing)
-    done_so_far = 0
+    done_count = 0
+    done_lock = threading.Lock()
     cookie_refreshed = False
+    active_batch = list(missing)
+    max_attempts = 4
+    last_errors: list[str] = []
 
-    for i in range(0, total_missing, batch_size):
+    for attempt in range(1, max_attempts + 1):
         if cancel_event and cancel_event.is_set():
-            return {"ok": False, "cancelled": True, "downloaded": done_so_far}
+            return {"ok": False, "cancelled": True, "downloaded": done_count}
 
-        batch = missing[i : i + batch_size]
-        active_batch = list(batch)
-        attempts = 0
-        max_attempts = 4
-        while True:
-            attempts += 1
-            pattern = "^(" + "|".join(re.escape(b) for b in active_batch) + ")$"
-            cmd = _sssekai_cmd(
-                "abcache",
-                "--db",
-                str(ABCACHE_PATH),
-                "--no-update",
-                "--download-dir",
-                str(BUNDLES_DIR),
-                "--download-filter",
-                pattern,
-                "--download-workers",
-                str(workers),
-                "--download-no-overwrite",
+        try:
+            _ab, fs = _get_cached_abcache_fs(force_reload=(attempt > 1))
+        except Exception as exc:
+            last_errors.append(f"abcache load error: {exc}")
+            if attempt < max_attempts:
+                refresh_abcache(on_progress)
+                continue
+            raise RuntimeError(f"Failed to load abcache.db: {exc}") from exc
+
+        if on_progress:
+            pct = int(done_count * 100 / max(1, total_missing))
+            retry_tag = f" [retry {attempt}/{max_attempts}]" if attempt > 1 else ""
+            on_progress(
+                {
+                    "stage": "download",
+                    "percent": pct,
+                    "message": f"Downloading {len(active_batch)} bundle(s){retry_tag}...",
+                }
             )
+
+        saw_403 = False
+        failed: list[str] = []
+        attempt_errors: list[str] = []
+        max_workers = max(1, min(int(workers or 12), len(active_batch), 16))
+
+        def _download_one(bname: str) -> tuple[str, bool, str]:
+            if cancel_event and cancel_event.is_set():
+                return bname, False, "cancelled"
+            dst = BUNDLES_DIR / bname
+            if dst.is_file():
+                return bname, True, ""
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            tmp = dst.with_name(f"{dst.name}.tmp.{threading.get_ident()}")
+            try:
+                src = fs.open(bname)
+                with open(tmp, "wb") as out_f:
+                    while True:
+                        if cancel_event and cancel_event.is_set():
+                            return bname, False, "cancelled"
+                        chunk = src.read(65536)
+                        if not chunk:
+                            break
+                        out_f.write(chunk)
+                tmp.replace(dst)
+                return bname, True, ""
+            except Exception as exc:
+                try:
+                    tmp.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                return bname, False, str(exc)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+            futs = [pool.submit(_download_one, b) for b in active_batch]
+            for fut in concurrent.futures.as_completed(futs):
+                if cancel_event and cancel_event.is_set():
+                    for f in futs:
+                        f.cancel()
+                    return {"ok": False, "cancelled": True, "downloaded": done_count}
+                bname, ok, err = fut.result()
+                if ok:
+                    with done_lock:
+                        done_count += 1
+                        cur_done = done_count
+                    if on_progress:
+                        pct = min(99, int(cur_done * 100 / max(1, total_missing)))
+                        on_progress(
+                            {
+                                "stage": "download",
+                                "percent": pct,
+                                "message": f"Downloading assets ({cur_done}/{total_missing})...",
+                            }
+                        )
+                else:
+                    if err != "cancelled":
+                        failed.append(bname)
+                        if "403" in err or "Forbidden" in err:
+                            saw_403 = True
+                        if len(attempt_errors) < 12:
+                            attempt_errors.append(f"{bname}: {err}")
+
+        still_missing = [b for b in active_batch if not (BUNDLES_DIR / b).is_file()]
+        if not still_missing:
+            break
+
+        last_errors = attempt_errors
+        active_batch = still_missing
+        if attempt < max_attempts:
             if on_progress:
-                pct = int(done_so_far * 100 / max(1, total_missing))
-                retry_tag = f" [retry {attempts}/{max_attempts}]" if attempts > 1 else ""
+                pct = max(5, int(done_count * 100 / max(1, total_missing)))
                 on_progress(
                     {
                         "stage": "download",
                         "percent": pct,
-                        "message": f"Downloading batch {i // batch_size + 1}/{(total_missing + batch_size - 1) // batch_size} ({len(active_batch)} bundles){retry_tag}...",
+                        "message": f"CDN hiccup ({len(still_missing)} left) - retrying ({attempt + 1}/{max_attempts})...",
                     }
                 )
+            time.sleep(0.8 * attempt)
+            if not cookie_refreshed or saw_403:
+                cookie_refreshed = True
+                if not refresh_abcache_signatures() and attempt >= 2:
+                    try:
+                        refresh_abcache(on_progress)
+                    except Exception:
+                        pass
+            continue
 
-            proc = subprocess.Popen(
-                cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                creationflags=_NO_WINDOW,
-            )
-            tail_lines: list[str] = []
-            saw_403 = False
-            last_activity = [time.monotonic()]
-            stop_watch, stalled = _run_with_stall_watchdog(
-                proc,
-                last_activity,
-                count_present=lambda: sum(1 for b in active_batch if (BUNDLES_DIR / b).is_file()),
-                stall_timeout_sec=stall_timeout_sec,
-                cancel_event=cancel_event,
-            )
-            assert proc.stdout is not None
-            try:
-                for line in proc.stdout:
-                    last_activity[0] = time.monotonic()
-                    if cancel_event and cancel_event.is_set():
-                        proc.terminate()
-                        return {"ok": False, "cancelled": True, "downloaded": done_so_far}
-                    s = line.strip()
-                    if s:
-                        if "403" in s or "Forbidden" in s:
-                            saw_403 = True
-                        tail_lines.append(s)
-                        if len(tail_lines) > 35:
-                            tail_lines.pop(0)
-                        m = re.search(r"(\d{1,3})%\|", s)
-                        if m and on_progress:
-                            batch_pct = int(m.group(1))
-                            overall = int((done_so_far + len(batch) * batch_pct / 100.0) * 100 / max(1, total_missing))
-                            on_progress(
-                                {
-                                    "stage": "download",
-                                    "percent": min(99, overall),
-                                    "message": f"Downloading assets ({overall}%)...",
-                                }
-                            )
-            finally:
-                stop_watch.set()
-
-            rc = proc.wait()
-            if cancel_event and cancel_event.is_set():
-                return {"ok": False, "cancelled": True, "downloaded": done_so_far}
-            still_missing = [b for b in batch if not (BUNDLES_DIR / b).is_file()]
-            if rc == 0 and not still_missing:
-                break
-
-            active_batch = still_missing or active_batch
-            if attempts < max_attempts:
-                reason = "CDN stall detected" if stalled[0] else "CDN hiccup"
-                if on_progress:
-                    on_progress(
-                        {
-                            "stage": "download",
-                            "percent": max(5, int(done_so_far * 100 / max(1, total_missing))),
-                            "message": f"{reason} ({len(still_missing)} left) - retrying ({attempts + 1}/{max_attempts})...",
-                        }
-                    )
-                time.sleep(1.5 * attempts)
-                if not cookie_refreshed or saw_403:
-                    cookie_refreshed = True
-                    if not refresh_abcache_signatures() and attempts >= 2:
-                        try:
-                            refresh_abcache(on_progress)
-                        except Exception:
-                            pass
-                continue
-
-            if stalled[0]:
-                tail_lines.append(f"Inactivity stall watchdog triggered after {stall_timeout_sec:.0f}s with no progress.")
-            _log_download_error(batch, rc, still_missing, tail_lines)
-            summary = _extract_readable_error(tail_lines)
-            raise RuntimeError(
-                f"Download failed (rc={rc}, remaining={len(still_missing)}): {summary} (see data/download_error.log)"
-            )
-
-        done_so_far += len(batch)
+        _log_download_error(missing, 1, still_missing, last_errors)
+        summary = _extract_readable_error(last_errors)
+        raise RuntimeError(
+            f"Download failed (remaining={len(still_missing)}): {summary} (see data/download_error.log)"
+        )
 
     # Decode any newly downloaded music/long/* vocal bundles automatically via vgmstream-cli
     decoded_audio: list[str] = []

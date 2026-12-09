@@ -12,7 +12,7 @@ import UnityPy
 
 from .abcache_index import AbcacheIndex, scan_local_bundles
 from .config import BUNDLES_DIR, MASTER_DIR, UNITY_FALLBACK_VERSION
-from .downloader import download_bundles
+from .downloader import download_bundles, warm_abcache_downloader_async
 from .master_db import ensure_story_master_db
 
 UnityPy.config.FALLBACK_UNITY_VERSION = UNITY_FALLBACK_VERSION
@@ -103,6 +103,7 @@ class StoryCatalog:
         if self._loaded and not force_reload:
             return
         ensure_story_master_db(force=False)
+        warm_abcache_downloader_async()
         if not self.abcache.sizes:
             self.abcache.load(force_rebuild=False)
 

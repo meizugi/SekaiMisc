@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import os
 import subprocess
@@ -85,9 +86,13 @@ def decode_story_audio_bundle(bundle_rel: str, out_dir: Path) -> dict[str, str]:
 
 
 def decode_story_audio_bundles(audio_bundles: list[str], scenario_id: str) -> dict[str, str]:
-    """Decode all voice, BGM, and SE bundles for a story episode into a unified {cueName: wavPath} map."""
-    audio_map: dict[str, str] = {}
+    """Decode all voice, BGM, and SE bundles for a story episode in parallel into a unified {cueName: wavPath} map."""
+    tasks: list[tuple[str, Path]] = []
+    seen: set[str] = set()
     for b in audio_bundles:
+        if not b or b in seen:
+            continue
+        seen.add(b)
         safe = b.replace("/", "__").replace("\\", "__")
         if "/bgm/" in b:
             out_dir = AUDIO_DIR / "story_bgm" / Path(b).name
@@ -95,6 +100,17 @@ def decode_story_audio_bundles(audio_bundles: list[str], scenario_id: str) -> di
             out_dir = AUDIO_DIR / "story_se" / safe
         else:
             out_dir = AUDIO_DIR / "story_voice" / (scenario_id or safe)
-        cues = decode_story_audio_bundle(b, out_dir)
-        audio_map.update(cues)
+        tasks.append((b, out_dir))
+
+    if not tasks:
+        return {}
+
+    audio_map: dict[str, str] = {}
+    workers = max(1, min(6, len(tasks)))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        futs = [pool.submit(decode_story_audio_bundle, b, out_dir) for b, out_dir in tasks]
+        for fut in futs:
+            cues = fut.result()
+            if cues:
+                audio_map.update(cues)
     return audio_map

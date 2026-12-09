@@ -101,11 +101,12 @@
       card.setAttribute("role", "option");
       card.setAttribute("aria-selected", isSelected ? "true" : "false");
 
+      const pCount = Math.max(1, Number(m.dancerCount || 1));
       const leftPill = m.isSoloVl
-        ? `<span class="mv-card-pill is-solo">SOLO VL</span>`
-        : m.dancerCount > 1
-          ? `<span class="mv-card-pill">${m.dancerCount}P</span>`
-          : (m.featured ? `<span class="mv-card-pill">26P ★</span>` : `<span class="mv-card-pill">${m.mvId}</span>`);
+        ? `<span class="mv-card-pill is-solo">1P · VL</span>`
+        : m.featured
+          ? `<span class="mv-card-pill">${pCount}P ★</span>`
+          : `<span class="mv-card-pill">${pCount}P</span>`;
 
       const rightPill = m.timelinesDownloaded
         ? `<span class="mv-card-pill is-local">LOCAL</span>`

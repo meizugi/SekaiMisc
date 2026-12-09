@@ -146,6 +146,33 @@ class MvCatalog:
         musics_raw = json.loads((MASTER_DIR / "musics.json").read_text(encoding="utf-8"))
         vocals_raw = json.loads((MASTER_DIR / "musicVocals.json").read_text(encoding="utf-8"))
         self.musics = {int(m["id"]): m for m in musics_raw}
+
+        # Resolve true 3DMV performer counts from musicVideoCharacters.json (grouped by defaultMusicType)
+        # with musicDanceMembers.json fallback (musics.json dancerCount defaults to 1 on most songs).
+        mvc_counts: dict[int, dict[str, int]] = {}
+        mvc_path = MASTER_DIR / "musicVideoCharacters.json"
+        if mvc_path.is_file():
+            try:
+                for row in json.loads(mvc_path.read_text(encoding="utf-8")):
+                    mid = int(row.get("musicId") or 0)
+                    mtype = str(row.get("defaultMusicType") or "")
+                    if mid > 0:
+                        by_t = mvc_counts.setdefault(mid, {})
+                        by_t[mtype] = by_t.get(mtype, 0) + 1
+            except Exception:
+                pass
+        mdm_counts: dict[int, int] = {}
+        mdm_path = MASTER_DIR / "musicDanceMembers.json"
+        if mdm_path.is_file():
+            try:
+                for row in json.loads(mdm_path.read_text(encoding="utf-8")):
+                    mid = int(row.get("musicId") or 0)
+                    if mid > 0:
+                        cnt = sum(1 for k in ("characterId1", "characterId2", "characterId3", "characterId4", "characterId5") if row.get(k))
+                        if cnt > mdm_counts.get(mid, 0):
+                            mdm_counts[mid] = cnt
+            except Exception:
+                pass
         self.vocals_by_music = {}
         for v in vocals_raw:
             mid = int(v["musicId"])
@@ -192,6 +219,12 @@ class MvCatalog:
             )
             solo_vl_cand = f"3{mv_id}0"
             solo_vl_mv_id = solo_vl_cand if f"live_pv/mv_data/{solo_vl_cand}" in sizes else ""
+            featured = mv_id in ("0730", "0585")
+            if featured:
+                dancer_cnt = 26
+            else:
+                by_t = mvc_counts.get(music_id)
+                dancer_cnt = max(by_t.values()) if by_t else (mdm_counts.get(music_id) or int(m.get("dancerCount", 0) or 0) or 1)
             mvs.append(
                 {
                     "mvId": mv_id,
@@ -203,14 +236,14 @@ class MvCatalog:
                     "composer": m.get("composer") or "",
                     "fillerSec": float(m.get("fillerSec", 0.0) or 0.0),
                     "durationEst": float(m.get("secForMusicScoreMaker", 120.0) or 120.0),
-                    "dancerCount": int(m.get("dancerCount", 0) or 0),
+                    "dancerCount": dancer_cnt,
                     "jacketAsset": m.get("assetbundleName") or "",
                     "timelineBytes": sum(sizes.get(tb, 0) for tb in tl_bundles),
                     "mvDataDownloaded": b in local,
                     "timelinesDownloaded": bool(tl_bundles) and all(tb in local for tb in tl_bundles),
                     "hasCutIn": has_cutin,
                     "vocals": self.vocals_by_music.get(music_id, []),
-                    "featured": mv_id in ("0730", "0585"),
+                    "featured": featured,
                 }
             )
 

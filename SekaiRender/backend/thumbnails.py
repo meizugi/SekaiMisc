@@ -201,19 +201,18 @@ class ThumbnailStore:
         })
         if to_dl:
             try:
-                download_bundles(to_dl, workers=8)
+                download_bundles(to_dl, workers=16)
             except Exception:
                 pass
 
-        written = 0
-        for bg in missing:
+        def _extract_one(bg: str) -> int:
             out_p = AREA_BG_THUMBS_DIR / f"{self._safe_area_bg_key(bg)}.webp"
             if out_p.is_file():
-                continue
+                return 0
             bundle_rel, target_tex = _parse_bg_ref(bg)
             bp = BUNDLES_DIR / bundle_rel
             if not bp.is_file():
-                continue
+                return 0
             try:
                 env = UnityPy.load(str(bp))
                 chosen_img = None
@@ -243,7 +242,7 @@ class ThumbnailStore:
                             break
                 img = chosen_img or fallback_img
                 if img is None:
-                    continue
+                    return 0
                 if img.mode == "RGBA" and img.getextrema()[3][0] < 255:
                     # Composite transparent sky cutout (e.g. area28:house) cleanly over the bundle's sky layer
                     base = (
@@ -258,10 +257,12 @@ class ThumbnailStore:
                 tmp = out_p.with_suffix(".tmp")
                 fitted.save(tmp, format="WEBP", quality=86)
                 tmp.replace(out_p)
-                written += 1
+                return 1
             except Exception:
-                continue
-        return written
+                return 0
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(missing))) as pool:
+            return sum(pool.map(_extract_one, missing))
 
     def ensure_event_banners(self, banner_assets: list[str]) -> int:
         """Download and extract wide 488x208 WebP event banners in parallel into data/thumbs/event_banner/{asset}.webp."""
@@ -273,7 +274,7 @@ class ThumbnailStore:
         to_dl = [f"home/banner/{a}" for a in missing if not (BUNDLES_DIR / f"home/banner/{a}").is_file()]
         if to_dl:
             try:
-                download_bundles(to_dl, workers=12)
+                download_bundles(to_dl, workers=16)
             except Exception:
                 pass
 
@@ -318,7 +319,7 @@ class ThumbnailStore:
         ]
         if to_dl:
             try:
-                download_bundles(to_dl, workers=12)
+                download_bundles(to_dl, workers=16)
             except Exception:
                 pass
 

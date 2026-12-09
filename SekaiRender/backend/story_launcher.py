@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import os
 import re
@@ -156,27 +157,33 @@ def run_story_session(
     if cancel_event and cancel_event.is_set():
         return {"ok": False, "cancelled": True}
 
-    # 2. Retarget all non-audio bundles to Win64 LZ4 RGBA32
+    # 2 & 3. Retarget non-audio bundles to Win64 AND decode voice/BGM/SE audio concurrently
     if on_progress:
-        on_progress({"stage": "retarget", "percent": 50, "message": "Converting Live2D & story textures for Windows GPU..."})
-    ensure_win64_bundles(
-        plan["nonAudioBundles"],
-        on_progress=lambda p: on_progress({
-            "stage": "retarget",
-            "percent": 50 + int(p.get("percent", 0) * 0.2),
-            "message": p.get("message", "Converting Live2D textures..."),
-        }) if on_progress else None,
-    )
+        on_progress({"stage": "retarget", "percent": 50, "message": "Preparing Live2D textures and decoding episode audio..."})
+
+    want_audio = not payload.get("muteAudio")
+    audio_map: dict[str, str] = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as prep_pool:
+        retarget_fut = prep_pool.submit(
+            ensure_win64_bundles,
+            plan["nonAudioBundles"],
+            lambda p: on_progress({
+                "stage": "retarget",
+                "percent": 50 + int(p.get("percent", 0) * 0.28),
+                "message": p.get("message", "Converting Live2D textures..."),
+            }) if on_progress else None,
+        )
+        audio_fut = (
+            prep_pool.submit(decode_story_audio_bundles, plan["audioBundles"], scenario_id)
+            if want_audio
+            else None
+        )
+        retarget_fut.result()
+        if audio_fut is not None:
+            audio_map = audio_fut.result()
 
     if cancel_event and cancel_event.is_set():
         return {"ok": False, "cancelled": True}
-
-    # 3. Decode voices, BGM, and SE to cached WAVs
-    audio_map: dict[str, str] = {}
-    if not payload.get("muteAudio"):
-        if on_progress:
-            on_progress({"stage": "audio", "percent": 72, "message": "Decoding episode voices, BGM, and SE..."})
-        audio_map = decode_story_audio_bundles(plan["audioBundles"], scenario_id)
 
     # 4. Build StoryConfig JSON
     win64_files = [
