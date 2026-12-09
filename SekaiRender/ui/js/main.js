@@ -211,9 +211,14 @@
         state.thumbsBaseUrl = res.thumbsBaseUrl;
       }
       if (res.settings) S.applySettingsToUi(res.settings);
-      state.appVersion = res.appVersion || "1.1.0";
+      state.appVersion = res.appVersion || "1.1.2";
       const updSum = $("settingsAppUpdateSummary");
       if (updSum) updSum.textContent = `SekaiRender v${state.appVersion} · Checks GitHub Releases on startup.`;
+      const envSum = $("settingsSystemEnvSummary");
+      if (envSum && res.preflight) {
+        const parts = [res.preflight.opengl, res.preflight.webview2].filter(Boolean);
+        envSum.textContent = parts.length ? parts.join(" · ") : "Environment checks passed.";
+      }
       $("cdnMetaBadge").textContent = res.cdnVersion || "JP CDN";
       $("cacheDiskBadge").textContent = `${fmtBytes(res.downloadedBytes)} cached`;
       renderRendersList(res.renders || []);

@@ -28,6 +28,7 @@ if len(sys.argv) >= 2 and sys.argv[1] == "--run-sssekai":
 from backend.bridge import DesktopApi
 from backend.config import UI_DIR, load_app_settings
 from backend.http_preview import run_http_preview
+from backend.preflight import run_preflight, show_preflight_dialogs_and_should_continue
 
 
 def main() -> int:
@@ -38,9 +39,19 @@ def main() -> int:
         default=0,
         help="Serve UI + JSON-RPC bridge on localhost port instead of launching pywebview",
     )
+    parser.add_argument(
+        "--skip-preflight",
+        action="store_true",
+        help="Skip startup WebView2/OpenGL/runtime preflight dialogs",
+    )
     args = parser.parse_args()
 
-    api = DesktopApi()
+    preflight_report = run_preflight()
+    if args.preview_port <= 0 and not args.skip_preflight:
+        if not show_preflight_dialogs_and_should_continue(preflight_report):
+            return 1
+
+    api = DesktopApi(preflight_report=preflight_report)
     ui_dir = UI_DIR
     if args.preview_port > 0:
         return run_http_preview(api, ui_dir, args.preview_port)

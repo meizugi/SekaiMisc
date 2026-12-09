@@ -37,6 +37,7 @@ from .presets import (
     open_render_file,
     save_preset,
 )
+from .preflight import run_preflight
 from .project_sync import get_unsynced_bundles, sync_bundles_to_unity
 from .runner import UnityRunner, write_gacha_config, write_mv_config
 from .thumbnails import thumbnail_store
@@ -55,10 +56,11 @@ GACHA_UNITY_BUNDLES = [
 class DesktopApi:
     """Thread-safe API bridge for the SekaiRender frontend (3DMV + Gacha)."""
 
-    def __init__(self) -> None:
+    def __init__(self, preflight_report: dict[str, Any] | None = None) -> None:
         ensure_dirs()
         self.catalog = MasterCatalog()
         self.runner = UnityRunner()
+        self._preflight: dict[str, Any] | None = preflight_report
         self._window: Any = None
         self._busy = False
         self._lock = threading.Lock()
@@ -115,9 +117,17 @@ class DesktopApi:
             chars_out.append(copy)
         disk = compute_disk_stats()
         cfg = load_cdn_config()
+        preflight = self._preflight if self._preflight is not None else run_preflight()
+        self._preflight = preflight
         return {
             "ok": True,
             "appVersion": APP_VERSION,
+            "preflight": {
+                "ok": bool(preflight.get("ok")),
+                "opengl": (preflight.get("opengl") or {}).get("detail", ""),
+                "webview2": (preflight.get("webview2") or {}).get("detail", ""),
+                "warnings": list(preflight.get("warnings") or []),
+            },
             "mvs": self.catalog.mv_list,
             "characters": chars_out,
             "settings": load_app_settings(),
