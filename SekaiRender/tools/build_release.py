@@ -117,7 +117,7 @@ def main() -> int:
         if (local_dist / "_internal").exists():
             shutil.rmtree(local_dist / "_internal")
         shutil.copytree(STAGE_FRESH / "_internal", local_dist / "_internal")
-        if (STAGE_FRESH / "player").is_dir():
+        if not args.patch_only and (STAGE_FRESH / "player").is_dir():
             if (local_dist / "player").exists():
                 shutil.rmtree(local_dist / "player")
             shutil.copytree(STAGE_FRESH / "player", local_dist / "player")
@@ -158,7 +158,8 @@ def main() -> int:
         print(f"[build_release] Built installer: {setup_ver} ({inst_mb:.1f} MB, sha256={installer_sha[:12]}...)")
 
     # 4. Write update_manifest.json for GitHub Releases auto-updater
-    player_hash = compute_player_hash(DIST_DIR / "player")
+    player_dir_for_hash = (local_dist / "player") if (args.patch_only and (local_dist / "player").is_dir()) else (DIST_DIR / "player")
+    player_hash = compute_player_hash(player_dir_for_hash)
     manifest = {
         "version": ver,
         "playerHash": player_hash,

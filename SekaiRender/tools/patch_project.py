@@ -21,17 +21,31 @@ namespace ReSekai.Decompiler
     internal static class NativeImports
     {
         public static float powf(float x, float y) => (float)Math.Pow(x, y);
+        public static double pow(double x, double y) => Math.Pow(x, y);
         public static float tanf(float x) => (float)Math.Tan(x);
+        public static double tan(double x) => Math.Tan(x);
         public static float sinf(float x) => (float)Math.Sin(x);
+        public static double sin(double x) => Math.Sin(x);
         public static float cosf(float x) => (float)Math.Cos(x);
+        public static double cos(double x) => Math.Cos(x);
         public static float expf(float x) => (float)Math.Exp(x);
+        public static double exp(double x) => Math.Exp(x);
+        public static float exp2f(float x) => (float)Math.Pow(2.0, x);
+        public static double exp2(double x) => Math.Pow(2.0, x);
         public static float logf(float x) => (float)Math.Log(x);
+        public static double log(double x) => Math.Log(x);
         public static float sqrtf(float x) => (float)Math.Sqrt(x);
+        public static double sqrt(double x) => Math.Sqrt(x);
         public static float acosf(float x) => (float)Math.Acos(x);
+        public static double acos(double x) => Math.Acos(x);
         public static float asinf(float x) => (float)Math.Asin(x);
+        public static double asin(double x) => Math.Asin(x);
         public static float atanf(float x) => (float)Math.Atan(x);
+        public static double atan(double x) => Math.Atan(x);
         public static float atan2f(float y, float x) => (float)Math.Atan2(y, x);
+        public static double atan2(double y, double x) => Math.Atan2(y, x);
         public static float fmodf(float x, float y) => x % y;
+        public static double fmod(double x, double y) => x % y;
         public static float ldexpf(float x, int exp) => (float)(x * Math.Pow(2.0, exp));
         public static void sincosf(float x, ref float sin, ref float cos)
         {
@@ -598,6 +612,16 @@ namespace Sekai.Core
                 "\t\tprivate static uint ComputeStringHash(string s)\n\t\t{\n\t\t\tuint num = 0u;\n\t\t\tif (s != null)\n\t\t\t{\n\t\t\t\tnum = 2166136261u;\n\t\t\t\tfor (int i = 0; i < s.Length; i++)\n\t\t\t\t{\n\t\t\t\t\tnum = (s[i] ^ num) * 16777619u;\n\t\t\t\t}\n\t\t\t}\n\t\t\treturn num;\n\t\t}\n\n\t\tpublic static global::UnityEngine.Color GetDifficultyColor(string difficulty)",
             ))
         patch_file(cu_cs, cu_edits, dry_run, "ColorUtility.cs")
+
+    # 21. Expose DebugTalkLogWindowDialog.ShowLatestLog() called by recovered ScenarioDemoTalkLogController
+    dtl_cs = scripts / "Assembly-CSharp" / "Sekai" / "DebugTalkLogWindowDialog.cs"
+    if dtl_cs.is_file():
+        patch_file(
+            dtl_cs,
+            [("private void ShowLatestLog()", "public void ShowLatestLog()")],
+            dry_run,
+            "DebugTalkLogWindowDialog.cs",
+        )
 
     if _PATCH_WARNINGS:
         print(f"Done with {len(_PATCH_WARNINGS)} patch warning(s):")
