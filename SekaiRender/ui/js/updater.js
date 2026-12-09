@@ -1,5 +1,5 @@
 (() => {
-  const S = (window.SekaiApp = window.SekaiApp || {});
+  const S = window.Studio;
   const { state, $, apiCall, fmtBytes, setProgress, setBusy } = S;
 
   let pendingAppUpdate = null;
