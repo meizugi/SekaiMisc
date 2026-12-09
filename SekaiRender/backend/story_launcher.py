@@ -216,7 +216,7 @@ def run_story_session(
         "muteBgm": bool(payload.get("muteBgm", False)),
         "autoAdvance": bool(payload.get("autoAdvance", True)),
         "hideUi": bool(payload.get("hideUi", False)),
-        "textSpeed": float(payload.get("textSpeed") or 42.0),
+        "textSpeed": float(payload.get("textSpeed") or 16.67),
         "autoHoldPadSec": float(payload.get("autoHoldPadSec") or 0.55),
         "maxDurationSec": float(payload.get("maxDurationSec") or 0.0),
         "ffmpegPath": ffmpeg_exe,

@@ -35,18 +35,28 @@ public partial class StoryViewer
     private Vector2 _endSignBasePos;
     private float _nextArrowPhase;
 
-    // Real Project SEKAI AutoSignal + Top-Right circular ••• MenuButton
+    // Real Project SEKAI AutoSignal + Top-Right circular ••• MenuButton + official ScenarioMenu
     private GameObject _autoSignalGo;
     private TMP_Text _autoSignalTmp;
     private GameObject _skipSignalGo;
     private GameObject _hudControlsRoot;
+    private GameObject _menuBtnRoot;
+    private GameObject _menuBackdropGo;
     private GameObject _menuDrawerGo;
     private bool _menuDrawerOpen;
-    private Text _hudMuteLabel;
-    private Text _hudProgressLabel;
+    private Image _menuAutoBg;
+    private TMP_Text _menuAutoTxt;
+    private Image _menuFastBg;
+    private TMP_Text _menuFastTxt;
+    private Image _menuSkipBg;
+    private TMP_Text _menuSkipTxt;
 
+    // Real Project SEKAI TalkLogWindowDialog + TalkLogWindowCell
     private GameObject _logModalRoot;
-    private Text _logContentText;
+    private RectTransform _logContentContainer;
+    private ScrollRect _logScrollRect;
+    private GameObject _talkLogCellPrefab;
+    private int _renderedLogCellCount;
     private bool _logOpen;
     private bool _uiHidden;
 
@@ -337,6 +347,52 @@ public partial class StoryViewer
         Debug.Log($"[StoryViewer] Instantiated official ScenarioTelop prefab (text={_telopTmpText != null})");
     }
 
+    private void ApplyMenuTmpFont(TMP_Text tmp, bool bold)
+    {
+        if (tmp == null) return;
+        var fa = bold ? _tmpFontBold : _tmpFontBody;
+        if (fa != null)
+        {
+            tmp.font = fa;
+            if (fa.material != null)
+            {
+                var mat = new Material(fa.material);
+                mat.SetColor(ShaderUtilities.ID_FaceColor, Color.white);
+                mat.SetFloat(ShaderUtilities.ID_FaceDilate, 0f);
+                mat.SetFloat(ShaderUtilities.ID_OutlineWidth, 0f);
+                mat.DisableKeyword("OUTLINE_ON");
+                tmp.fontMaterial = mat;
+            }
+        }
+        tmp.raycastTarget = false;
+    }
+
+    private static Button WireOfficialButton(Transform tr, Action onClick, out Image bgImg, out TMP_Text labelTmp)
+    {
+        bgImg = null;
+        labelTmp = null;
+        if (tr == null) return null;
+
+        Transform btnImgTr = FindDeepChild(tr, "ButtonImage");
+        if (btnImgTr != null) bgImg = btnImgTr.GetComponent<Image>();
+        if (bgImg == null) bgImg = tr.GetComponent<Image>() ?? tr.GetComponentInChildren<Image>(true);
+
+        Transform txtTr = FindDeepChild(tr, "Text");
+        if (txtTr != null) labelTmp = txtTr.GetComponent<TMP_Text>();
+
+        Graphic targetG = bgImg != null ? (Graphic)bgImg : tr.GetComponentInChildren<Graphic>(true);
+        var btn = tr.gameObject.GetComponent<Button>() ?? tr.gameObject.AddComponent<Button>();
+        if (targetG != null)
+        {
+            targetG.raycastTarget = true;
+            btn.targetGraphic = targetG;
+        }
+        btn.onClick.RemoveAllListeners();
+        if (onClick != null)
+            btn.onClick.AddListener(() => onClick());
+        return btn;
+    }
+
     private void SetupOfficialMenuHud(Transform canvasParent)
     {
         var hudGo = new GameObject("LiveHudControls");
@@ -345,9 +401,10 @@ public partial class StoryViewer
         var hudRt = hudGo.AddComponent<RectTransform>();
         StretchFull(hudRt);
 
-        // Clone the official top-right circular white ••• MenuButton from screenlayerscenario.prefab
-        bool clonedOfficialBtn = false;
         var screenPrefab = Resources.Load<GameObject>("screen/prefabs/screenlayerscenario");
+
+        // 1. Official top-right circular white ••• MenuButton
+        bool clonedOfficialBtn = false;
         if (screenPrefab != null)
         {
             Transform rightTop = FindDeepChild(screenPrefab.transform, "RightTop");
@@ -355,7 +412,7 @@ public partial class StoryViewer
             {
                 GameObject rtClone = InstantiateStripped(rightTop.gameObject, hudGo.transform, "OfficialRightTopMenu");
                 rtClone.SetActive(true);
-                // Find the menu circle graphic and wire standard Unity Button
+                _menuBtnRoot = rtClone;
                 Transform menuBtnTr = FindDeepChild(rtClone.transform, "UIPartsMenuButton") ?? rtClone.transform;
                 var targetG = menuBtnTr.GetComponentInChildren<Graphic>(true);
                 var btn = menuBtnTr.gameObject.GetComponent<Button>() ?? menuBtnTr.gameObject.AddComponent<Button>();
@@ -366,7 +423,6 @@ public partial class StoryViewer
                 }
                 btn.onClick.AddListener(ToggleMenuDrawer);
                 clonedOfficialBtn = true;
-                Debug.Log("[StoryViewer] Cloned official RightTop MenuButton from screenlayerscenario.prefab");
             }
         }
 
@@ -385,49 +441,205 @@ public partial class StoryViewer
             StretchFull(dots.rectTransform);
         }
 
-        // Collapsible sleek menu drawer left of the official ••• button
-        var drawerGo = new GameObject("MenuDrawer");
-        drawerGo.transform.SetParent(hudGo.transform, false);
-        _menuDrawerGo = drawerGo;
-        var drRt = drawerGo.AddComponent<RectTransform>();
-        drRt.anchorMin = new Vector2(1f, 1f);
-        drRt.anchorMax = new Vector2(1f, 1f);
-        drRt.pivot = new Vector2(1f, 1f);
-        drRt.anchoredPosition = new Vector2(-120f, -32f);
-        drRt.sizeDelta = new Vector2(540f, 52f);
-        var hl = drawerGo.AddComponent<HorizontalLayoutGroup>();
-        hl.spacing = 10f;
-        hl.childAlignment = TextAnchor.MiddleRight;
-        hl.childControlWidth = false;
-        hl.childControlHeight = true;
+        // 2. Full-screen transparent backdrop to dismiss ScenarioMenu when clicking outside
+        var backdropImg = CreateUiPanel("ScenarioMenuBackdrop", hudGo.transform, new Color(0f, 0f, 0f, 0.001f));
+        StretchFull(backdropImg.rectTransform);
+        var backdropBtn = backdropImg.gameObject.AddComponent<Button>();
+        backdropBtn.transition = Selectable.Transition.None;
+        backdropBtn.targetGraphic = backdropImg;
+        backdropBtn.onClick.AddListener(CloseMenuDrawer);
+        _menuBackdropGo = backdropImg.gameObject;
+        _menuBackdropGo.SetActive(false);
 
-        _hudProgressLabel = CreateDrawerPill(drawerGo.transform, "0 / 0", 104f, null);
-        CreateDrawerPill(drawerGo.transform, "LOG", 94f, ToggleLogModal);
-        CreateDrawerPill(drawerGo.transform, "HIDE", 96f, ToggleHideUi);
-        _hudMuteLabel = CreateDrawerPill(drawerGo.transform, _muted ? "MUTED" : "AUDIO", 108f, ToggleMute);
-        CreateDrawerPill(drawerGo.transform, "SKIP", 92f, ToggleSkip);
-        _menuDrawerGo.SetActive(false);
+        // 3. Official Project SEKAI ScenarioMenu panel from screenlayerscenario.prefab
+        Transform officialMenuSrc = screenPrefab != null ? FindDeepChild(screenPrefab.transform, "ScenarioMenu") : null;
+        if (officialMenuSrc != null)
+        {
+            GameObject menuInst = InstantiateStripped(officialMenuSrc.gameObject, hudGo.transform, "OfficialScenarioMenu");
+            _menuDrawerGo = menuInst;
+
+            var mRt = menuInst.GetComponent<RectTransform>();
+            if (mRt != null)
+            {
+                mRt.anchorMin = new Vector2(1f, 0f);
+                mRt.anchorMax = new Vector2(1f, 1f);
+                mRt.pivot = new Vector2(1f, 0.5f);
+                mRt.anchoredPosition = Vector2.zero;
+                mRt.sizeDelta = new Vector2(392f, 0f);
+            }
+
+            // Apply official Japanese bold font to all menu labels while preserving their #444466 fontColor
+            foreach (var tmp in menuInst.GetComponentsInChildren<TMP_Text>(true))
+                ApplyMenuTmpFont(tmp, bold: true);
+
+            // Disable FrontGlowCover raycasts so clicks hit the buttons cleanly
+            foreach (var g in menuInst.GetComponentsInChildren<Graphic>(true))
+            {
+                if (g.name.IndexOf("Glow", StringComparison.OrdinalIgnoreCase) >= 0)
+                    g.raycastTarget = false;
+            }
+
+            // Wire Close (✕)
+            Transform closeTr = FindDeepChild(menuInst.transform, "UIPartsCloseButton");
+            WireOfficialButton(closeTr, CloseMenuDrawer, out _, out _);
+
+            // Wire Auto (オート)
+            WireOfficialButton(FindDeepChild(menuInst.transform, "Auto"), () => { ToggleAuto(); CloseMenuDrawer(); }, out _menuAutoBg, out _menuAutoTxt);
+
+            // Wire Fast (早送り)
+            WireOfficialButton(FindDeepChild(menuInst.transform, "Fast"), () => { ToggleFastForward(); CloseMenuDrawer(); }, out _menuFastBg, out _menuFastTxt);
+
+            // Wire Skip (スキップ)
+            WireOfficialButton(FindDeepChild(menuInst.transform, "Skip"), () => { ToggleSkip(); CloseMenuDrawer(); }, out _menuSkipBg, out _menuSkipTxt);
+
+            // Wire Log (ログ)
+            WireOfficialButton(FindDeepChild(menuInst.transform, "Log"), () => { CloseMenuDrawer(); ToggleLogModal(); }, out _, out _);
+
+            // Wire Visible / Hide UI (非表示)
+            WireOfficialButton(FindDeepChild(menuInst.transform, "Visible"), () => { CloseMenuDrawer(); ToggleHideUi(); }, out _, out _);
+
+            // Dim offline-only BookMark / Consecutive covers cleanly
+            foreach (string dimName in new[] { "BookMark", "Consecutive" })
+            {
+                Transform t = FindDeepChild(menuInst.transform, dimName);
+                if (t != null)
+                {
+                    Transform cov = FindDeepChild(t, "Cover");
+                    if (cov != null) cov.gameObject.SetActive(true);
+                }
+            }
+
+            menuInst.SetActive(false);
+            Debug.Log("[StoryViewer] Cloned official ScenarioMenu from screenlayerscenario.prefab");
+        }
     }
 
     private void SetupTalkLogModal(Transform canvasParent)
     {
-        var logBg = CreateUiPanel("TalkLogModal", canvasParent, new Color(0.06f, 0.08f, 0.14f, 0.94f));
-        _logModalRoot = logBg.gameObject;
-        StretchFull(logBg.rectTransform, 160f, 160f, 100f, 100f);
-        var logTitle = CreateUiText("LogTitle", _logModalRoot.transform, "STORY LOG  (L / Esc to close)", _fontBold, 28, TextAnchor.MiddleLeft, new Color(0.32f, 0.88f, 0.82f, 1f));
-        var ltRt = logTitle.rectTransform;
-        ltRt.anchorMin = new Vector2(0f, 1f);
-        ltRt.anchorMax = new Vector2(1f, 1f);
-        ltRt.pivot = new Vector2(0.5f, 1f);
-        ltRt.anchoredPosition = new Vector2(0f, -14f);
-        ltRt.sizeDelta = new Vector2(-64f, 46f);
+        _talkLogCellPrefab = Resources.Load<GameObject>("scenario/prefabs/talklogwindowcell");
+        var dialogPrefab = Resources.Load<GameObject>("dialog/talklogwindowdialog");
+        if (dialogPrefab == null)
+        {
+            Debug.LogWarning("[StoryViewer] Official prefab missing: dialog/talklogwindowdialog");
+            return;
+        }
 
-        _logContentText = CreateUiText("LogBody", _logModalRoot.transform, "", _fontBody, 24, TextAnchor.UpperLeft, Color.white);
-        _logContentText.lineSpacing = 1.32f;
-        _logContentText.horizontalOverflow = HorizontalWrapMode.Wrap;
-        _logContentText.verticalOverflow = VerticalWrapMode.Truncate;
-        StretchFull(_logContentText.rectTransform, 36f, 36f, 74f, 28f);
+        GameObject inst = InstantiateStripped(dialogPrefab, canvasParent, "OfficialTalkLogDialog");
+        _logModalRoot = inst;
+        var rootRt = inst.GetComponent<RectTransform>();
+        if (rootRt != null) StretchFull(rootRt);
+
+        // Wire CloseArea and UIPartsCloseButton
+        Transform closeArea = FindDeepChild(inst.transform, "CloseArea");
+        if (closeArea != null)
+        {
+            var g = closeArea.GetComponent<Graphic>();
+            var btn = closeArea.gameObject.GetComponent<Button>() ?? closeArea.gameObject.AddComponent<Button>();
+            btn.transition = Selectable.Transition.None;
+            if (g != null) { g.raycastTarget = true; btn.targetGraphic = g; }
+            btn.onClick.AddListener(ToggleLogModal);
+        }
+        WireOfficialButton(FindDeepChild(inst.transform, "UIPartsCloseButton"), ToggleLogModal, out _, out _);
+
+        // Configure ScrollRect + Content layout on official ListView
+        Transform listViewTr = FindDeepChild(inst.transform, "ListView");
+        Transform viewportTr = listViewTr != null ? FindDeepChild(listViewTr, "Viewport") : FindDeepChild(inst.transform, "Viewport");
+        Transform contentTr = viewportTr != null ? FindDeepChild(viewportTr, "Content") : null;
+        Transform sbTr = listViewTr != null ? FindDeepChild(listViewTr, "ScrollbarVertical") : null;
+
+        if (listViewTr != null && contentTr != null)
+        {
+            _logContentContainer = contentTr.GetComponent<RectTransform>();
+            var vlg = contentTr.gameObject.GetComponent<VerticalLayoutGroup>() ?? contentTr.gameObject.AddComponent<VerticalLayoutGroup>();
+            vlg.padding = new RectOffset(0, 0, 28, 36);
+            vlg.spacing = 0f;
+            vlg.childAlignment = TextAnchor.UpperCenter;
+            vlg.childControlWidth = false;
+            vlg.childControlHeight = false;
+            vlg.childForceExpandWidth = false;
+            vlg.childForceExpandHeight = false;
+
+            var csf = contentTr.gameObject.GetComponent<ContentSizeFitter>() ?? contentTr.gameObject.AddComponent<ContentSizeFitter>();
+            csf.horizontalFit = ContentSizeFitter.FitMode.Unconstrained;
+            csf.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+
+            _logScrollRect = listViewTr.gameObject.GetComponent<ScrollRect>() ?? listViewTr.gameObject.AddComponent<ScrollRect>();
+            _logScrollRect.content = _logContentContainer;
+            _logScrollRect.viewport = viewportTr.GetComponent<RectTransform>();
+            _logScrollRect.horizontal = false;
+            _logScrollRect.vertical = true;
+            _logScrollRect.movementType = ScrollRect.MovementType.Clamped;
+            _logScrollRect.scrollSensitivity = 42f;
+            if (sbTr != null)
+            {
+                var sb = sbTr.GetComponent<Scrollbar>();
+                if (sb != null) _logScrollRect.verticalScrollbar = sb;
+            }
+        }
+
+        _renderedLogCellCount = 0;
         _logModalRoot.SetActive(false);
+        Debug.Log($"[StoryViewer] Instantiated official TalkLogWindowDialog (cellPrefab={_talkLogCellPrefab != null}, scroll={_logScrollRect != null})");
+    }
+
+    private void SyncOfficialTalkLogCells()
+    {
+        if (_logContentContainer == null || _talkLogCellPrefab == null) return;
+
+        while (_renderedLogCellCount < _talkLogEntries.Count)
+        {
+            var entry = _talkLogEntries[_renderedLogCellCount++];
+            GameObject cell = InstantiateStripped(_talkLogCellPrefab, _logContentContainer, $"LogCell_{_renderedLogCellCount}");
+            cell.SetActive(true);
+
+            // Hide empty character icon frame (keep UIPartsCharacterIcon itself active because NameText is its child!)
+            Transform charIconTr = FindDeepChild(cell.transform, "UIPartsCharacterIcon");
+            if (charIconTr != null)
+            {
+                Transform bodyTr = charIconTr.Find("body");
+                if (bodyTr != null) bodyTr.gameObject.SetActive(false);
+                Transform abTr = charIconTr.Find("BodyAssetBundle");
+                if (abTr != null) abTr.gameObject.SetActive(false);
+            }
+
+            Transform nameTr = FindDeepChild(cell.transform, "NameText");
+            Transform nameOutTr = FindDeepChild(cell.transform, "NameText Outline");
+            Transform bodyTxtTr = FindDeepChild(cell.transform, "BodyText");
+            Transform bodyOutTr = FindDeepChild(cell.transform, "BodyText Outline");
+
+            TMP_Text nameTmp = nameTr != null ? nameTr.GetComponent<TMP_Text>() : null;
+            TMP_Text nameOutTmp = nameOutTr != null ? nameOutTr.GetComponent<TMP_Text>() : null;
+            TMP_Text bodyTmp = bodyTxtTr != null ? bodyTxtTr.GetComponent<TMP_Text>() : null;
+            TMP_Text bodyOutTmp = bodyOutTr != null ? bodyOutTr.GetComponent<TMP_Text>() : null;
+
+            ApplyJapaneseTmpFont(nameTmp, bold: true, isOutline: false);
+            ApplyJapaneseTmpFont(nameOutTmp, bold: true, isOutline: true);
+            ApplyJapaneseTmpFont(bodyTmp, bold: false, isOutline: false);
+            ApplyJapaneseTmpFont(bodyOutTmp, bold: false, isOutline: true);
+
+            string sp = string.IsNullOrEmpty(entry.Speaker) ? "――" : entry.Speaker;
+            if (nameTmp != null) nameTmp.text = sp;
+            if (nameOutTmp != null) nameOutTmp.text = sp;
+            if (bodyTmp != null) { bodyTmp.enableWordWrapping = true; bodyTmp.text = entry.Body ?? ""; }
+            if (bodyOutTmp != null) { bodyOutTmp.enableWordWrapping = true; bodyOutTmp.text = entry.Body ?? ""; }
+
+            Transform voiceBtnTr = FindDeepChild(cell.transform, "VoiceButton");
+            if (voiceBtnTr != null)
+            {
+                string vid = entry.VoiceId;
+                bool hasVoice = !string.IsNullOrEmpty(vid) && _audioPaths.ContainsKey(vid);
+                voiceBtnTr.gameObject.SetActive(hasVoice);
+                if (hasVoice)
+                {
+                    WireOfficialButton(voiceBtnTr, () => ReplayLogVoice(vid), out _, out _);
+                }
+            }
+        }
+
+        Canvas.ForceUpdateCanvases();
+        LayoutRebuilder.ForceRebuildLayoutImmediate(_logContentContainer);
+        if (_logScrollRect != null)
+            _logScrollRect.verticalNormalizedPosition = 0f;
     }
 
     private static Transform FindDeepChild(Transform parent, string name)
@@ -589,23 +801,45 @@ public partial class StoryViewer
         }
     }
 
+    private static void StyleMenuToggle(Image bg, TMP_Text txt, bool active)
+    {
+        if (bg != null)
+            bg.color = active ? new Color(0.20f, 0.80f, 0.73f, 1f) : Color.white;
+        if (txt != null)
+            txt.color = active ? Color.white : new Color(0.2667f, 0.2667f, 0.40f, 1f);
+    }
+
     private void UpdateHudLabels()
     {
-        if (_hudProgressLabel != null)
-            _hudProgressLabel.text = $"{_talkIndexCounter} / {_totalTalkCount}";
         if (_autoSignalGo != null && !_renderMode)
-            _autoSignalGo.SetActive(_cfg.autoAdvance);
+            _autoSignalGo.SetActive(_cfg.autoAdvance || _skipping);
         if (_autoSignalTmp != null)
-            _autoSignalTmp.text = "AUTO";
-        if (_hudMuteLabel != null)
-            _hudMuteLabel.text = _muted ? "MUTED" : "AUDIO";
+            _autoSignalTmp.text = _skipping ? "SKIP" : "AUTO";
+        if (_skipSignalGo != null && !_renderMode)
+            _skipSignalGo.SetActive(_skipping);
+
+        StyleMenuToggle(_menuAutoBg, _menuAutoTxt, _cfg.autoAdvance);
+        StyleMenuToggle(_menuFastBg, _menuFastTxt, _fastForward);
+        StyleMenuToggle(_menuSkipBg, _menuSkipTxt, _skipping);
+
+        if (_menuBtnRoot != null)
+            _menuBtnRoot.SetActive(!_menuDrawerOpen && !_logOpen && !_uiHidden);
     }
 
     private void ToggleMenuDrawer()
     {
         _menuDrawerOpen = !_menuDrawerOpen;
-        if (_menuDrawerGo != null)
-            _menuDrawerGo.SetActive(_menuDrawerOpen);
+        if (_menuBackdropGo != null) _menuBackdropGo.SetActive(_menuDrawerOpen);
+        if (_menuDrawerGo != null) _menuDrawerGo.SetActive(_menuDrawerOpen);
+        UpdateHudLabels();
+    }
+
+    private void CloseMenuDrawer()
+    {
+        _menuDrawerOpen = false;
+        if (_menuBackdropGo != null) _menuBackdropGo.SetActive(false);
+        if (_menuDrawerGo != null) _menuDrawerGo.SetActive(false);
+        UpdateHudLabels();
     }
 
     private void HandleLiveInput()
@@ -613,14 +847,20 @@ public partial class StoryViewer
         if (Input.GetKeyDown(KeyCode.Escape))
         {
             if (_logOpen) { ToggleLogModal(); return; }
-            if (_menuDrawerOpen) { ToggleMenuDrawer(); return; }
+            if (_menuDrawerOpen) { CloseMenuDrawer(); return; }
             QuitWithCode(0);
             return;
         }
-        if (Input.GetKeyDown(KeyCode.L)) { ToggleLogModal(); return; }
-        if (_logOpen) return;
+        if (Input.GetKeyDown(KeyCode.L))
+        {
+            if (_menuDrawerOpen) CloseMenuDrawer();
+            ToggleLogModal();
+            return;
+        }
+        if (_logOpen || _menuDrawerOpen) return;
 
         if (Input.GetKeyDown(KeyCode.A)) ToggleAuto();
+        if (Input.GetKeyDown(KeyCode.F)) ToggleFastForward();
         if (Input.GetKeyDown(KeyCode.H)) ToggleHideUi();
         if (Input.GetKeyDown(KeyCode.M)) ToggleMute();
         if (Input.GetKeyDown(KeyCode.Tab)) ToggleSkip();
@@ -652,9 +892,9 @@ public partial class StoryViewer
                     AdvanceFromTalk();
                 }
             }
-            else if (_waitingForTimer)
+            else if (_activeSnippets.Count > 0)
             {
-                _waitingForTimer = false;
+                SkipPendingNonTalkWaits();
             }
         }
     }
@@ -662,6 +902,14 @@ public partial class StoryViewer
     private void ToggleAuto()
     {
         _cfg.autoAdvance = !_cfg.autoAdvance;
+        if (_cfg.autoAdvance) { _skipping = false; }
+        UpdateHudLabels();
+    }
+
+    private void ToggleFastForward()
+    {
+        _fastForward = !_fastForward;
+        if (_fastForward) { _skipping = false; }
         UpdateHudLabels();
     }
 
@@ -674,8 +922,8 @@ public partial class StoryViewer
     private void ToggleSkip()
     {
         _skipping = !_skipping;
-        if (_skipSignalGo != null && !_renderMode)
-            _skipSignalGo.SetActive(_skipping);
+        if (_skipping) { _fastForward = false; }
+        UpdateHudLabels();
     }
 
     private void ToggleHideUi()
@@ -683,17 +931,17 @@ public partial class StoryViewer
         _uiHidden = !_uiHidden;
         if (_dialogueRoot != null)
             _dialogueRoot.SetActive(!_uiHidden && _waitingForTalkAdvance);
+        if (_hudControlsRoot != null)
+            _hudControlsRoot.SetActive(!_uiHidden);
     }
 
     private void ToggleLogModal()
     {
         _logOpen = !_logOpen;
         if (_logModalRoot == null) return;
-        if (_logOpen && _logContentText != null)
-        {
-            int start = Math.Max(0, _talkLogEntries.Count - 14);
-            _logContentText.text = string.Join("\n\n", _talkLogEntries.GetRange(start, _talkLogEntries.Count - start));
-        }
+        if (_logOpen)
+            SyncOfficialTalkLogCells();
         _logModalRoot.SetActive(_logOpen);
+        UpdateHudLabels();
     }
 }

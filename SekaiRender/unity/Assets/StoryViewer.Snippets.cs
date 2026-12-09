@@ -16,13 +16,29 @@ public partial class StoryViewer
         Sepia
     }
 
+    private class ActiveSnippetTask
+    {
+        public ScenarioSnippet Snippet;
+        public float DelayRemaining;
+        public float DurationRemaining;
+        public bool Started;
+        public bool IsTalk;
+    }
+
+    private struct TalkLogEntry
+    {
+        public string Speaker;
+        public string Body;
+        public string VoiceId;
+    }
+
     private ScenarioSceneData _scenario;
     private int _snippetCursor;
+    private readonly List<ActiveSnippetTask> _activeSnippets = new List<ActiveSnippetTask>();
+    private ActiveSnippetTask _activeTalkTask;
     private bool _waitingForTalkAdvance;
-    private bool _waitingForTimer;
-    private float _waitTimer;
-    private float _pendingSnippetDelay;
     private bool _skipping;
+    private bool _fastForward;
     private float _endHoldTimer = -1f;
 
     // Talk & typewriter state
@@ -36,7 +52,7 @@ public partial class StoryViewer
     private ScenarioSnippetTalk.LipSyncMode _currentLipSyncMode = ScenarioSnippetTalk.LipSyncMode.Voice;
     private int _talkIndexCounter;
     private int _totalTalkCount;
-    private readonly List<string> _talkLogEntries = new List<string>();
+    private readonly List<TalkLogEntry> _talkLogEntries = new List<TalkLogEntry>();
 
     // Screen fade & ambient / shake effects
     private Color _fadeColor = Color.black;
@@ -106,6 +122,9 @@ public partial class StoryViewer
         _fadeSpeed = 1.6f;
 
         _snippetCursor = 0;
+        _activeSnippets.Clear();
+        _activeTalkTask = null;
+        _waitingForTalkAdvance = false;
         _storyFinished = false;
         _storyTimeSec = 0.0;
         SetDialogueVisible(false);
@@ -138,6 +157,17 @@ public partial class StoryViewer
     private void StepStory(float dt)
     {
         if (dt <= 0f) return;
+
+        // Pause story progression while official Log or Menu overlay is open in Live Mode
+        bool pausedByOverlay = !_renderMode && (_logOpen || _menuDrawerOpen);
+        if (pausedByOverlay)
+        {
+            UpdateAllActors(dt * 0.25f);
+            return;
+        }
+
+        float speedMul = _skipping ? 10.0f : (_fastForward ? 3.5f : 1.0f);
+        float effDt = dt * speedMul;
         _storyTimeSec += dt;
 
         // Track active voice playback time deterministically
@@ -162,7 +192,7 @@ public partial class StoryViewer
         // Crossfade backgrounds
         if (_bgFadeAlpha > 0f)
         {
-            _bgFadeAlpha = Mathf.Max(0f, _bgFadeAlpha - _bgFadeSpeed * dt);
+            _bgFadeAlpha = Mathf.Max(0f, _bgFadeAlpha - _bgFadeSpeed * effDt);
             var c = _bgFadeMat.color;
             c.a = _bgFadeAlpha;
             _bgFadeMat.color = c;
@@ -172,12 +202,12 @@ public partial class StoryViewer
 
         // Screen fade overlay
         if (Mathf.Abs(_fadeAlpha - _fadeTargetAlpha) > 0.001f)
-            _fadeAlpha = Mathf.MoveTowards(_fadeAlpha, _fadeTargetAlpha, _fadeSpeed * dt);
+            _fadeAlpha = Mathf.MoveTowards(_fadeAlpha, _fadeTargetAlpha, _fadeSpeed * effDt);
         UpdateFadeVisual();
 
         // Camera zoom / pan + screen shake
-        _camCurrentOrtho = Mathf.Lerp(_camCurrentOrtho, _camTargetOrtho, Mathf.Min(1f, dt * _camLerpSpeed));
-        _camPanCurrent = Vector2.Lerp(_camPanCurrent, _camPanTarget, Mathf.Min(1f, dt * _camLerpSpeed));
+        _camCurrentOrtho = Mathf.Lerp(_camCurrentOrtho, _camTargetOrtho, Mathf.Min(1f, effDt * _camLerpSpeed));
+        _camPanCurrent = Vector2.Lerp(_camPanCurrent, _camPanTarget, Mathf.Min(1f, effDt * _camLerpSpeed));
         Vector3 camShake = Vector3.zero;
         if (_screenShakeTimer > 0f)
         {
@@ -198,7 +228,7 @@ public partial class StoryViewer
         // Telop banner timer
         if (_telopTimer > 0f)
         {
-            _telopTimer = Mathf.Max(0f, _telopTimer - dt);
+            _telopTimer = Mathf.Max(0f, _telopTimer - effDt);
             UpdateTelopVisual();
         }
 
@@ -212,44 +242,101 @@ public partial class StoryViewer
         // Typewriter reveal & auto-advance during Talk snippets
         if (_waitingForTalkAdvance)
         {
-            _talkElapsed += dt;
+            _talkElapsed += effDt;
             if (!_typewriterDone)
             {
-                float speed = Mathf.Max(15f, _cfg.textSpeed);
-                _typewriterChars += speed * dt;
+                float speed = Mathf.Max(6f, _cfg.textSpeed);
+                _typewriterChars += speed * effDt;
                 int show = Mathf.Min(_currentBodyFull.Length, Mathf.FloorToInt(_typewriterChars));
                 UpdateDialogueTextDisplay(show);
                 if (show >= _currentBodyFull.Length)
                     _typewriterDone = true;
             }
 
-            bool autoActive = _renderMode || _cfg.autoAdvance || _skipping;
+            bool autoActive = _renderMode || _cfg.autoAdvance || _skipping || _fastForward;
             if (autoActive)
             {
-                float targetHold = _skipping ? 0.14f : _talkAutoMinDuration;
+                float targetHold = _skipping ? 0.14f : (_fastForward ? Mathf.Min(0.45f, _talkAutoMinDuration) : _talkAutoMinDuration);
                 if (_typewriterDone && _talkElapsed >= targetHold)
                 {
                     AdvanceFromTalk();
                 }
             }
         }
-        else if (_waitingForTimer)
+
+        // 1. Advance all active/delayed parallel snippets (exact ScenarioPlayer.WaitOtherFinished + WaitDelaySnippet model)
+        for (int i = _activeSnippets.Count - 1; i >= 0; i--)
         {
-            _waitTimer -= dt;
-            if (_waitTimer <= 0f || _skipping)
-                _waitingForTimer = false;
-        }
-        else if (_pendingSnippetDelay > 0f)
-        {
-            _pendingSnippetDelay -= dt;
-            if (_skipping) _pendingSnippetDelay = 0f;
+            var task = _activeSnippets[i];
+            if (!task.Started)
+            {
+                task.DelayRemaining -= effDt;
+                if (task.DelayRemaining <= 0f || _skipping)
+                {
+                    task.Started = true;
+                    task.DurationRemaining = ExecuteSnippetAction(task.Snippet, out bool isTalk);
+                    task.IsTalk = isTalk;
+                    if (isTalk) _activeTalkTask = task;
+                    if (!isTalk && task.DurationRemaining <= 0.0001f)
+                        _activeSnippets.RemoveAt(i);
+                }
+            }
+            else if (!task.IsTalk)
+            {
+                task.DurationRemaining -= effDt;
+                if (task.DurationRemaining <= 0f || _skipping)
+                    _activeSnippets.RemoveAt(i);
+            }
         }
 
-        // Step snippet queue whenever not blocked
+        // 2. Dispatch next snippets:
+        //    ProgressType.WaitFinished waits BEFORE starting until _activeSnippets is empty.
+        //    ProgressType.Now starts immediately IN PARALLEL (with its own independent Delay).
         int safety = 0;
-        while (!_storyFinished && !_waitingForTalkAdvance && !_waitingForTimer && _pendingSnippetDelay <= 0f && safety++ < 64)
+        while (!_storyFinished && safety++ < 64)
         {
-            StepNextSnippet();
+            if (_scenario == null || _scenario.Snippets == null || _snippetCursor >= _scenario.Snippets.Length)
+            {
+                if (_activeSnippets.Count == 0 && _endHoldTimer < 0f)
+                {
+                    SetDialogueVisible(false);
+                    _speakingCharIds.Clear();
+                    _fadeColor = Color.black;
+                    _fadeTargetAlpha = 1f;
+                    _fadeSpeed = 1.4f;
+                    _endHoldTimer = 1.0f;
+                }
+                break;
+            }
+
+            var next = _scenario.Snippets[_snippetCursor];
+            if (next == null)
+            {
+                _snippetCursor++;
+                continue;
+            }
+
+            if (next.ProgressBehavior == ScenarioSnippet.ProgressType.WaitFinished && _activeSnippets.Count > 0)
+                break;
+
+            _snippetCursor++;
+            var task = new ActiveSnippetTask
+            {
+                Snippet = next,
+                DelayRemaining = _skipping ? 0f : Mathf.Max(0f, next.Delay),
+                Started = false,
+            };
+            _activeSnippets.Add(task);
+
+            if (task.DelayRemaining <= 0.0001f)
+            {
+                task.Started = true;
+                task.DurationRemaining = ExecuteSnippetAction(next, out bool isTalk);
+                task.IsTalk = isTalk;
+                if (isTalk) _activeTalkTask = task;
+                if (!isTalk && task.DurationRemaining <= 0.0001f)
+                    _activeSnippets.Remove(task);
+            }
         }
 
         // Brief fade-out tail after last snippet
@@ -265,61 +352,57 @@ public partial class StoryViewer
         UpdateNextPromptPulse(dt);
     }
 
-    private void StepNextSnippet()
+    private float ExecuteSnippetAction(ScenarioSnippet snip, out bool isTalk)
     {
-        if (_scenario == null || _scenario.Snippets == null || _snippetCursor >= _scenario.Snippets.Length)
-        {
-            if (_endHoldTimer < 0f)
-            {
-                SetDialogueVisible(false);
-                _speakingCharIds.Clear();
-                _fadeColor = Color.black;
-                _fadeTargetAlpha = 1f;
-                _fadeSpeed = 1.4f;
-                _endHoldTimer = 1.0f;
-            }
-            return;
-        }
-
-        var snip = _scenario.Snippets[_snippetCursor++];
-        if (snip == null) return;
-
-        if (snip.Delay > 0.01f && !_skipping)
-        {
-            // Keep snippet execution clean while respecting scripted delay
-            _pendingSnippetDelay = Mathf.Min(snip.Delay, 2.5f);
-        }
-
-        bool waitFinished = snip.ProgressBehavior == ScenarioSnippet.ProgressType.WaitFinished;
+        isTalk = false;
+        if (snip == null) return 0f;
 
         switch (snip.Action)
         {
             case ScenarioSnippet.ActionType.Talk:
                 ExecuteTalkSnippet(snip.ReferenceIndex);
-                break;
+                isTalk = true;
+                return 0f;
 
             case ScenarioSnippet.ActionType.CharacerLayout:
-                ExecuteLayoutSnippet(snip.ReferenceIndex, waitFinished);
-                break;
+                return ExecuteLayoutSnippet(snip.ReferenceIndex);
 
             case ScenarioSnippet.ActionType.CharacterMotion:
                 ExecuteMotionSnippet(snip.ReferenceIndex);
-                break;
+                return 0f;
 
             case ScenarioSnippet.ActionType.CharacterLayoutMode:
                 ExecuteLayoutModeSnippet(snip.ReferenceIndex);
-                break;
+                return 0f;
 
             case ScenarioSnippet.ActionType.SpecialEffect:
-                ExecuteSpecialEffectSnippet(snip.ReferenceIndex, waitFinished);
-                break;
+                return ExecuteSpecialEffectSnippet(snip.ReferenceIndex);
 
             case ScenarioSnippet.ActionType.Sound:
-                ExecuteSoundSnippet(snip.ReferenceIndex, waitFinished);
-                break;
+                ExecuteSoundSnippet(snip.ReferenceIndex);
+                return 0f;
 
             default:
-                break;
+                return 0f;
+        }
+    }
+
+    private void SkipPendingNonTalkWaits()
+    {
+        for (int i = _activeSnippets.Count - 1; i >= 0; i--)
+        {
+            var t = _activeSnippets[i];
+            if (!t.IsTalk)
+            {
+                if (!t.Started)
+                {
+                    t.DelayRemaining = 0f;
+                }
+                else
+                {
+                    t.DurationRemaining = 0f;
+                }
+            }
         }
     }
 
@@ -342,9 +425,9 @@ public partial class StoryViewer
 
         // Optional attached effect / sound
         if (talk.RequirePlayEffect)
-            ExecuteSpecialEffectSnippet(talk.EffectReferenceIdx, false);
+            ExecuteSpecialEffectSnippet(talk.EffectReferenceIdx);
         if (talk.RequirePlaySound)
-            ExecuteSoundSnippet(talk.SoundReferenceIdx, false);
+            ExecuteSoundSnippet(talk.SoundReferenceIdx);
 
         // Trigger talk motions & facial expressions
         if (talk.Motions != null)
@@ -395,11 +478,23 @@ public partial class StoryViewer
         _talkElapsed = 0f;
         _closeWindowAfterTalk = talk.WhenFinishCloseWindow;
 
-        float readTime = Mathf.Clamp(0.95f + body.Length * 0.055f, 1.35f, 6.0f);
+        float readTime = Mathf.Clamp(0.95f + body.Length * 0.065f, 1.45f, 6.5f);
         float pad = Mathf.Max(0.15f, _cfg.autoHoldPadSec);
         _talkAutoMinDuration = maxVoiceDur > 0.05f ? Mathf.Max(maxVoiceDur + pad, 1.1f) : readTime;
 
-        _talkLogEntries.Add(string.IsNullOrEmpty(speaker) ? body : $"【{speaker}】\n{body}");
+        string firstVoiceId = "";
+        if (talk.Voices != null)
+        {
+            foreach (var tv in talk.Voices)
+            {
+                if (tv != null && !string.IsNullOrEmpty(tv.VoiceId))
+                {
+                    firstVoiceId = tv.VoiceId;
+                    break;
+                }
+            }
+        }
+        _talkLogEntries.Add(new TalkLogEntry { Speaker = speaker, Body = body, VoiceId = firstVoiceId });
 
         SetDialogueVisible(true);
         SetSpeakerName(speaker);
@@ -411,6 +506,22 @@ public partial class StoryViewer
     private void AdvanceFromTalk()
     {
         _waitingForTalkAdvance = false;
+        if (_activeTalkTask != null)
+        {
+            _activeSnippets.Remove(_activeTalkTask);
+            _activeTalkTask = null;
+        }
+        // Cleanly complete any pending mid-talk delayed motions when advancing early
+        for (int i = _activeSnippets.Count - 1; i >= 0; i--)
+        {
+            var t = _activeSnippets[i];
+            if (t.Snippet != null && t.Snippet.Action == ScenarioSnippet.ActionType.CharacterMotion)
+            {
+                if (!t.Started)
+                    ExecuteMotionSnippet(t.Snippet.ReferenceIndex);
+                _activeSnippets.RemoveAt(i);
+            }
+        }
         _activeVoiceKey = null;
         if (_voiceSource != null && _voiceSource.isPlaying)
             _voiceSource.Stop();
@@ -421,47 +532,54 @@ public partial class StoryViewer
         }
     }
 
-    private void ExecuteLayoutSnippet(int refIdx, bool waitFinished)
+    private static float ResolveLayoutDuration(ScenarioSnippetCharacterLayout ld)
     {
-        if (_scenario.LayoutData == null || refIdx < 0 || refIdx >= _scenario.LayoutData.Length) return;
+        if (ld.MoveSpeed > 0.01f) return ld.MoveSpeed;
+        switch (ld.MoveSpeedType)
+        {
+            case ScenarioSnippetCharacterLayout.LayoutMoveSpeedType.Slow: return 0.75f;
+            case ScenarioSnippetCharacterLayout.LayoutMoveSpeedType.Fast: return 0.33f;
+            default: return 0.50f;
+        }
+    }
+
+    private float ExecuteLayoutSnippet(int refIdx)
+    {
+        if (_scenario.LayoutData == null || refIdx < 0 || refIdx >= _scenario.LayoutData.Length) return 0f;
         var ld = _scenario.LayoutData[refIdx];
-        if (ld == null) return;
+        if (ld == null) return 0f;
 
         var actor = GetOrCreateActor(ld.Character2dId, ld.CostumeType);
-        if (actor == null) return;
+        if (actor == null) return 0f;
 
-        float dur = Mathf.Max(0.15f, ld.MoveSpeed);
+        float moveDur = ResolveLayoutDuration(ld);
 
         switch (ld.Type)
         {
             case ScenarioSnippetCharacterLayout.ActionType.Apper:
             {
-                Vector3 fromPos = SideToWorldPosition(
-                    ld.SideFrom != ScenarioCharacterLayout.Side.None ? ld.SideFrom : ld.SideTo,
-                    ld.SideFromOffsetX,
-                    actor.PosTarget.z > 0.1f ? actor.PosTarget.z : 4f
-                );
-                Vector3 toPos = SideToWorldPosition(
-                    ld.SideTo != ScenarioCharacterLayout.Side.None ? ld.SideTo : ld.SideFrom,
-                    ld.SideToOffsetX,
-                    actor.PosTarget.z > 0.1f ? actor.PosTarget.z : 4f
-                );
-                actor.CurrentSide = ld.SideTo != ScenarioCharacterLayout.Side.None ? ld.SideTo : ld.SideFrom;
+                var sideFrom = ld.SideFrom != ScenarioCharacterLayout.Side.None ? ld.SideFrom : ld.SideTo;
+                var sideTo = ld.SideTo != ScenarioCharacterLayout.Side.None ? ld.SideTo : ld.SideFrom;
+                Vector3 fromPos = SideToWorldPosition(sideFrom, ld.SideFromOffsetX, actor.PosTarget.z > 0.1f ? actor.PosTarget.z : 4f);
+                Vector3 toPos = SideToWorldPosition(sideTo, ld.SideToOffsetX, actor.PosTarget.z > 0.1f ? actor.PosTarget.z : 4f);
+                bool slides = (fromPos - toPos).sqrMagnitude > 0.001f;
+                float fadeDur = slides ? moveDur : 0.22f;
+
+                actor.CurrentSide = sideTo;
                 actor.OffsetX = ld.SideToOffsetX;
                 actor.PosStart = fromPos;
                 actor.PosCurrent = fromPos;
                 actor.PosTarget = toPos;
                 actor.MoveElapsed = 0f;
-                actor.MoveDuration = (fromPos - toPos).sqrMagnitude > 0.001f ? dur : 0.001f;
+                actor.MoveDuration = slides ? moveDur : 0.001f;
                 actor.ScaleCurrent = actor.ScaleTarget = CurrentModeActorScale();
                 actor.Visible = true;
                 actor.TargetAlpha = 1f;
-                actor.AlphaSpeed = 3.5f;
+                actor.AlphaSpeed = 1f / fadeDur;
                 actor.Root.SetActive(true);
                 ApplyDepthType(actor, ld.DepthType);
                 PlayActorMotion(actor, ld.MotionName, ld.FacialName);
-                if (waitFinished) { _waitingForTimer = true; _waitTimer = Mathf.Min(dur, 0.45f); }
-                break;
+                return fadeDur;
             }
             case ScenarioSnippetCharacterLayout.ActionType.Move:
             {
@@ -471,40 +589,40 @@ public partial class StoryViewer
                 actor.PosStart = actor.PosCurrent;
                 actor.PosTarget = toPos;
                 actor.MoveElapsed = 0f;
-                actor.MoveDuration = dur;
+                actor.MoveDuration = moveDur;
                 actor.ScaleTarget = CurrentModeActorScale();
                 ApplyDepthType(actor, ld.DepthType);
                 PlayActorMotion(actor, ld.MotionName, ld.FacialName);
-                if (waitFinished) { _waitingForTimer = true; _waitTimer = dur; }
-                break;
+                return moveDur;
             }
             case ScenarioSnippetCharacterLayout.ActionType.Hide:
             {
-                if (ld.SideTo != ScenarioCharacterLayout.Side.None && ld.SideTo != actor.CurrentSide)
+                bool slides = ld.SideTo != ScenarioCharacterLayout.Side.None && ld.SideTo != actor.CurrentSide;
+                float fadeDur = slides ? moveDur : 0.22f;
+                if (slides)
                 {
                     actor.PosStart = actor.PosCurrent;
                     actor.PosTarget = SideToWorldPosition(ld.SideTo, ld.SideToOffsetX, actor.PosCurrent.z);
                     actor.MoveElapsed = 0f;
-                    actor.MoveDuration = dur;
+                    actor.MoveDuration = moveDur;
                 }
                 actor.Visible = false;
                 actor.TargetAlpha = 0f;
-                actor.AlphaSpeed = 3.5f;
+                actor.AlphaSpeed = 1f / fadeDur;
                 _speakingCharIds.Remove(actor.Character2dId);
-                if (waitFinished) { _waitingForTimer = true; _waitTimer = Mathf.Min(dur, 0.35f); }
-                break;
+                return fadeDur;
             }
             case ScenarioSnippetCharacterLayout.ActionType.ShakeX:
                 actor.ShakeXTimer = 0.42f;
-                if (waitFinished) { _waitingForTimer = true; _waitTimer = 0.35f; }
-                break;
+                return 0.35f;
             case ScenarioSnippetCharacterLayout.ActionType.ShakeY:
                 actor.ShakeYTimer = 0.38f;
-                if (waitFinished) { _waitingForTimer = true; _waitTimer = 0.32f; }
-                break;
+                return 0.32f;
             case ScenarioSnippetCharacterLayout.ActionType.Layer:
                 ApplyDepthType(actor, ld.DepthType);
-                break;
+                return 0f;
+            default:
+                return 0f;
         }
     }
 
@@ -552,11 +670,11 @@ public partial class StoryViewer
         }
     }
 
-    private void ExecuteSpecialEffectSnippet(int refIdx, bool waitFinished)
+    private float ExecuteSpecialEffectSnippet(int refIdx)
     {
-        if (_scenario.SpecialEffectData == null || refIdx < 0 || refIdx >= _scenario.SpecialEffectData.Length) return;
+        if (_scenario.SpecialEffectData == null || refIdx < 0 || refIdx >= _scenario.SpecialEffectData.Length) return 0f;
         var ef = _scenario.SpecialEffectData[refIdx];
-        if (ef == null) return;
+        if (ef == null) return 0f;
         float dur = ef.Duration > 0.01f ? ef.Duration : 0.6f;
 
         switch (ef.EffectType)
@@ -569,8 +687,7 @@ public partial class StoryViewer
                 _fadeColor = Color.black;
                 _fadeTargetAlpha = 1f;
                 _fadeSpeed = 1f / dur;
-                if (waitFinished) { _waitingForTimer = true; _waitTimer = dur; }
-                break;
+                return dur;
 
             case ScenarioSnippetSpecialEffect.SpecialEffectType.BlackIn:
             case ScenarioSnippetSpecialEffect.SpecialEffectType.LeftIn:
@@ -580,8 +697,7 @@ public partial class StoryViewer
                 _fadeColor = Color.black;
                 _fadeTargetAlpha = 0f;
                 _fadeSpeed = 1f / dur;
-                if (waitFinished) { _waitingForTimer = true; _waitTimer = dur; }
-                break;
+                return dur;
 
             case ScenarioSnippetSpecialEffect.SpecialEffectType.WhiteOut:
             case ScenarioSnippetSpecialEffect.SpecialEffectType.SekaiOut:
@@ -589,8 +705,7 @@ public partial class StoryViewer
                 _fadeColor = Color.white;
                 _fadeTargetAlpha = 1f;
                 _fadeSpeed = 1f / dur;
-                if (waitFinished) { _waitingForTimer = true; _waitTimer = dur; }
-                break;
+                return dur;
 
             case ScenarioSnippetSpecialEffect.SpecialEffectType.WhiteIn:
             case ScenarioSnippetSpecialEffect.SpecialEffectType.SekaiIn:
@@ -598,8 +713,7 @@ public partial class StoryViewer
                 _fadeColor = Color.white;
                 _fadeTargetAlpha = 0f;
                 _fadeSpeed = 1f / dur;
-                if (waitFinished) { _waitingForTimer = true; _waitTimer = dur; }
-                break;
+                return dur;
 
             case ScenarioSnippetSpecialEffect.SpecialEffectType.ChangeBackground:
             case ScenarioSnippetSpecialEffect.SpecialEffectType.ChangeBackgroundStill:
@@ -607,68 +721,61 @@ public partial class StoryViewer
             {
                 string bgKey = !string.IsNullOrEmpty(ef.StringValSub) ? ef.StringValSub : ef.StringVal;
                 SetBackgroundByName(bgKey, ef.Duration > 0.01f ? ef.Duration : 0.35f);
-                if (waitFinished && ef.Duration > 0.05f) { _waitingForTimer = true; _waitTimer = ef.Duration; }
-                break;
+                return ef.Duration > 0.05f ? ef.Duration : 0f;
             }
 
             case ScenarioSnippetSpecialEffect.SpecialEffectType.Telop:
             case ScenarioSnippetSpecialEffect.SpecialEffectType.PlaceInfo:
             case ScenarioSnippetSpecialEffect.SpecialEffectType.FullScreenText:
             {
-                float telopDur = ef.Duration > 0.1f ? ef.Duration : 2.4f;
+                float telopDur = ef.Duration > 0.1f ? ef.Duration : 2.2f;
                 ShowTelopBanner(ef.StringVal, telopDur);
-                if (waitFinished)
-                {
-                    _waitingForTimer = true;
-                    _waitTimer = Mathf.Clamp(telopDur * 0.85f, 1.8f, 3.2f);
-                }
-                break;
+                return Mathf.Clamp(telopDur * 0.85f, 1.8f, 3.0f);
             }
 
             case ScenarioSnippetSpecialEffect.SpecialEffectType.ShakeScreen:
                 _screenShakeTimer = ef.Duration > 0.05f ? ef.Duration : 0.45f;
                 _screenShakeAmp = 0.07f;
-                if (waitFinished) { _waitingForTimer = true; _waitTimer = Mathf.Min(_screenShakeTimer, 0.5f); }
-                break;
+                return Mathf.Min(_screenShakeTimer, 0.5f);
 
             case ScenarioSnippetSpecialEffect.SpecialEffectType.StopShakeScreen:
                 _screenShakeTimer = 0f;
-                break;
+                return 0f;
 
             case ScenarioSnippetSpecialEffect.SpecialEffectType.ShakeWindow:
                 _windowShakeTimer = ef.Duration > 0.05f ? ef.Duration : 0.35f;
-                break;
+                return 0f;
 
             case ScenarioSnippetSpecialEffect.SpecialEffectType.StopShakeWindow:
                 _windowShakeTimer = 0f;
-                break;
+                return 0f;
 
             case ScenarioSnippetSpecialEffect.SpecialEffectType.AmbientColorNormal:
             case ScenarioSnippetSpecialEffect.SpecialEffectType.FlashbackOut:
             case ScenarioSnippetSpecialEffect.SpecialEffectType.SepiaOut:
                 _ambientMode = AmbientMode.Normal;
                 if (_bgPrimaryMat != null) _bgPrimaryMat.color = GetAmbientBackgroundTint();
-                break;
+                return 0f;
 
             case ScenarioSnippetSpecialEffect.SpecialEffectType.AmbientColorEvening:
                 _ambientMode = AmbientMode.Evening;
                 if (_bgPrimaryMat != null) _bgPrimaryMat.color = GetAmbientBackgroundTint();
-                break;
+                return 0f;
 
             case ScenarioSnippetSpecialEffect.SpecialEffectType.AmbientColorNight:
                 _ambientMode = AmbientMode.Night;
                 if (_bgPrimaryMat != null) _bgPrimaryMat.color = GetAmbientBackgroundTint();
-                break;
+                return 0f;
 
             case ScenarioSnippetSpecialEffect.SpecialEffectType.FlashbackIn:
                 _ambientMode = AmbientMode.Flashback;
                 if (_bgPrimaryMat != null) _bgPrimaryMat.color = GetAmbientBackgroundTint();
-                break;
+                return 0f;
 
             case ScenarioSnippetSpecialEffect.SpecialEffectType.SepiaIn:
                 _ambientMode = AmbientMode.Sepia;
                 if (_bgPrimaryMat != null) _bgPrimaryMat.color = GetAmbientBackgroundTint();
-                break;
+                return 0f;
 
             case ScenarioSnippetSpecialEffect.SpecialEffectType.AttachCharacterShader:
             {
@@ -676,7 +783,7 @@ public partial class StoryViewer
                 {
                     holoActor.IsHologram = string.Equals(ef.StringVal, ScenarioSnippetSpecialEffect.CHARACTER_SHADER_TYPE_HOLOGRAM, StringComparison.OrdinalIgnoreCase);
                 }
-                break;
+                return 0f;
             }
 
             case ScenarioSnippetSpecialEffect.SpecialEffectType.CameraZoom:
@@ -694,18 +801,20 @@ public partial class StoryViewer
                 }
                 _camTargetOrtho = _camBaseOrtho / Mathf.Clamp(zoom, 0.5f, 2.2f);
                 _camLerpSpeed = 1f / Mathf.Max(0.15f, dur);
-                if (waitFinished) { _waitingForTimer = true; _waitTimer = Mathf.Min(dur, 0.8f); }
-                break;
+                return Mathf.Min(dur, 0.8f);
             }
 
             case ScenarioSnippetSpecialEffect.SpecialEffectType.CameraMove:
                 _camPanTarget = Vector2.zero;
                 _camLerpSpeed = 1f / Mathf.Max(0.15f, dur);
-                break;
+                return 0f;
+
+            default:
+                return 0f;
         }
     }
 
-    private void ExecuteSoundSnippet(int refIdx, bool waitFinished)
+    private void ExecuteSoundSnippet(int refIdx)
     {
         if (_scenario.SoundData == null || refIdx < 0 || refIdx >= _scenario.SoundData.Length) return;
         var sd = _scenario.SoundData[refIdx];
@@ -860,6 +969,18 @@ public partial class StoryViewer
             _voiceSource.Play();
         }
         return clip.length;
+    }
+
+    private void ReplayLogVoice(string voiceId)
+    {
+        if (_renderMode || _voiceSource == null || string.IsNullOrEmpty(voiceId)) return;
+        if (!_audioPaths.TryGetValue(voiceId, out string wavPath) || !File.Exists(wavPath)) return;
+        var clip = GetOrLoadWavClip(voiceId, wavPath, computeEnvelope: false);
+        if (clip == null) return;
+        _voiceSource.Stop();
+        _voiceSource.clip = clip;
+        _voiceSource.volume = _muted ? 0f : 1f;
+        _voiceSource.Play();
     }
 
     private float SampleActiveVoiceMouthOpening()

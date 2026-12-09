@@ -69,12 +69,13 @@ public partial class StoryViewer : MonoBehaviour
         public bool muteBgm;
         public bool autoAdvance = true;
         public bool hideUi;
-        public float textSpeed = 42f;
+        public float textSpeed = 16.67f; // Exact Project SEKAI TalkWindow wordInterval = 0.06s/char
         public float autoHoldPadSec = 0.55f;
         public float maxDurationSec;
         public string ffmpegPath = "";
         public string outputMp4Path = "";
         public string audioEventsJsonPath = "";
+        public string debugShowOverlay = ""; // optional probe: "menu" or "log"
     }
 
     [Serializable]

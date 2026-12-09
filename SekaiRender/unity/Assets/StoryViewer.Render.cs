@@ -116,6 +116,16 @@ public partial class StoryViewer
             return;
         }
 
+        // Optional visual probe: show official ScenarioMenu or TalkLogWindowDialog on final frames
+        if (!string.IsNullOrEmpty(_cfg.debugShowOverlay) && _renderedFrames >= _maxRenderFrames - 5)
+        {
+            if (_hudControlsRoot != null) _hudControlsRoot.SetActive(true);
+            if (_cfg.debugShowOverlay == "menu" && !_menuDrawerOpen)
+                ToggleMenuDrawer();
+            else if (_cfg.debugShowOverlay == "log" && !_logOpen)
+                ToggleLogModal();
+        }
+
         // Update Live2D clipping masks deterministically before rendering the frame
         RenderLive2DMasksNow();
 
