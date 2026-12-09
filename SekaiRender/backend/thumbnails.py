@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import concurrent.futures
+import re
 import threading
 from typing import Any
 
 import UnityPy
-from PIL import Image
+from PIL import Image, ImageOps
 
 from .config import BUNDLES_DIR, THUMBS_DIR, UNITY_FALLBACK_VERSION
 from .downloader import download_bundles
@@ -175,14 +176,29 @@ class ThumbnailStore:
                 continue
         return written
 
+    @staticmethod
+    def _safe_area_bg_key(bg: str) -> str:
+        return re.sub(r"[^A-Za-z0-9_.-]+", "_", bg)
+
     def ensure_area_bg_thumbs(self, bg_names: list[str]) -> int:
-        """Download and extract clean full-bleed 384x216 WebP area location backgrounds into data/thumbs/area_bg/{bg}.webp."""
+        """Download and extract clean full-bleed 384x216 WebP area location backgrounds into data/thumbs/area_bg/{safe_key}.webp.
+        Supports both scenario/background names ('bg_i000113') and bundle:texture refs ('area/area25:bg')."""
         AREA_BG_THUMBS_DIR.mkdir(parents=True, exist_ok=True)
-        missing = sorted({b for b in bg_names if b and not (AREA_BG_THUMBS_DIR / f"{b}.webp").is_file()})
+        missing = sorted({b for b in bg_names if b and not (AREA_BG_THUMBS_DIR / f"{self._safe_area_bg_key(b)}.webp").is_file()})
         if not missing:
             return 0
 
-        to_dl = [f"scenario/background/{b}" for b in missing if not (BUNDLES_DIR / f"scenario/background/{b}").is_file()]
+        def _parse_bg_ref(bg: str) -> tuple[str, str]:
+            if ":" in bg:
+                bundle_rel, tex_name = bg.split(":", 1)
+                return bundle_rel, tex_name.lower()
+            return f"scenario/background/{bg}", ""
+
+        to_dl = sorted({
+            _parse_bg_ref(b)[0]
+            for b in missing
+            if not (BUNDLES_DIR / _parse_bg_ref(b)[0]).is_file()
+        })
         if to_dl:
             try:
                 download_bundles(to_dl, workers=8)
@@ -191,27 +207,58 @@ class ThumbnailStore:
 
         written = 0
         for bg in missing:
-            out_p = AREA_BG_THUMBS_DIR / f"{bg}.webp"
+            out_p = AREA_BG_THUMBS_DIR / f"{self._safe_area_bg_key(bg)}.webp"
             if out_p.is_file():
                 continue
-            bp = BUNDLES_DIR / f"scenario/background/{bg}"
+            bundle_rel, target_tex = _parse_bg_ref(bg)
+            bp = BUNDLES_DIR / bundle_rel
             if not bp.is_file():
                 continue
             try:
                 env = UnityPy.load(str(bp))
+                chosen_img = None
+                fallback_img = None
+                sky_img = None
                 for obj in env.objects:
                     if obj.type.name != "Texture2D":
                         continue
+                    try:
+                        pname = str(obj.peek_name() or "").lower()
+                    except Exception:
+                        pname = ""
+                    if target_tex and pname and pname not in (target_tex, "sky"):
+                        continue
                     tex = obj.read()
+                    tname = str(tex.m_Name or "").lower()
                     img = tex.image
                     if img is None:
                         continue
-                    resized = img.convert("RGB").resize((384, 216), Image.Resampling.LANCZOS)
-                    tmp = out_p.with_suffix(".tmp")
-                    resized.save(tmp, format="WEBP", quality=86)
-                    tmp.replace(out_p)
-                    written += 1
-                    break
+                    if tname == "sky":
+                        sky_img = img
+                    if fallback_img is None:
+                        fallback_img = img
+                    if not target_tex or tname == target_tex:
+                        chosen_img = img
+                        if not target_tex or sky_img is not None:
+                            break
+                img = chosen_img or fallback_img
+                if img is None:
+                    continue
+                if img.mode == "RGBA" and img.getextrema()[3][0] < 255:
+                    # Composite transparent sky cutout (e.g. area28:house) cleanly over the bundle's sky layer
+                    base = (
+                        sky_img.convert("RGBA").resize(img.size, Image.Resampling.LANCZOS)
+                        if sky_img is not None
+                        else Image.new("RGBA", img.size, (118, 208, 238, 255))
+                    )
+                    img = Image.alpha_composite(base, img).convert("RGB")
+                else:
+                    img = img.convert("RGB")
+                fitted = ImageOps.fit(img, (384, 216), method=Image.Resampling.LANCZOS)
+                tmp = out_p.with_suffix(".tmp")
+                fitted.save(tmp, format="WEBP", quality=86)
+                tmp.replace(out_p)
+                written += 1
             except Exception:
                 continue
         return written

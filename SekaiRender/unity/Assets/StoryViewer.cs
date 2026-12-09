@@ -409,7 +409,48 @@ public partial class StoryViewer : MonoBehaviour
                     _bgTextures[fileName] = texs[0];
             }
         }
+        else if (lower.Contains("/area/"))
+        {
+            int idx = lower.IndexOf("/area/");
+            string relBundle = normPath.Substring(idx + 1); // e.g. "area/area25", "area/area28"
+            foreach (var tex in ab.LoadAllAssets<Texture2D>())
+            {
+                if (tex == null || tex.width < 512) continue;
+                _bgTextures[relBundle + ":" + tex.name] = tex;
+                _bgTextures[fileName + ":" + tex.name] = tex;
+            }
+        }
         _bundleByRelKey[fileName] = ab;
+    }
+
+    private void FitBackgroundQuadToTexture(Transform tr, Texture tex)
+    {
+        if (tr == null) return;
+        float frustumH = _camBaseOrtho * 2f * 1.04f; // slight overscan for screen shake
+        float viewAspect = _renderMode
+            ? ((float)Mathf.Max(1, _cfg.width) / Mathf.Max(1, _cfg.height))
+            : ((float)Mathf.Max(1, Screen.width) / Mathf.Max(1, Screen.height));
+        viewAspect = Mathf.Max(viewAspect, 16f / 9f);
+        float frustumW = frustumH * viewAspect;
+
+        if (tex != null && tex.width > 0 && tex.height > 0)
+        {
+            float texAspect = (float)tex.width / tex.height;
+            if (texAspect >= viewAspect)
+            {
+                // Wider texture (e.g. area25 2048x858): match frustum height, crop sides cleanly with zero stretch
+                tr.localScale = new Vector3(frustumH * texAspect, frustumH, 1f);
+            }
+            else
+            {
+                // Taller texture (e.g. scenario/background 2048x1262): match frustum width, crop top/bottom cleanly
+                tr.localScale = new Vector3(frustumW, frustumW / texAspect, 1f);
+            }
+        }
+        else
+        {
+            tr.localScale = new Vector3(frustumW, frustumH, 1f);
+        }
     }
 
     private void SetBackgroundByName(string bgName, float fadeDuration = 0.35f)
@@ -426,6 +467,7 @@ public partial class StoryViewer : MonoBehaviour
         {
             _bgPrimaryMat.mainTexture = tex;
             _bgPrimaryMat.color = GetAmbientBackgroundTint();
+            FitBackgroundQuadToTexture(_bgPrimaryGo.transform, tex);
             _bgFadeGo.SetActive(false);
             _bgFadeAlpha = 0f;
         }
@@ -433,17 +475,42 @@ public partial class StoryViewer : MonoBehaviour
         {
             _bgFadeMat.mainTexture = _bgPrimaryMat.mainTexture;
             _bgFadeMat.color = _bgPrimaryMat.color;
+            FitBackgroundQuadToTexture(_bgFadeGo.transform, _bgFadeMat.mainTexture);
             _bgFadeAlpha = 1f;
             _bgFadeSpeed = 1f / Mathf.Max(0.05f, fadeDuration);
             _bgFadeGo.SetActive(true);
             _bgPrimaryMat.mainTexture = tex;
             _bgPrimaryMat.color = GetAmbientBackgroundTint();
+            FitBackgroundQuadToTexture(_bgPrimaryGo.transform, tex);
+        }
+        if (_cam != null)
+        {
+            // Area map cutouts with sky alpha (e.g. area28:house) sit cleanly over official sky blue
+            _cam.backgroundColor = bgName.IndexOf("area28", StringComparison.OrdinalIgnoreCase) >= 0
+                ? new Color(0.46f, 0.82f, 0.93f, 1f)
+                : Color.black;
         }
     }
 
     private Texture2D ResolveBackgroundTexture(string bgName)
     {
         if (_bgTextures.TryGetValue(bgName, out var exact)) return exact;
+        if (bgName.Contains(":"))
+        {
+            foreach (var kv in _bgTextures)
+            {
+                if (string.Equals(kv.Key, bgName, StringComparison.OrdinalIgnoreCase))
+                    return kv.Value;
+            }
+            string[] parts = bgName.Split(new[] { ':' }, 2);
+            string shortBundle = Path.GetFileNameWithoutExtension(parts[0].Replace('\\', '/'));
+            string shortComposite = shortBundle + ":" + parts[1];
+            foreach (var kv in _bgTextures)
+            {
+                if (string.Equals(kv.Key, shortComposite, StringComparison.OrdinalIgnoreCase))
+                    return kv.Value;
+            }
+        }
         string shortName = Path.GetFileNameWithoutExtension(bgName.Replace('\\', '/'));
         if (_bgTextures.TryGetValue(shortName, out var byShort)) return byShort;
         foreach (var kv in _bgTextures)

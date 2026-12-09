@@ -146,7 +146,9 @@ window.Studio = (() => {
   }
 
   function areaBgThumbUrl(bgName) {
-    return bgName ? `${thumbsBase()}/area_bg/${bgName}.webp` : "";
+    if (!bgName) return "";
+    const safe = String(bgName).replace(/[^A-Za-z0-9_.-]+/g, "_");
+    return `${thumbsBase()}/area_bg/${safe}.webp`;
   }
 
   return {

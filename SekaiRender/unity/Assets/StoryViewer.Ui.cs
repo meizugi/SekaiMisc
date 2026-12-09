@@ -126,9 +126,21 @@ public partial class StoryViewer
         if (osFont == null) return null;
         try
         {
-            var fa = TMP_FontAsset.CreateFontAsset(osFont);
+            // Match official Project SEKAI FOT-RodinNTLGPro SDF spread ratio (5/35 == 10/70 == 14.29% of em)
+            // at 2x glyph sampling resolution with a 2048x2048 dynamic atlas for full Japanese kanji coverage.
+            var fa = TMP_FontAsset.CreateFontAsset(
+                osFont,
+                70,
+                10,
+                UnityEngine.TextCore.LowLevel.GlyphRenderMode.SDFAA,
+                2048,
+                2048
+            );
             if (fa != null)
+            {
                 fa.atlasPopulationMode = AtlasPopulationMode.Dynamic;
+                fa.isMultiAtlasTexturesEnabled = true;
+            }
             return fa;
         }
         catch (Exception ex)
@@ -172,14 +184,31 @@ public partial class StoryViewer
                 var mat = new Material(fa.material);
                 if (isOutline)
                 {
-                    // Exact Project SEKAI NameOutline / WordsOutline two-pass outer stroke (#444466)
-                    // Back layer dilates outward so the crisp white front layer sits cleanly on top
-                    var strokeCol = new Color(0.22f, 0.22f, 0.35f, 0.88f);
-                    mat.SetColor(ShaderUtilities.ID_FaceColor, strokeCol);
+                    // Exact Project SEKAI NameOutline / WordsOutline shader & parameters
+                    // (Assets/Resources/font/scenario/fot-rodinntlgpro-*_scenario_outline.mat):
+                    // _FaceDilate=0.5, _OutlineWidth=0.5, _OutlineSoftness=0, _OutlineColor=#444466 @ 60% alpha.
+                    // Official 35pt/5px atlas has _GradientScale=6, _ScaleRatioA=0.7017544 -> outward reach = 6.015% of em.
+                    // At 70pt/10px (_GradientScale=11), _ScaleRatioA=0.76555 matches that exact 6.015% outward reach 1:1.
+                    var strokeCol = new Color(0.26666668f, 0.26666668f, 0.4f, 0.6f);
+                    Shader sekaiOutlineShader = Resources.Load<Shader>("font/scenario/tmp_scenario_distancefield_outline")
+                        ?? Shader.Find("Sekai/TextMeshPro/Mobile/Distance Field");
+                    if (sekaiOutlineShader != null)
+                    {
+                        mat.shader = sekaiOutlineShader;
+                        mat.SetColor(ShaderUtilities.ID_FaceColor, Color.white);
+                    }
+                    else
+                    {
+                        mat.SetColor(ShaderUtilities.ID_FaceColor, strokeCol);
+                    }
                     mat.SetColor(ShaderUtilities.ID_OutlineColor, strokeCol);
-                    mat.SetFloat(ShaderUtilities.ID_FaceDilate, bold ? 0.34f : 0.30f);
-                    mat.SetFloat(ShaderUtilities.ID_OutlineWidth, bold ? 0.28f : 0.24f);
-                    mat.SetFloat(ShaderUtilities.ID_OutlineSoftness, 0.04f);
+                    mat.SetFloat(ShaderUtilities.ID_FaceDilate, 0.5f);
+                    mat.SetFloat(ShaderUtilities.ID_OutlineWidth, 0.5f);
+                    mat.SetFloat(ShaderUtilities.ID_OutlineSoftness, 0.0f);
+                    mat.SetFloat(ShaderUtilities.ID_GradientScale, 11f);
+                    mat.SetFloat("_ScaleRatioA", 0.76555f);
+                    mat.SetFloat(ShaderUtilities.ID_WeightNormal, 0f);
+                    mat.SetFloat(ShaderUtilities.ID_WeightBold, 0.75f);
                     mat.EnableKeyword("OUTLINE_ON");
                     tmp.color = Color.white;
                 }

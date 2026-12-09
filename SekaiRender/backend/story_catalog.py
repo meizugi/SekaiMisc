@@ -53,18 +53,18 @@ AREA_FALLBACK_BG: dict[int, str] = {
     14: "bg_i000101",  # Evillious Collab SEKAI
     15: "bg_a000401",  # Mikudemy Classroom
     16: "bg_a000901",  # Mikudemy Track Field
-    17: "bg_f000701",  # School SEKAI (Station / Starry Sky)
-    18: "bg_b001001",  # Stage SEKAI (Flower Field)
-    19: "bg_c000401",  # Street SEKAI (Plaza)
-    20: "bg_d000401",  # Wonderland SEKAI (Port)
-    21: "bg_e000501",  # Empty SEKAI (Lake)
-    22: "bg_d000401",  # Puroland SEKAI
-    23: "bg_f000701",  # Mysterious Time SEKAI (Past?)
-    24: "bg_f000701",  # Mysterious Time SEKAI (Future?)
-    25: "bg_f000701",  # SEKAI of the Open Window
-    26: "bg_d000201",  # ASTRO FES Venue
-    27: "bg_e000501",  # ??? SEKAI
-    28: "bg_d000301",  # Mysterious Village SEKAI
+    17: "bg_f001503",        # School SEKAI (Station)
+    18: "bg_b003101",        # Stage SEKAI (Flower Field)
+    19: "bg_c003501",        # Street SEKAI (Plaza)
+    20: "bg_d002501",        # Wonderland SEKAI (Port)
+    21: "bg_e002201",        # Empty SEKAI (Lake)
+    22: "bg_i000113",        # Puroland SEKAI (Sanrio Collab)
+    23: "bg_i000114",        # Mysterious Time SEKAI (Past?)
+    24: "bg_i000115",        # Mysterious Time SEKAI (Future?)
+    25: "area/area25:bg",    # SEKAI of the Open Window (Miku Movie)
+    26: "bg_i000118",        # ASTRO FES Venue (Enstars Collab)
+    27: "bg_a006601",        # ??? SEKAI (Giant Tree)
+    28: "area/area28:house", # Mysterious Village SEKAI (April Fools 2026)
 }
 
 VS_SUBGROUP_PREFIXES = (
@@ -689,7 +689,10 @@ class StoryCatalog:
         # 2. FirstBackground (or Area fallbackBackground) & SpecialEffect backgrounds/stills
         first_bg = str(tt.get("FirstBackground") or "") or str(ep.get("fallbackBackground") or "")
         if first_bg:
-            cand = f"scenario/background/{first_bg}"
+            if ":" in first_bg:
+                cand = first_bg.split(":", 1)[0]
+            else:
+                cand = f"scenario/background/{first_bg}"
             if cand in sizes:
                 needed_non_audio.add(cand)
 
@@ -799,9 +802,9 @@ class StoryCatalog:
                 if eb in sizes and eb.endswith("scenario_se"):
                     needed_audio.add(eb)
 
-        # Expand transitive abcache dependencies
+        # Expand transitive abcache dependencies (skip area/* map bundles because we only read their standalone bg Texture2D)
         all_needed = set(needed_non_audio) | set(needed_audio)
-        queue = list(all_needed)
+        queue = [b for b in all_needed if not b.startswith("area/")]
         while queue:
             cur = queue.pop()
             for dep in deps.get(cur) or ():
