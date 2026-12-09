@@ -12,7 +12,7 @@ from .config import ABCACHE_PATH, BUNDLES_DIR, DATA_DIR
 
 CACHE_MAGIC = b"SSSKCACHE"
 SLIM_CACHE_PATH = DATA_DIR / "abcache_slim.msgpack"
-SLIM_CACHE_VERSION = 4
+SLIM_CACHE_VERSION = 5
 
 # Root prefixes needed by 3DMV, Gacha, and Story Reader (plus any transitive deps they reference)
 RELEVANT_PREFIXES = (
@@ -25,8 +25,12 @@ RELEVANT_PREFIXES = (
     "unit_story/",
     "sound/scenario/",
     "sound/card_scenario/",
+    "sound/actionset/",
     "character/scenario_data",
     "character/member/",
+    "character/member_small/",
+    "home/banner/",
+    "character_archive/",
 )
 
 

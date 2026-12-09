@@ -103,7 +103,7 @@ public partial class MvViewer
         if (string.IsNullOrEmpty(_cfg.audioWavPath) || !File.Exists(_cfg.audioWavPath))
             return;
 
-        _audioClip = LoadWavClip(_cfg.audioWavPath);
+        _audioClip = WavLoader.LoadClip(_cfg.audioWavPath);
         if (_audioClip == null) return;
 
         double diff = _audioClip.length - _timelineDuration;
@@ -350,8 +350,8 @@ public partial class MvViewer
         {
             next.SetVisualActive(true);
             RenderConfig.lookAtTargetCamera = next.cam;
-            if (_renderMode && _recordRT != null && next.cam != null)
-                next.cam.targetTexture = _recordRT;
+            if (_renderMode && _recorder != null && _recorder.RenderTarget != null && next.cam != null)
+                next.cam.targetTexture = _recorder.RenderTarget;
 
             try
             {
@@ -588,8 +588,8 @@ public partial class MvViewer
     {
         var p = _activePlayer;
         if (p == null) return;
-        if (_renderMode && _recordRT != null && p.cam != null && p.cam.targetTexture != _recordRT)
-            p.cam.targetTexture = _recordRT;
+        if (_renderMode && _recorder != null && _recorder.RenderTarget != null && p.cam != null && p.cam.targetTexture != _recorder.RenderTarget)
+            p.cam.targetTexture = _recorder.RenderTarget;
         if (p.camAdjustment != null) { try { _camAdjLateUpdateMethod?.Invoke(p.camAdjustment, null); } catch { } }
         for (int i = 0; i < p.copyTransforms.Count; i++)
         {

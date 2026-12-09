@@ -288,82 +288,204 @@
       </aside>
     </div>
 
-    <!-- Story Reader Studio View -->
-    <div id="storyView" class="cockpit hidden">
-      <main class="stage-main">
-        <section class="stage-hero">
-          <div class="stage-hero-top">
-            <div class="stage-title-wrap">
-              <span class="eyebrow">STORY STUDIO · LIVE2D + VOICES</span>
-              <h1 class="mv-heading">Story Reader</h1>
-            </div>
-            <input id="storySearch" class="input-field mv-browser-search" type="text" placeholder="Search event, unit, card, or episode title..." />
-          </div>
-          <div class="cast-toolbar">
-            <div class="filter-bar" id="storyCatGroup">
-              <button class="filter-pill active" type="button" data-story-cat="event">Events <span class="tab-cnt">0</span></button>
-              <button class="filter-pill" type="button" data-story-cat="unit">Unit <span class="tab-cnt">0</span></button>
-              <button class="filter-pill" type="button" data-story-cat="card">Card Side <span class="tab-cnt">0</span></button>
-              <button class="filter-pill" type="button" data-story-cat="special">Special <span class="tab-cnt">0</span></button>
-            </div>
-            <div class="story-opts-grid">
-              <label class="check-chip"><input id="storyAutoToggle" type="checkbox" checked /><span>Auto-Advance</span></label>
-              <label class="check-chip"><input id="storyMuteToggle" type="checkbox" /><span>Mute All</span></label>
-              <label class="check-chip"><input id="storyMuteBgmToggle" type="checkbox" /><span>Mute BGM</span></label>
-              <label class="check-chip"><input id="storyHideUiToggle" type="checkbox" /><span>Hide Textbox</span></label>
+    <!-- Story Reader Studio View (3-Step Hub -> Visual Browser -> Episode Detail Stage) -->
+    <div id="storyView" class="story-shell hidden">
+      <!-- Step 1: Story Category Hub -->
+      <section id="storyHubView" class="story-hub-screen">
+        <div class="mv-browser-head">
+          <div class="mv-browser-title-col">
+            <span class="eyebrow">STORY STUDIO · LIVE2D + VOICES</span>
+            <div class="mv-browser-title-row">
+              <h1 class="mv-browser-heading">Story Reader</h1>
+              <span id="storyHubTotalBadge" class="mono-count">Loading...</span>
             </div>
           </div>
-        </section>
+          <div class="mv-browser-controls">
+            <button id="btnStoryResumeEpisode" class="btn btn-sm btn-ghost hidden" type="button">Back to Episode →</button>
+          </div>
+        </div>
 
-        <div class="story-studio-grid">
-          <section class="story-pane">
-            <div class="story-pane-head">
-              <span class="eyebrow">STORIES</span>
-              <span id="storyGroupCount" class="mono-count">0</span>
+        <div class="story-hub-body">
+          <p class="story-hub-lead">Pick a story archive to browse</p>
+          <div class="story-hub-grid">
+            <button id="btnStoryHubMainEvent" class="story-hub-card story-hub-card-main" type="button">
+              <div class="story-hub-card-top">
+                <span class="mode-card-badge">MAIN &amp; EVENTS</span>
+                <span id="storyHubMainCount" class="mono-count">257</span>
+              </div>
+              <div class="story-hub-logo-strip" aria-hidden="true">
+                <img src="assets/unit_logos/light_sound.webp" alt="" />
+                <img src="assets/unit_logos/idol.webp" alt="" />
+                <img src="assets/unit_logos/street.webp" alt="" />
+                <img src="assets/unit_logos/theme_park.webp" alt="" />
+                <img src="assets/unit_logos/school_refusal.webp" alt="" />
+                <img src="assets/unit_logos/piapro.webp" alt="" />
+              </div>
+              <h3>Main &amp; Event Stories</h3>
+              <span class="mode-card-cta">Browse Main &amp; Events →</span>
+            </button>
+
+            <button id="btnStoryHubCard" class="story-hub-card story-hub-card-side" type="button">
+              <div class="story-hub-card-top">
+                <span class="mode-card-badge">CARD SIDE STORIES</span>
+                <span id="storyHubCardCount" class="mono-count">1421</span>
+              </div>
+              <div class="story-hub-icon-mosaic story-hub-card-accent" aria-hidden="true">
+                <span class="story-hub-big-tag">Part 1 · 前編</span>
+                <span class="story-hub-big-tag">Part 2 · 後編</span>
+              </div>
+              <h3>Card Side Stories</h3>
+              <span class="mode-card-cta">Browse Card Stories →</span>
+            </button>
+
+            <button id="btnStoryHubArea" class="story-hub-card story-hub-card-area" type="button">
+              <div class="story-hub-card-top">
+                <span class="mode-card-badge">CHARACTER ARCHIVE</span>
+                <span id="storyHubAreaCount" class="mono-count">2901</span>
+              </div>
+              <div id="storyHubAreaPreview" class="story-hub-area-preview" aria-hidden="true">
+                <span class="story-hub-big-tag">27 Locations</span>
+                <span class="story-hub-big-tag">26 Characters</span>
+              </div>
+              <h3>Area Conversations</h3>
+              <span class="mode-card-cta">Browse Area Convos →</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Step 2: Visual Story Browser (Main & Event / Card Side / Area Convos) -->
+      <section id="storyBrowserView" class="mv-browser hidden">
+        <div class="mv-browser-head">
+          <div class="mv-browser-title-col">
+            <div class="story-browser-nav-row">
+              <button id="btnStoryBackHub" class="btn btn-sm btn-ghost" type="button">← Story Hub</button>
+              <div class="filter-bar" id="storyTabSwitch">
+                <button class="filter-pill active" type="button" data-story-tab="main_event">Main &amp; Events</button>
+                <button class="filter-pill" type="button" data-story-tab="card">Card Side</button>
+                <button class="filter-pill" type="button" data-story-tab="area">Area Convos</button>
+              </div>
+              <span id="storyBrowserCount" class="mono-count">0</span>
             </div>
-            <div id="storyGroupList" class="story-list"></div>
+          </div>
+          <div class="mv-browser-controls">
+            <input id="storyBrowserSearch" class="input-field mv-browser-search" type="text" placeholder="Search stories, cards, characters, or areas..." />
+          </div>
+        </div>
+
+        <!-- Category-Specific Filter Strip -->
+        <div id="storyMainEventFilters" class="story-filter-strip">
+          <div class="filter-bar" id="storyUnitFilterBar">
+            <button class="filter-pill active" type="button" data-unit="all">All</button>
+            <button class="filter-pill" type="button" data-unit="light_sound">Leo/need</button>
+            <button class="filter-pill" type="button" data-unit="idol">MMJ</button>
+            <button class="filter-pill" type="button" data-unit="street">VBS</button>
+            <button class="filter-pill" type="button" data-unit="theme_park">WxS</button>
+            <button class="filter-pill" type="button" data-unit="school_refusal">N25</button>
+            <button class="filter-pill" type="button" data-unit="piapro">VS</button>
+            <button class="filter-pill" type="button" data-unit="mixed">Mixed</button>
+            <button class="filter-pill" type="button" data-unit="special">Special</button>
+          </div>
+        </div>
+
+        <div id="storyCardFilters" class="story-filter-strip hidden">
+          <div class="story-filter-row">
+            <div class="filter-bar" id="storyRarityFilterBar">
+              <button class="filter-pill active" type="button" data-rarity="all">All</button>
+              <button class="filter-pill" type="button" data-rarity="rarity_4">4★</button>
+              <button class="filter-pill" type="button" data-rarity="rarity_birthday">Birthday</button>
+              <button class="filter-pill" type="button" data-rarity="rarity_3">3★</button>
+              <button class="filter-pill" type="button" data-rarity="rarity_2">2★</button>
+              <button class="filter-pill" type="button" data-rarity="rarity_1">1★</button>
+            </div>
+            <div id="storyCardCharStrip" class="story-char-strip" aria-label="Filter cards by character"></div>
+          </div>
+        </div>
+
+        <div id="storyAreaFilters" class="story-filter-strip hidden">
+          <div class="story-filter-row">
+            <div class="filter-bar" id="storyAreaTypeBar">
+              <button class="filter-pill active" type="button" data-area-type="all">All Areas</button>
+              <button class="filter-pill" type="button" data-area-type="reality_world">Real World</button>
+              <button class="filter-pill" type="button" data-area-type="spirit_world">SEKAI</button>
+            </div>
+            <div id="storyAreaCharStrip" class="story-char-strip" aria-label="Filter locations by participating character"></div>
+          </div>
+        </div>
+
+        <!-- Scrollable Visual Grid Content -->
+        <div id="storyBrowserScroll" class="story-browser-scroll"></div>
+      </section>
+
+      <!-- Step 3: Episode / Part 1-2 Detail Stage + Right Inspector -->
+      <div id="storyDetailView" class="cockpit hidden">
+        <main class="stage-main">
+          <section class="stage-hero">
+            <div class="stage-hero-top">
+              <div class="story-detail-hero-row">
+                <button id="btnStoryBackBrowser" class="btn btn-sm btn-ghost btn-back-songs" type="button">← Back</button>
+                <div id="storyDetailVisualWrap" class="story-detail-visual-wrap hidden">
+                  <img id="storyDetailVisual" class="story-detail-visual" alt="" />
+                </div>
+                <div class="stage-title-wrap">
+                  <span id="storyDetailEyebrow" class="eyebrow">STORY EPISODES</span>
+                  <h1 id="storyDetailTitle" class="mv-heading">Story</h1>
+                  <div id="storyDetailSub" class="mv-composer"></div>
+                </div>
+              </div>
+            </div>
+            <div class="cast-toolbar">
+              <div class="story-opts-grid">
+                <label class="check-chip"><input id="storyAutoToggle" type="checkbox" checked /><span>Auto-Advance</span></label>
+                <label class="check-chip"><input id="storyMuteToggle" type="checkbox" /><span>Mute All</span></label>
+                <label class="check-chip"><input id="storyMuteBgmToggle" type="checkbox" /><span>Mute BGM</span></label>
+                <label class="check-chip"><input id="storyHideUiToggle" type="checkbox" /><span>Hide Textbox</span></label>
+              </div>
+              <span id="storyDetailEpCount" class="mono-muted">0 episodes</span>
+            </div>
           </section>
 
-          <section class="story-pane">
-            <div class="story-pane-head">
-              <span id="storySelectedGroupTitle" class="eyebrow">EPISODES</span>
+          <div class="story-detail-body">
+            <div id="storyAreaDetailFilters" class="story-area-detail-filters hidden">
+              <input id="storyDetailSearch" class="input-field story-detail-search" type="text" placeholder="Filter conversations by character or ID..." />
+              <div id="storyDetailCharStrip" class="story-char-strip" aria-label="Filter conversations in this location by character"></div>
             </div>
             <div id="storySelectedOutline" class="story-outline hidden"></div>
-            <div id="storyEpisodeList" class="story-list"></div>
+            <div id="storyEpisodeList" class="story-ep-grid"></div>
+          </div>
+        </main>
+
+        <aside class="rail-inspector">
+          <section class="insp-section">
+            <div class="insp-head">
+              <span class="eyebrow">EPISODE ASSETS</span>
+              <span id="storyAssetBadge" class="status-pill pill-warn">Select Episode</span>
+            </div>
+            <div id="storyAssetMsg" class="asset-status-msg">Pick an episode to inspect Live2D models, backgrounds, and voices.</div>
+            <div id="storyMetaChips" class="story-meta-chips"></div>
           </section>
-        </div>
-      </main>
 
-      <aside class="rail-inspector">
-        <section class="insp-section">
-          <div class="insp-head">
-            <span class="eyebrow">EPISODE ASSETS</span>
-            <span id="storyAssetBadge" class="status-pill pill-warn">Select Episode</span>
-          </div>
-          <div id="storyAssetMsg" class="asset-status-msg">Pick an episode to inspect Live2D models, backgrounds, and voices.</div>
-          <div id="storyMetaChips" class="story-meta-chips"></div>
-        </section>
+          <section class="insp-section export-cta-section">
+            <div class="insp-head">
+              <span class="eyebrow">EXPORT STORY VIDEO</span>
+              <button id="btnStoryOpenOut" class="btn btn-xs btn-ghost" type="button">Open Folder</button>
+            </div>
+            <button id="btnStoryExportMp4" class="btn btn-sky btn-chamfer btn-export-lg btn-full" type="button" disabled>Export Story MP4</button>
+            <div class="export-spec-row">
+              <span id="storyExportSpecSummary" class="mono-muted">1080p · 60 fps · CRF 18</span>
+              <button id="btnStoryOpenSettings" class="link-btn" type="button">Settings</button>
+            </div>
+          </section>
 
-        <section class="insp-section export-cta-section">
-          <div class="insp-head">
-            <span class="eyebrow">EXPORT STORY VIDEO</span>
-            <button id="btnStoryOpenOut" class="btn btn-xs btn-ghost" type="button">Open Folder</button>
-          </div>
-          <button id="btnStoryExportMp4" class="btn btn-sky btn-chamfer btn-export-lg" type="button" disabled>Export Story MP4</button>
-          <div class="export-spec-row">
-            <span id="storyExportSpecSummary" class="mono-muted">1080p · 60 fps · CRF 18</span>
-            <button id="btnStoryOpenSettings" class="link-btn" type="button">Settings</button>
-          </div>
-        </section>
-
-        <section class="insp-section insp-grow">
-          <div class="insp-head">
-            <span class="eyebrow">RECENT RENDERS</span>
-            <span id="storyRenderCountBadge" class="mono-count">0</span>
-          </div>
-          <div id="storyRenderList" class="render-list"></div>
-        </section>
-      </aside>
+          <section class="insp-section insp-grow">
+            <div class="insp-head">
+              <span class="eyebrow">RECENT RENDERS</span>
+              <span id="storyRenderCountBadge" class="mono-count">0</span>
+            </div>
+            <div id="storyRenderList" class="render-list"></div>
+          </section>
+        </aside>
+      </div>
     </div>
   </div>
 

@@ -42,9 +42,22 @@ window.Studio = (() => {
       renderPaused: false,
     },
     story: {
-      category: "event",
+      step: "hub", // "hub" | "browser" | "detail"
+      tab: "main_event", // "main_event" | "card" | "area"
+      meta: null,
+      unitFilter: "all",
+      charFilter: 0,
+      rarityFilter: "all",
+      areaTypeFilter: "all",
       query: "",
-      groups: [],
+      offset: 0,
+      total: 0,
+      mainEventData: { unitStories: [], eventStories: [], specialStories: [] },
+      cardItems: [],
+      areaLocations: [],
+      detailArea: null,
+      detailCharFilter: 0,
+      detailQuery: "",
       currentGroup: null,
       currentEpisode: null,
       lastPlan: null,
@@ -88,7 +101,7 @@ window.Studio = (() => {
     $("btnWatchLive").disabled =
       busy ||
       (state.appMode === "3dmv" && (!state.currentMv || state.mvStep !== "stage")) ||
-      (state.appMode === "story" && !state.story.currentEpisode);
+      (state.appMode === "story" && (!state.story.currentEpisode || state.story.step !== "detail"));
     $("btnExportMp4").disabled = busy || !state.currentMv;
     $("btnDownloadSync").disabled = busy || !state.currentMv || Boolean(state.lastAssetCheck && state.lastAssetCheck.readyToPlay);
     $("btnConfirmDownload").disabled = busy;
@@ -124,5 +137,30 @@ window.Studio = (() => {
     return asset ? `${thumbsBase()}/jacket/${asset}.webp` : "";
   }
 
-  return { state, $, apiCall, fmtBytes, setProgress, setBusy, charThumbUrl, costumeThumbUrl, jacketThumbUrl };
+  function eventBannerThumbUrl(asset) {
+    return asset ? `${thumbsBase()}/event_banner/${asset}.webp` : "";
+  }
+
+  function cardArtThumbUrl(asset) {
+    return asset ? `${thumbsBase()}/card_art/${asset}.webp` : "";
+  }
+
+  function areaBgThumbUrl(bgName) {
+    return bgName ? `${thumbsBase()}/area_bg/${bgName}.webp` : "";
+  }
+
+  return {
+    state,
+    $,
+    apiCall,
+    fmtBytes,
+    setProgress,
+    setBusy,
+    charThumbUrl,
+    costumeThumbUrl,
+    jacketThumbUrl,
+    eventBannerThumbUrl,
+    cardArtThumbUrl,
+    areaBgThumbUrl,
+  };
 })();

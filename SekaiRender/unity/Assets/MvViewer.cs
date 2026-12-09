@@ -229,13 +229,7 @@ public partial class MvViewer : MonoBehaviour
     // Render / FFmpeg state
     private bool _renderMode;
     private bool _renderFinished;
-    private RenderTexture _recordRT;
-    private Texture2D _readTex;
-    private Process _ffmpeg;
-    private Stream _ffmpegIn;
-    private BlockingCollection<byte[]> _ffmpegQueue;
-    private Thread _ffmpegWriterThread;
-    private volatile Exception _ffmpegWriteError;
+    private FfmpegPipeRecorder _recorder;
     private int _renderedFrames;
     private int _totalRenderFrames;
     private double _renderStartSec;

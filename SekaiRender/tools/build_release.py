@@ -187,25 +187,28 @@ def main() -> int:
         raise RuntimeError(f"build_standalone.py failed (rc={proc.returncode})")
 
     # Safely update local dist/SekaiRender/ without touching output/ or cached bundles
-    if local_dist.is_dir():
-        shutil.copy2(STAGE_FRESH / "SekaiRender.exe", local_dist / "SekaiRender.exe")
-        if (local_dist / "_internal").exists():
-            shutil.rmtree(local_dist / "_internal")
-        shutil.copytree(STAGE_FRESH / "_internal", local_dist / "_internal")
-        if not args.patch_only and not args.keep_dist_player and (STAGE_FRESH / "player").is_dir():
-            if (local_dist / "player").exists():
-                shutil.rmtree(local_dist / "player")
-            shutil.copytree(STAGE_FRESH / "player", local_dist / "player")
-        for fn in ("abcache.db", "abcache_slim.msgpack", "costumes_index.msgpack"):
-            sp = STAGE_FRESH / "data" / fn
-            if sp.is_file():
-                shutil.copy2(sp, local_dist / "data" / fn)
-        if (STAGE_FRESH / "data" / "master").is_dir():
-            if (local_dist / "data" / "master").exists():
-                shutil.rmtree(local_dist / "data" / "master")
-            shutil.copytree(STAGE_FRESH / "data" / "master", local_dist / "data" / "master")
-    else:
-        shutil.copytree(STAGE_FRESH, local_dist)
+    try:
+        if local_dist.is_dir():
+            shutil.copy2(STAGE_FRESH / "SekaiRender.exe", local_dist / "SekaiRender.exe")
+            if (local_dist / "_internal").exists():
+                shutil.rmtree(local_dist / "_internal")
+            shutil.copytree(STAGE_FRESH / "_internal", local_dist / "_internal")
+            if not args.patch_only and not args.keep_dist_player and (STAGE_FRESH / "player").is_dir():
+                if (local_dist / "player").exists():
+                    shutil.rmtree(local_dist / "player")
+                shutil.copytree(STAGE_FRESH / "player", local_dist / "player")
+            for fn in ("abcache.db", "abcache_slim.msgpack", "costumes_index.msgpack"):
+                sp = STAGE_FRESH / "data" / fn
+                if sp.is_file():
+                    shutil.copy2(sp, local_dist / "data" / fn)
+            if (STAGE_FRESH / "data" / "master").is_dir():
+                if (local_dist / "data" / "master").exists():
+                    shutil.rmtree(local_dist / "data" / "master")
+                shutil.copytree(STAGE_FRESH / "data" / "master", local_dist / "data" / "master")
+        else:
+            shutil.copytree(STAGE_FRESH, local_dist)
+    except PermissionError as exc:
+        print(f"[build_release] WARNING: local dist/SekaiRender is in use ({exc}); continuing release build from clean stage.")
 
     # 2. Build fast ~41 MB app-only update zip
     patch_name = f"SekaiRender-app-update-{ver}.zip"
@@ -226,6 +229,8 @@ def main() -> int:
             "--version",
             ver,
             "--skip-pyinstaller",
+            "--app-dir",
+            str(STAGE_FRESH),
             "--player-dir",
             str(effective_player_dir),
         ]

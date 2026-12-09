@@ -169,10 +169,7 @@
     }
   }
 
-  S.runCatalogRefresh = runCatalogRefresh;
   S.checkCatalogUpdateAsync = checkCatalogUpdateAsync;
   S.checkAppUpdateAsync = checkAppUpdateAsync;
-  S.openUpdateModal = openUpdateModal;
-  S.closeUpdateModal = closeUpdateModal;
   S.wireUpdater = wireUpdater;
 })();

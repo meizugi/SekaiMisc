@@ -23,7 +23,8 @@ from .config import (
     UNITY_PROJECT_DIR,
 )
 from .downloader import download_bundles
-from .story_catalog import StoryCatalog, decode_story_audio_bundles
+from .story_audio import decode_story_audio_bundles
+from .story_catalog import StoryCatalog
 
 ProgressCallback = Callable[[dict[str, Any]], None]
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
@@ -204,6 +205,7 @@ def run_story_session(
         "scenarioId": scenario_id,
         "title": f"{ep.get('groupTitle', '')} — {ep.get('title', '')}".strip(" —"),
         "scenarioBundlePath": scen_win64,
+        "fallbackBackground": str(ep.get("fallbackBackground") or ""),
         "bundleFiles": win64_files,
         "audioMap": [{"key": k, "path": v} for k, v in sorted(audio_map.items())],
         "translationMap": custom_tl,

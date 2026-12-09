@@ -250,6 +250,5 @@
   S.renderMvList = renderMvList;
   S.selectMv = selectMv;
   S.showMvBrowser = showMvBrowser;
-  S.showMvStage = showMvStage;
   S.wireLibrary = wireLibrary;
 })();

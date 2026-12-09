@@ -97,12 +97,6 @@ class DesktopApi:
             enriched.append(copy)
         return enriched
 
-    def get_progress(self) -> dict[str, Any]:
-        return dict(self._last_progress)
-
-    def get_settings(self) -> dict[str, Any]:
-        return {"ok": True, "settings": load_app_settings()}
-
     def save_settings(self, updates: dict[str, Any]) -> dict[str, Any]:
         return {"ok": True, "settings": save_app_settings(updates or {})}
 
@@ -638,22 +632,84 @@ class DesktopApi:
 
     # --- Story Reader API ---
 
-    def list_stories(self, category: str = "event", query: str = "", limit: int = 100) -> dict[str, Any]:
+    def get_story_hub_meta(self) -> dict[str, Any]:
         try:
             self.catalog.load()
             self.story_catalog.ensure_loaded()
-            items = self.story_catalog.list_stories(category=category, query=query, limit=int(limit or 100))
-            return {
-                "ok": True,
-                "category": category,
-                "stories": items,
-                "counts": {
-                    "event": len(self.story_catalog.event_stories),
-                    "unit": len(self.story_catalog.unit_stories),
-                    "card": len(self.story_catalog.card_stories),
-                    "special": len(self.story_catalog.special_stories),
-                },
-            }
+            meta = self.story_catalog.get_hub_meta()
+            bg_names = sorted({a.get("fallbackBackground", "") for a in meta.get("areas") or [] if a.get("fallbackBackground")})
+            thumbnail_store.ensure_area_bg_thumbs(bg_names)
+            return {"ok": True, **meta}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def list_story_hub(self, tab: str = "main_event", filters: dict[str, Any] | None = None) -> dict[str, Any]:
+        try:
+            self.catalog.load()
+            self.story_catalog.ensure_loaded()
+            f = filters or {}
+            t = (tab or "main_event").lower()
+            if t == "card":
+                res = self.story_catalog.list_card_stories(
+                    char_id=int(f.get("characterId") or 0),
+                    rarity=str(f.get("rarity") or "all"),
+                    query=str(f.get("query") or ""),
+                    limit=int(f.get("limit") or 120),
+                    offset=int(f.get("offset") or 0),
+                )
+                return {"ok": True, "tab": t, **res}
+            if t == "area":
+                res = self.story_catalog.list_area_locations(
+                    char_id=int(f.get("characterId") or 0),
+                    area_type=str(f.get("areaType") or "all"),
+                    query=str(f.get("query") or ""),
+                )
+                bg_names = sorted({loc.get("fallbackBackground", "") for loc in res.get("locations") or [] if loc.get("fallbackBackground")})
+                thumbnail_store.ensure_area_bg_thumbs(bg_names)
+                return {"ok": True, "tab": t, **res}
+            res = self.story_catalog.list_main_and_event(
+                unit=str(f.get("unit") or "all"),
+                query=str(f.get("query") or ""),
+                limit=int(f.get("limit") or 300),
+            )
+            return {"ok": True, "tab": "main_event", **res}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def list_area_location_convos(
+        self,
+        area_id: int,
+        char_id: int = 0,
+        query: str = "",
+        limit: int = 400,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        try:
+            self.catalog.load()
+            self.story_catalog.ensure_loaded()
+            res = self.story_catalog.list_area_convos(
+                char_id=int(char_id or 0),
+                area_id=int(area_id or 0),
+                query=str(query or ""),
+                limit=int(limit or 400),
+                offset=int(offset or 0),
+            )
+            return {"ok": True, **res}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def ensure_story_thumbs(self, kind: str, assets: list[str]) -> dict[str, Any]:
+        try:
+            k = (kind or "").lower()
+            if k == "event_banner":
+                written = thumbnail_store.ensure_event_banners(assets or [])
+            elif k == "card_art":
+                written = thumbnail_store.ensure_card_arts(assets or [])
+            elif k == "area_bg":
+                written = thumbnail_store.ensure_area_bg_thumbs(assets or [])
+            else:
+                written = 0
+            return {"ok": True, "kind": k, "written": written}
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
@@ -768,9 +824,6 @@ class DesktopApi:
         finally:
             with self._lock:
                 self._busy = False
-
-    def list_presets(self) -> dict[str, Any]:
-        return {"ok": True, "presets": list_presets()}
 
     def save_preset(self, name: str, mv_id: str, vocal_ab: str, slots: list[dict[str, Any]]) -> dict[str, Any]:
         return save_preset(name, mv_id, vocal_ab, slots)

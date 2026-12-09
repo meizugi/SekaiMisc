@@ -1,36 +1,13 @@
 using System;
-using System.Collections.Concurrent;
-using System.Collections.Generic;
-using System.Diagnostics;
 using System.Globalization;
 using System.IO;
-using System.Linq;
-using System.Reflection;
-using System.Threading;
-using Sekai;
-using Sekai.Core;
-using Sekai.Core.Graphics;
-using Sekai.Core.Live;
-using Sekai.Core.Rendering;
-using Sekai.Core.Setup3DUtility;
-using Sekai.Live;
-using Sekai.Live.Model;
-using Sekai.Rendering;
-using Sekai.Scripts.Live.Common;
-using Sekai.Timeline.Common;
-using TMPro;
 using UnityEngine;
-using UnityEngine.Playables;
 using UnityEngine.Rendering;
-using UnityEngine.Rendering.Universal;
-using UnityEngine.Timeline;
-using UTJ;
 using Debug = UnityEngine.Debug;
 
 #if UNITY_EDITOR
 using UnityEditor;
 #endif
-
 
 public partial class MvViewer
 {
@@ -59,61 +36,22 @@ public partial class MvViewer
         Application.targetFrameRate = -1;
         Application.runInBackground = true;
 
-        _recordRT = new RenderTexture(w, h, 24, RenderTextureFormat.ARGB32) { antiAliasing = 1 };
-        _recordRT.Create();
-        _readTex = new Texture2D(w, h, TextureFormat.RGB24, false);
+        _recorder = new FfmpegPipeRecorder();
+        _recorder.AllocateTargets(w, h, fps);
         if (_activePlayer != null && _activePlayer.cam != null)
-            _activePlayer.cam.targetTexture = _recordRT;
+            _activePlayer.cam.targetTexture = _recorder.RenderTarget;
 
         string outPath = _cfg.outputMp4Path;
         Directory.CreateDirectory(Path.GetDirectoryName(outPath));
 
-        bool muxAudio = !_cfg.muteAudio && !string.IsNullOrEmpty(_cfg.audioWavPath) && File.Exists(_cfg.audioWavPath);
+        string audioWav = (!_cfg.muteAudio && !string.IsNullOrEmpty(_cfg.audioWavPath) && File.Exists(_cfg.audioWavPath))
+            ? _cfg.audioWavPath
+            : null;
         double audioStart = Math.Max(0.0, _renderStartSec + _audioOffsetSec);
+        string args = FfmpegPipeRecorder.BuildArgs(w, h, fps, crf, outPath, audioWav, audioStart, padAudio: true);
 
-        string args;
-        if (muxAudio)
-        {
-            args = string.Format(
-                CultureInfo.InvariantCulture,
-                "-y -f rawvideo -pix_fmt rgb24 -s {0}x{1} -r {2} -i - -ss {3:F3} -i \"{4}\" -vf vflip -af apad -map 0:v:0 -map 1:a:0 -c:v libx264 -preset fast -crf {5} -pix_fmt yuv420p -c:a aac -b:a 192k -movflags +faststart -shortest \"{6}\"",
-                w, h, fps, audioStart, _cfg.audioWavPath, crf, outPath
-            );
-        }
-        else
-        {
-            args = string.Format(
-                CultureInfo.InvariantCulture,
-                "-y -f rawvideo -pix_fmt rgb24 -s {0}x{1} -r {2} -i - -vf vflip -c:v libx264 -preset fast -crf {3} -pix_fmt yuv420p -movflags +faststart \"{4}\"",
-                w, h, fps, crf, outPath
-            );
-        }
-
-        Debug.Log($"[MvViewer] SETUP Starting FFmpeg ({w}x{h} @ {fps}fps, {_totalRenderFrames} frames, audio={muxAudio}): {outPath}");
-        string ffmpegExe = !string.IsNullOrEmpty(_cfg.ffmpegPath) ? _cfg.ffmpegPath : "ffmpeg";
-        var psi = new ProcessStartInfo(ffmpegExe, args)
-        {
-            UseShellExecute = false,
-            RedirectStandardInput = true,
-            RedirectStandardError = true,
-            CreateNoWindow = true,
-        };
-        _ffmpeg = Process.Start(psi);
-        _ffmpeg.ErrorDataReceived += (_, e) =>
-        {
-            if (!string.IsNullOrEmpty(e.Data) && (e.Data.Contains("Error") || e.Data.Contains("error")))
-                Debug.LogWarning("[ffmpeg] " + e.Data);
-        };
-        _ffmpeg.BeginErrorReadLine();
-        _ffmpegIn = _ffmpeg.StandardInput.BaseStream;
-        _ffmpegWriteError = null;
-        _ffmpegQueue = new BlockingCollection<byte[]>(8);
-        _ffmpegWriterThread = new Thread(FfmpegWriterLoop)
-        {
-            IsBackground = true,
-            Name = "MvFfmpegWriter",
-        };
-        _ffmpegWriterThread.Start();
+        Debug.Log($"[MvViewer] SETUP Starting FFmpeg ({w}x{h} @ {fps}fps, {_totalRenderFrames} frames, audio={audioWav != null}): {outPath}");
+        _recorder.StartProcess(_cfg.ffmpegPath, args, "MvFfmpegWriter");
 
         EvaluateAll(_renderStartSec);
         SyncActiveCameraPostEffect();
@@ -149,45 +87,20 @@ public partial class MvViewer
         EvaluateAll(_pendingRenderTime);
     }
 
-    private void FfmpegWriterLoop()
-    {
-        try
-        {
-            foreach (byte[] frame in _ffmpegQueue.GetConsumingEnumerable())
-            {
-                if (_ffmpegIn == null) break;
-                _ffmpegIn.Write(frame, 0, frame.Length);
-            }
-        }
-        catch (Exception ex)
-        {
-            _ffmpegWriteError = ex;
-        }
-    }
-
     private bool CaptureCurrentRenderFrame(double t)
     {
         SyncActiveCameraPostEffect();
         Camera activeCam = _activePlayer != null ? _activePlayer.cam : null;
-        if (activeCam == null) return false;
+        if (activeCam == null || _recorder == null || _recorder.RenderTarget == null) return false;
 
         var prevTarget = activeCam.targetTexture;
-        var prevActive = RenderTexture.active;
-        activeCam.targetTexture = _recordRT;
+        activeCam.targetTexture = _recorder.RenderTarget;
         activeCam.Render();
         if (_cutInTransAlpha > 0.001f)
-            DrawTransitionOverlayToRT(_recordRT, _cutInTransColor, _cutInTransAlpha);
-        RenderTexture.active = _recordRT;
-        _readTex.ReadPixels(new Rect(0, 0, _recordRT.width, _recordRT.height), 0, 0, false);
-        RenderTexture.active = prevActive;
+            DrawTransitionOverlayToRT(_recorder.RenderTarget, _cutInTransColor, _cutInTransAlpha);
+        bool ok = _recorder.CaptureRenderTarget();
         activeCam.targetTexture = prevTarget;
-
-        byte[] raw = _readTex.GetRawTextureData();
-        if (_ffmpegWriteError != null) return false;
-        if (_ffmpegQueue != null)
-            _ffmpegQueue.Add(raw);
-        else
-            _ffmpegIn.Write(raw, 0, raw.Length);
+        if (!ok) return false;
 
         _renderedFrames++;
 
@@ -208,7 +121,7 @@ public partial class MvViewer
 
         CaptureCurrentRenderFrame(_pendingRenderTime);
 
-        if (_renderedFrames >= _totalRenderFrames || _ffmpegWriteError != null)
+        if (_renderedFrames >= _totalRenderFrames || (_recorder != null && _recorder.HasError))
         {
             FinishRender();
         }
@@ -259,56 +172,19 @@ public partial class MvViewer
 
     private int StopRenderResources()
     {
-        int code = 0;
-        if (_ffmpegQueue != null)
-        {
-            try { _ffmpegQueue.CompleteAdding(); } catch { }
-        }
-        if (_ffmpegWriterThread != null)
-        {
-            try { _ffmpegWriterThread.Join(30000); } catch { }
-            _ffmpegWriterThread = null;
-        }
-        if (_ffmpegQueue != null)
-        {
-            try { _ffmpegQueue.Dispose(); } catch { }
-            _ffmpegQueue = null;
-        }
-        if (_ffmpegWriteError != null)
-        {
-            Debug.LogError("[MvViewer] FFmpeg pipe write failed: " + _ffmpegWriteError.Message);
-            code = 1;
-        }
-        try { _ffmpegIn?.Flush(); _ffmpegIn?.Close(); } catch { }
-        _ffmpegIn = null;
-        if (_ffmpeg != null)
-        {
-            try
-            {
-                if (!_ffmpeg.WaitForExit(60000)) _ffmpeg.Kill();
-                if (_ffmpeg.ExitCode != 0) code = _ffmpeg.ExitCode;
-            }
-            catch { code = 1; }
-            _ffmpeg.Dispose();
-            _ffmpeg = null;
-        }
-        if (_recordRT != null)
+        if (_recorder != null)
         {
             for (int i = 0; i < _players.Count; i++)
             {
                 var cam = _players[i]?.cam;
-                if (cam != null && cam.targetTexture == _recordRT) cam.targetTexture = null;
+                if (cam != null && cam.targetTexture == _recorder.RenderTarget)
+                    cam.targetTexture = null;
             }
-            _recordRT.Release();
-            Destroy(_recordRT);
-            _recordRT = null;
+            int code = _recorder.StopAndDispose("MvViewer");
+            _recorder = null;
+            return code;
         }
-        if (_readTex != null)
-        {
-            Destroy(_readTex);
-            _readTex = null;
-        }
-        return code;
+        return 0;
     }
 
     // =========================================================================

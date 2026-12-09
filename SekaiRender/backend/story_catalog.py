@@ -1,11 +1,9 @@
-"""Project SEKAI Story Reader catalog, dependency resolver, and CriWare voice/BGM/SE decoder."""
+"""Project SEKAI Story Reader catalog and episode dependency resolver."""
 
 from __future__ import annotations
 
 import json
-import os
 import re
-import subprocess
 import warnings
 from pathlib import Path
 from typing import Any
@@ -13,20 +11,12 @@ from typing import Any
 import UnityPy
 
 from .abcache_index import AbcacheIndex, scan_local_bundles
-from .config import (
-    AUDIO_DIR,
-    BUNDLES_DIR,
-    MASTER_DIR,
-    UNITY_FALLBACK_VERSION,
-    VGMSTREAM_CLI_EXE,
-)
+from .config import BUNDLES_DIR, MASTER_DIR, UNITY_FALLBACK_VERSION
 from .downloader import download_bundles
 from .master_db import ensure_story_master_db
 
 UnityPy.config.FALLBACK_UNITY_VERSION = UNITY_FALLBACK_VERSION
 warnings.filterwarnings("ignore", category=UserWarning, module=r"UnityPy(\.|$)")
-
-_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
 
 UNIT_LABELS = {
     "light_sound": "Leo/need",
@@ -37,9 +27,57 @@ UNIT_LABELS = {
     "piapro": "VIRTUAL SINGER",
 }
 
+RARITY_LABELS = {
+    "rarity_4": "4★",
+    "rarity_birthday": "Birthday",
+    "rarity_3": "3★",
+    "rarity_2": "2★",
+    "rarity_1": "1★",
+}
+
+# Verified real JP scenario/background/* bundle names for each areas.json id
+# (Area Conversation ScenarioSceneData entries leave FirstBackground empty).
+AREA_FALLBACK_BG: dict[int, str] = {
+    1: "bg_a002301",   # Scramble Crossing
+    2: "bg_a002401",   # Shibuya Center Street
+    3: "bg_a001701",   # Shopping Mall
+    4: "bg_a001801",   # Music Shop
+    5: "bg_f000101",   # School SEKAI (Classroom)
+    7: "bg_b001001",   # Stage SEKAI
+    8: "bg_c000501",   # Street SEKAI (Crase Cafe)
+    9: "bg_d000401",   # Wonderland SEKAI
+    10: "bg_e000501",  # Empty SEKAI
+    11: "bg_a000101",  # Kamiyama High School
+    12: "bg_d000301",  # Phoenix Wonderland
+    13: "bg_a000201",  # Miyamasuzaka Girls Academy
+    14: "bg_i000101",  # Evillious Collab SEKAI
+    15: "bg_a000401",  # Mikudemy Classroom
+    16: "bg_a000901",  # Mikudemy Track Field
+    17: "bg_f000701",  # School SEKAI (Station / Starry Sky)
+    18: "bg_b001001",  # Stage SEKAI (Flower Field)
+    19: "bg_c000401",  # Street SEKAI (Plaza)
+    20: "bg_d000401",  # Wonderland SEKAI (Port)
+    21: "bg_e000501",  # Empty SEKAI (Lake)
+    22: "bg_d000401",  # Puroland SEKAI
+    23: "bg_f000701",  # Mysterious Time SEKAI (Past?)
+    24: "bg_f000701",  # Mysterious Time SEKAI (Future?)
+    25: "bg_f000701",  # SEKAI of the Open Window
+    26: "bg_d000201",  # ASTRO FES Venue
+    27: "bg_e000501",  # ??? SEKAI
+    28: "bg_d000301",  # Mysterious Village SEKAI
+}
+
+VS_SUBGROUP_PREFIXES = (
+    ("vsleo_", "Leo/need SEKAI"),
+    ("vsmmj_", "MORE MORE JUMP! SEKAI"),
+    ("vsstreet_", "Vivid BAD SQUAD SEKAI"),
+    ("vswonder_", "Wonderlands×Showtime SEKAI"),
+    ("vsnightcode_", "25-ji, Nightcord de. SEKAI"),
+)
+
 
 class StoryCatalog:
-    """Lazy catalog for Event Stories, Unit Stories, Card Side Stories, and Special Stories."""
+    """Lazy catalog for Main/Event Stories, Card Side Stories, Special Stories, and Area Conversations."""
 
     def __init__(self, abcache: AbcacheIndex) -> None:
         self.abcache = abcache
@@ -47,11 +85,19 @@ class StoryCatalog:
         self.character2ds: dict[int, dict[str, Any]] = {}
         self.events_by_id: dict[int, dict[str, Any]] = {}
         self.cards_by_id: dict[int, dict[str, Any]] = {}
+        self.areas_by_id: dict[int, dict[str, Any]] = {}
+        self.areas_list: list[dict[str, Any]] = []
         self.event_stories: list[dict[str, Any]] = []
         self.unit_stories: list[dict[str, Any]] = []
         self.special_stories: list[dict[str, Any]] = []
         self.card_stories: list[dict[str, Any]] = []
+        self.area_convos: list[dict[str, Any]] = []
         self.episodes_by_uid: dict[str, dict[str, Any]] = {}
+
+    @staticmethod
+    def _read_master_list(filename: str) -> list[dict[str, Any]]:
+        p = MASTER_DIR / filename
+        return json.loads(p.read_text(encoding="utf-8")) if p.is_file() else []
 
     def ensure_loaded(self, force_reload: bool = False) -> None:
         if self._loaded and not force_reload:
@@ -63,39 +109,59 @@ class StoryCatalog:
         self.character2ds.clear()
         self.events_by_id.clear()
         self.cards_by_id.clear()
+        self.areas_by_id.clear()
+        self.areas_list.clear()
         self.event_stories.clear()
         self.unit_stories.clear()
         self.special_stories.clear()
         self.card_stories.clear()
+        self.area_convos.clear()
         self.episodes_by_uid.clear()
 
-        def _read(fn: str) -> list[dict[str, Any]]:
-            p = MASTER_DIR / fn
-            return json.loads(p.read_text(encoding="utf-8")) if p.is_file() else []
-
-        for c2 in _read("character2ds.json"):
+        for c2 in self._read_master_list("character2ds.json"):
             self.character2ds[int(c2["id"])] = c2
-        for ev in _read("events.json"):
+        for ev in self._read_master_list("events.json"):
             self.events_by_id[int(ev["id"])] = ev
-        for cd in _read("cards.json"):
+        for cd in self._read_master_list("cards.json"):
             self.cards_by_id[int(cd["id"])] = cd
+        for ar in self._read_master_list("areas.json"):
+            self.areas_by_id[int(ar["id"])] = ar
 
-        char_names: dict[int, str] = {}
-        for ch in _read("gameCharacters.json"):
-            cid = int(ch["id"])
-            full = f"{ch.get('firstName', '')} {ch.get('givenName', '')}".strip() or f"Char {cid}"
-            char_names[cid] = full
+        gcu_unit = {
+            int(gcu["id"]): str(gcu.get("unit") or "")
+            for gcu in self._read_master_list("gameCharacterUnits.json")
+        }
+        char_names = {
+            int(ch["id"]): (f"{ch.get('firstName', '')} {ch.get('givenName', '')}".strip() or f"Char {ch['id']}")
+            for ch in self._read_master_list("gameCharacters.json")
+        }
+        outside_names = {
+            int(oc["id"]): str(oc.get("name") or f"NPC {oc['id']}")
+            for oc in self._read_master_list("outsideCharacters.json")
+        }
 
         sizes = self.abcache.sizes
+        self._load_event_stories(sizes, gcu_unit)
+        self._load_unit_stories(sizes)
+        self._load_special_stories(sizes)
+        self._load_card_stories(sizes, char_names)
+        self._load_area_convos(sizes, char_names, outside_names)
+        self._loaded = True
 
-        # 1. Event Stories (newest first)
-        for es in sorted(_read("eventStories.json"), key=lambda x: int(x.get("eventId", 0)), reverse=True):
+    def _load_event_stories(self, sizes: dict[str, int], gcu_unit: dict[int, str]) -> None:
+        for es in sorted(self._read_master_list("eventStories.json"), key=lambda x: int(x.get("eventId", 0)), reverse=True):
             ev_id = int(es.get("eventId", es.get("id", 0)))
             ev = self.events_by_id.get(ev_id, {})
             ab = str(es.get("assetbundleName") or ev.get("assetbundleName") or "")
             scen_bundle = f"event_story/{ab}/scenario"
             if scen_bundle not in sizes:
                 continue
+            ev_unit = str(ev.get("unit") or "none")
+            banner_gcu = int(es.get("bannerGameCharacterUnitId") or 0)
+            banner_unit = gcu_unit.get(banner_gcu, "")
+            eff_unit = ev_unit if ev_unit != "none" else (banner_unit if banner_unit == "piapro" else "none")
+            banner_asset = ab if ab and f"home/banner/{ab}" in sizes else ""
+
             eps_out: list[dict[str, Any]] = []
             for ep in es.get("eventStoryEpisodes") or []:
                 scen_id = str(ep.get("scenarioId") or "")
@@ -128,18 +194,22 @@ class StoryCatalog:
                     "id": f"event:{ev_id}",
                     "eventId": ev_id,
                     "category": "event",
+                    "unit": eff_unit,
+                    "unitLabel": UNIT_LABELS.get(eff_unit, "Mixed Event"),
+                    "eventType": str(ev.get("eventType") or ""),
                     "title": str(ev.get("name") or f"Event #{ev_id}"),
                     "subtitle": f"Event #{ev_id} · {len(eps_out)} episodes",
                     "outline": str(es.get("outline") or ""),
                     "assetbundleName": ab,
+                    "bannerAsset": banner_asset,
                     "episodes": eps_out,
                 })
 
-        # 2. Unit Stories
-        for us in sorted(_read("unitStories.json"), key=lambda x: int(x.get("seq", 99))):
+    def _load_unit_stories(self, sizes: dict[str, int]) -> None:
+        for us in sorted(self._read_master_list("unitStories.json"), key=lambda x: int(x.get("seq", 99))):
             unit = str(us.get("unit") or "")
             unit_label = UNIT_LABELS.get(unit, unit)
-            eps_out = []
+            eps_out: list[dict[str, Any]] = []
             for ch in us.get("chapters") or []:
                 ch_ab = str(ch.get("assetbundleName") or "")
                 scen_bundle = f"scenario/unitstory/{ch_ab}"
@@ -151,6 +221,12 @@ class StoryCatalog:
                         continue
                     voice_b = f"sound/scenario/voice/{scen_id}"
                     uid = f"unit:{unit}:{scen_id}"
+                    sub_group = ""
+                    if unit == "piapro":
+                        for pfx, lbl in VS_SUBGROUP_PREFIXES:
+                            if scen_id.startswith(pfx):
+                                sub_group = lbl
+                                break
                     item = {
                         "uid": uid,
                         "category": "unit",
@@ -158,6 +234,7 @@ class StoryCatalog:
                         "groupTitle": unit_label,
                         "episodeNo": int(ep.get("episodeNo") or 0),
                         "title": str(ep.get("title") or scen_id),
+                        "subGroup": sub_group,
                         "scenarioId": scen_id,
                         "scenarioBundle": scen_bundle,
                         "voiceBundle": voice_b if voice_b in sizes else "",
@@ -173,24 +250,32 @@ class StoryCatalog:
             if eps_out:
                 self.unit_stories.append({
                     "id": f"unit:{unit}",
+                    "unit": unit,
+                    "unitLabel": unit_label,
+                    "logoPath": f"assets/unit_logos/{unit}.webp",
                     "category": "unit",
                     "title": unit_label,
                     "subtitle": f"Main Story · {len(eps_out)} episodes",
-                    "outline": "",
+                    "outline": "Includes all 5 SEKAI VIRTUAL SINGER main story arcs." if unit == "piapro" else f"{unit_label} Main Story Chapter 1",
                     "episodes": eps_out,
                 })
 
-        # 3. Special Stories
-        for sp in sorted(_read("specialStories.json"), key=lambda x: int(x.get("seq", 9999))):
+    def _load_special_stories(self, sizes: dict[str, int]) -> None:
+        for sp in sorted(self._read_master_list("specialStories.json"), key=lambda x: (int(x.get("seq", 9999)), int(x.get("id", 0)))):
             sp_id = int(sp.get("id") or 0)
-            ab = str(sp.get("assetbundleName") or "")
-            scen_bundle = f"scenario/special/{ab}"
-            if scen_bundle not in sizes:
-                continue
-            eps_out = []
+            parent_ab = str(sp.get("assetbundleName") or "")
+            eps_out: list[dict[str, Any]] = []
             for ep in sp.get("episodes") or []:
                 scen_id = str(ep.get("scenarioId") or "")
                 if not scen_id:
+                    continue
+                ep_ab = str(ep.get("assetbundleName") or parent_ab)
+                scen_bundle = ""
+                for cand in (f"scenario/special/{ep_ab}", f"scenario/special/{parent_ab}"):
+                    if cand in sizes:
+                        scen_bundle = cand
+                        break
+                if not scen_bundle:
                     continue
                 voice_b = f"sound/scenario/voice/{scen_id}"
                 uid = f"special:{sp_id}:{scen_id}"
@@ -212,15 +297,17 @@ class StoryCatalog:
                 self.special_stories.append({
                     "id": f"special:{sp_id}",
                     "category": "special",
+                    "unit": "special",
+                    "unitLabel": "Special",
                     "title": str(sp.get("title") or f"Special #{sp_id}"),
                     "subtitle": f"Special · {len(eps_out)} episodes",
                     "outline": "",
                     "episodes": eps_out,
                 })
 
-        # 4. Card Side Stories (grouped by card, newest card IDs first)
+    def _load_card_stories(self, sizes: dict[str, int], char_names: dict[int, str]) -> None:
         card_eps_map: dict[int, list[dict[str, Any]]] = {}
-        for ce in _read("cardEpisodes.json"):
+        for ce in self._read_master_list("cardEpisodes.json"):
             cid = int(ce.get("cardId") or 0)
             card_eps_map.setdefault(cid, []).append(ce)
 
@@ -235,20 +322,26 @@ class StoryCatalog:
             char_id = int(card.get("characterId") or 0)
             cname = char_names.get(char_id, f"Char {char_id}")
             prefix = str(card.get("prefix") or ab)
-            eps_out = []
+            rarity = str(card.get("cardRarityType") or "")
+            rarity_lbl = RARITY_LABELS.get(rarity, rarity)
+            card_art_asset = ab if ab and f"character/member_small/{ab}" in sizes else ""
+
+            eps_out: list[dict[str, Any]] = []
             for idx, ce in enumerate(sorted(card_eps_map[cid], key=lambda x: int(x.get("seq", 0))), start=1):
                 scen_id = str(ce.get("scenarioId") or "")
                 if not scen_id:
                     continue
                 voice_b = f"sound/card_scenario/voice/{scen_id}"
                 uid = f"card:{cid}:{scen_id}"
+                part_lbl = "Part 1 · 前編" if idx == 1 else ("Part 2 · 後編" if idx == 2 else f"Part {idx}")
                 item = {
                     "uid": uid,
                     "category": "card",
                     "groupId": str(cid),
                     "groupTitle": f"[{cname}] {prefix}",
                     "episodeNo": idx,
-                    "title": str(ce.get("title") or f"Part {idx}"),
+                    "partLabel": part_lbl,
+                    "title": str(ce.get("title") or part_lbl),
                     "scenarioId": scen_id,
                     "scenarioBundle": scen_bundle,
                     "voiceBundle": voice_b if voice_b in sizes else "",
@@ -261,37 +354,300 @@ class StoryCatalog:
                     "id": f"card:{cid}",
                     "cardId": cid,
                     "characterId": char_id,
+                    "characterName": cname,
+                    "prefix": prefix,
+                    "rarity": rarity,
+                    "rarityLabel": rarity_lbl,
+                    "assetbundleName": ab,
+                    "cardArtAsset": card_art_asset,
                     "category": "card",
                     "title": f"[{cname}] {prefix}",
-                    "subtitle": f"Card #{cid} · {card.get('cardRarityType', '')}",
+                    "subtitle": f"{rarity_lbl} · {cname} · #{cid}",
                     "outline": "",
                     "episodes": eps_out,
                 })
 
-        self._loaded = True
+    def _load_area_convos(
+        self,
+        sizes: dict[str, int],
+        char_names: dict[int, str],
+        outside_names: dict[int, str],
+    ) -> None:
+        area_counts: dict[int, int] = {}
+        for act in sorted(self._read_master_list("actionSets.json"), key=lambda x: int(x.get("id") or 0), reverse=True):
+            scen_id = str(act.get("scenarioId") or "")
+            if not scen_id:
+                continue
+            as_id = int(act.get("id") or 0)
+            scen_bundle = f"scenario/actionset/group{as_id // 100}"
+            if scen_bundle not in sizes:
+                continue
 
-    def list_stories(self, category: str = "event", query: str = "", limit: int = 80) -> list[dict[str, Any]]:
+            area_id = int(act.get("areaId") or 0)
+            area_obj = self.areas_by_id.get(area_id, {})
+            a_name = str(area_obj.get("name") or f"Area #{area_id}")
+            a_sub = str(area_obj.get("subName") or "")
+            area_label = f"{a_name} ({a_sub})" if a_sub else a_name
+            fallback_bg = AREA_FALLBACK_BG.get(area_id, "bg_a002301")
+
+            char_ids: list[int] = []
+            char_labels: list[str] = []
+            seen_cids: set[int] = set()
+            for c2id in act.get("characterIds") or []:
+                c2 = self.character2ds.get(int(c2id))
+                if not c2:
+                    continue
+                ctype = str(c2.get("characterType") or "")
+                cid_raw = int(c2.get("characterId") or 0)
+                if ctype == "game_character" and 1 <= cid_raw <= 26:
+                    if cid_raw not in seen_cids:
+                        seen_cids.add(cid_raw)
+                        char_ids.append(cid_raw)
+                        char_labels.append(char_names.get(cid_raw, f"Char {cid_raw}"))
+                elif cid_raw in outside_names:
+                    nm = outside_names[cid_raw]
+                    if nm not in char_labels:
+                        char_labels.append(nm)
+
+            voice_b = f"sound/actionset/voice/{scen_id}"
+            uid = f"area:{as_id}:{scen_id}"
+            cast_title = " × ".join(char_labels[:4]) + (" +" if len(char_labels) > 4 else "") or scen_id
+
+            item = {
+                "uid": uid,
+                "actionSetId": as_id,
+                "category": "area",
+                "groupId": str(area_id),
+                "groupTitle": area_label,
+                "areaId": area_id,
+                "areaName": area_label,
+                "areaType": str(area_obj.get("areaType") or "reality_world"),
+                "fallbackBackground": fallback_bg,
+                "characterIds": char_ids,
+                "characterNames": char_labels,
+                "episodeNo": 0,
+                "title": cast_title,
+                "scenarioId": scen_id,
+                "scenarioBundle": scen_bundle,
+                "voiceBundle": voice_b if voice_b in sizes else "",
+                "hasVoice": voice_b in sizes,
+                "extraBundles": [],
+            }
+            self.area_convos.append(item)
+            self.episodes_by_uid[uid] = item
+            area_counts[area_id] = area_counts.get(area_id, 0) + 1
+
+        for ar in sorted(self.areas_by_id.values(), key=lambda x: (int(x.get("seq") or 999), int(x.get("id") or 0))):
+            aid = int(ar["id"])
+            cnt = area_counts.get(aid, 0)
+            if cnt <= 0:
+                continue
+            a_name = str(ar.get("name") or f"Area #{aid}")
+            a_sub = str(ar.get("subName") or "")
+            self.areas_list.append({
+                "id": aid,
+                "name": f"{a_name} ({a_sub})" if a_sub else a_name,
+                "shortName": a_name,
+                "subName": a_sub,
+                "areaType": str(ar.get("areaType") or "reality_world"),
+                "fallbackBackground": AREA_FALLBACK_BG.get(aid, "bg_a002301"),
+                "count": cnt,
+            })
+
+    def get_hub_meta(self) -> dict[str, Any]:
         self.ensure_loaded()
-        cat = (category or "event").lower()
-        source = {
-            "event": self.event_stories,
-            "unit": self.unit_stories,
-            "special": self.special_stories,
-            "card": self.card_stories,
-        }.get(cat, self.event_stories)
+        return {
+            "counts": {
+                "unit": len(self.unit_stories),
+                "event": len(self.event_stories),
+                "special": len(self.special_stories),
+                "mainEventTotal": len(self.unit_stories) + len(self.event_stories) + len(self.special_stories),
+                "card": len(self.card_stories),
+                "area": len(self.area_convos),
+            },
+            "areas": self.areas_list,
+            "units": [
+                {"id": u, "label": lbl, "logoPath": f"assets/unit_logos/{u}.webp"}
+                for u, lbl in UNIT_LABELS.items()
+            ],
+        }
 
+    def list_main_and_event(
+        self,
+        unit: str = "all",
+        query: str = "",
+        limit: int = 300,
+    ) -> dict[str, Any]:
+        self.ensure_loaded()
+        u = (unit or "all").strip().lower()
         q = (query or "").strip().lower()
-        if not q:
-            return source[:limit]
 
-        out: list[dict[str, Any]] = []
-        for grp in source:
-            hay = f"{grp.get('title', '')} {grp.get('subtitle', '')} {grp.get('outline', '')}".lower()
-            if q in hay or any(q in (ep.get("title", "").lower() + " " + ep.get("scenarioId", "").lower()) for ep in grp.get("episodes", [])):
-                out.append(grp)
-                if len(out) >= limit:
-                    break
-        return out
+        def _match_grp(grp: dict[str, Any]) -> bool:
+            if not q:
+                return True
+            hay = f"{grp.get('title', '')} {grp.get('subtitle', '')} {grp.get('outline', '')} {grp.get('unitLabel', '')}".lower()
+            if q in hay:
+                return True
+            return any(
+                q in (ep.get("title", "").lower() + " " + ep.get("scenarioId", "").lower() + " " + ep.get("subGroup", "").lower())
+                for ep in grp.get("episodes", [])
+            )
+
+        units_out: list[dict[str, Any]] = []
+        if u in ("all", *UNIT_LABELS.keys()):
+            for grp in self.unit_stories:
+                if u != "all" and grp.get("unit") != u:
+                    continue
+                if _match_grp(grp):
+                    units_out.append(grp)
+
+        events_out: list[dict[str, Any]] = []
+        if u != "special":
+            for grp in self.event_stories:
+                if u == "mixed":
+                    if grp.get("unit") != "none":
+                        continue
+                elif u != "all":
+                    if grp.get("unit") != u:
+                        continue
+                if _match_grp(grp):
+                    events_out.append(grp)
+                    if len(events_out) >= limit:
+                        break
+
+        specials_out: list[dict[str, Any]] = []
+        if u == "special" or (u == "all" and bool(q)):
+            for grp in self.special_stories:
+                if _match_grp(grp):
+                    specials_out.append(grp)
+
+        return {
+            "unitStories": units_out,
+            "eventStories": events_out,
+            "specialStories": specials_out,
+        }
+
+    def list_card_stories(
+        self,
+        char_id: int = 0,
+        rarity: str = "all",
+        query: str = "",
+        limit: int = 120,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        self.ensure_loaded()
+        cid = int(char_id or 0)
+        rar = (rarity or "all").strip().lower()
+        q = (query or "").strip().lower()
+
+        matched: list[dict[str, Any]] = []
+        for grp in self.card_stories:
+            if cid > 0 and grp.get("characterId") != cid:
+                continue
+            if rar != "all" and grp.get("rarity") != rar:
+                continue
+            if q:
+                hay = f"{grp.get('title', '')} {grp.get('prefix', '')} {grp.get('characterName', '')} {grp.get('cardId', '')}".lower()
+                if q not in hay and not any(q in (ep.get("title", "").lower() + " " + ep.get("scenarioId", "").lower()) for ep in grp.get("episodes", [])):
+                    continue
+            matched.append(grp)
+
+        start = max(0, int(offset or 0))
+        end = start + max(1, int(limit or 120))
+        return {
+            "items": matched[start:end],
+            "total": len(matched),
+            "offset": start,
+            "limit": end - start,
+        }
+
+    def list_area_locations(
+        self,
+        char_id: int = 0,
+        area_type: str = "all",
+        query: str = "",
+    ) -> dict[str, Any]:
+        """Return the 27 Real World / SEKAI location cards with matching talk counts for Option B."""
+        self.ensure_loaded()
+        cid = int(char_id or 0)
+        atype = (area_type or "all").strip().lower()
+        q = (query or "").strip().lower()
+
+        filtered_counts: dict[int, int] = {}
+        sample_chars: dict[int, list[int]] = {}
+        for item in self.area_convos:
+            if cid > 0 and cid not in (item.get("characterIds") or ()):
+                continue
+            aid = int(item.get("areaId") or 0)
+            filtered_counts[aid] = filtered_counts.get(aid, 0) + 1
+            if aid not in sample_chars:
+                sample_chars[aid] = []
+            if len(sample_chars[aid]) < 6:
+                for ch_id in item.get("characterIds") or ():
+                    if ch_id not in sample_chars[aid] and len(sample_chars[aid]) < 6:
+                        sample_chars[aid].append(ch_id)
+
+        locs: list[dict[str, Any]] = []
+        total_talks = 0
+        for ar in self.areas_list:
+            aid = int(ar["id"])
+            if atype in ("reality_world", "spirit_world") and ar.get("areaType") != atype:
+                continue
+            cnt = filtered_counts.get(aid, 0)
+            if cnt <= 0:
+                continue
+            if q and q not in (ar.get("name") or "").lower():
+                # Also match if any convo inside this location matches query
+                has_hit = any(
+                    c.get("areaId") == aid
+                    and (cid <= 0 or cid in (c.get("characterIds") or ()))
+                    and q in f"{c.get('title', '')} {c.get('scenarioId', '')} {' '.join(c.get('characterNames') or ())}".lower()
+                    for c in self.area_convos
+                )
+                if not has_hit:
+                    continue
+            locs.append({
+                **ar,
+                "matchCount": cnt,
+                "sampleCharacterIds": sample_chars.get(aid, []),
+            })
+            total_talks += cnt
+
+        return {"locations": locs, "totalTalks": total_talks}
+
+    def list_area_convos(
+        self,
+        char_id: int = 0,
+        area_id: int = 0,
+        query: str = "",
+        limit: int = 120,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        self.ensure_loaded()
+        cid = int(char_id or 0)
+        aid = int(area_id or 0)
+        q = (query or "").strip().lower()
+
+        matched: list[dict[str, Any]] = []
+        for item in self.area_convos:
+            if cid > 0 and cid not in (item.get("characterIds") or ()):
+                continue
+            if aid > 0 and item.get("areaId") != aid:
+                continue
+            if q:
+                hay = f"{item.get('title', '')} {item.get('areaName', '')} {item.get('scenarioId', '')} {' '.join(item.get('characterNames') or ())}".lower()
+                if q not in hay:
+                    continue
+            matched.append(item)
+
+        start = max(0, int(offset or 0))
+        end = start + max(1, int(limit or 120))
+        return {
+            "items": matched[start:end],
+            "total": len(matched),
+            "offset": start,
+            "limit": end - start,
+        }
 
     def get_episode(self, uid: str) -> dict[str, Any] | None:
         self.ensure_loaded()
@@ -330,8 +686,8 @@ class StoryCatalog:
                 else:
                     needed_non_audio.add(b)
 
-        # 2. FirstBackground & SpecialEffect backgrounds/stills
-        first_bg = str(tt.get("FirstBackground") or "")
+        # 2. FirstBackground (or Area fallbackBackground) & SpecialEffect backgrounds/stills
+        first_bg = str(tt.get("FirstBackground") or "") or str(ep.get("fallbackBackground") or "")
         if first_bg:
             cand = f"scenario/background/{first_bg}"
             if cand in sizes:
@@ -496,85 +852,3 @@ class StoryCatalog:
             if sid.lower() == target_scenario_id.lower() or name.lower() == target_scenario_id.lower():
                 return tt
         return fallback
-
-
-def decode_story_audio_bundle(bundle_rel: str, out_dir: Path) -> dict[str, str]:
-    """Extract CriWare .acb/.awb TextAssets from a JP audio bundle and batch-decode all named cues to WAV."""
-    src = BUNDLES_DIR / bundle_rel
-    if not src.is_file():
-        return {}
-    if not VGMSTREAM_CLI_EXE.is_file():
-        raise FileNotFoundError(f"vgmstream-cli.exe missing at {VGMSTREAM_CLI_EXE}")
-
-    out_dir.mkdir(parents=True, exist_ok=True)
-    marker = out_dir / ".decoded_cues.json"
-    sig = f"{src.stat().st_size}:{src.stat().st_mtime_ns}"
-    if marker.is_file():
-        try:
-            cached = json.loads(marker.read_text(encoding="utf-8"))
-            if cached.get("sig") == sig and isinstance(cached.get("cues"), dict):
-                if all(Path(p).is_file() for p in cached["cues"].values()):
-                    return cached["cues"]
-        except Exception:
-            pass
-
-    env = UnityPy.load(str(src))
-    acb_files: list[Path] = []
-    for obj in env.objects:
-        if obj.type.name != "TextAsset":
-            continue
-        ta = obj.read()
-        raw = ta.m_Script.encode("utf-8", "surrogateescape") if isinstance(ta.m_Script, str) else bytes(ta.m_Script)
-        name = str(ta.m_Name or "audio.acb")
-        dst = out_dir / name
-        dst.write_bytes(raw)
-        if name.lower().endswith(".acb"):
-            acb_files.append(dst)
-
-    cues: dict[str, str] = {}
-    for acb in acb_files:
-        # Decode all subsongs in one single vgmstream-cli call using cue stream name (?n)
-        out_pat = str(out_dir / "?n.wav")
-        proc = subprocess.run(
-            [str(VGMSTREAM_CLI_EXE), "-S", "0", "-o", out_pat, str(acb)],
-            capture_output=True,
-            text=True,
-            creationflags=_NO_WINDOW,
-        )
-        if proc.returncode != 0:
-            # Fallback single-stream decode (e.g. single BGM track)
-            single_wav = out_dir / f"{acb.stem}.wav"
-            p2 = subprocess.run(
-                [str(VGMSTREAM_CLI_EXE), "-o", str(single_wav), str(acb)],
-                capture_output=True,
-                text=True,
-                creationflags=_NO_WINDOW,
-            )
-            if p2.returncode == 0 and single_wav.is_file():
-                cues[acb.stem] = str(single_wav.resolve())
-
-        for wav in out_dir.glob("*.wav"):
-            if wav.stat().st_size > 44:
-                cues[wav.stem] = str(wav.resolve())
-        # Also alias bundle stem (e.g. bgm00170) to the first decoded wav if single track
-        if acb.stem not in cues and len(cues) == 1:
-            cues[acb.stem] = next(iter(cues.values()))
-
-    marker.write_text(json.dumps({"sig": sig, "cues": cues}, indent=2), encoding="utf-8")
-    return cues
-
-
-def decode_story_audio_bundles(audio_bundles: list[str], scenario_id: str) -> dict[str, str]:
-    """Decode all voice, BGM, and SE bundles for a story episode into a unified {cueName: wavPath} map."""
-    audio_map: dict[str, str] = {}
-    for b in audio_bundles:
-        safe = b.replace("/", "__").replace("\\", "__")
-        if "/bgm/" in b:
-            out_dir = AUDIO_DIR / "story_bgm" / Path(b).name
-        elif "/se/" in b or b.endswith("scenario_se"):
-            out_dir = AUDIO_DIR / "story_se" / safe
-        else:
-            out_dir = AUDIO_DIR / "story_voice" / (scenario_id or safe)
-        cues = decode_story_audio_bundle(b, out_dir)
-        audio_map.update(cues)
-    return audio_map

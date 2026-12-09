@@ -53,6 +53,12 @@ def main() -> int:
         help="Reuse existing SekaiRender.exe + _internal/ from dist/SekaiRender",
     )
     parser.add_argument(
+        "--app-dir",
+        type=Path,
+        default=None,
+        help="Source directory containing SekaiRender.exe and _internal/ (defaults to dist/SekaiRender)",
+    )
+    parser.add_argument(
         "--player-dir",
         type=Path,
         default=None,
@@ -78,7 +84,7 @@ def main() -> int:
     STAGE_DIR.mkdir(parents=True, exist_ok=True)
 
     # Copy freshly built SekaiRender.exe + _internal/ into stage, then run minimal-data assembly
-    src_dist = DIST_DIR / "SekaiRender"
+    src_dist = args.app_dir.resolve() if args.app_dir else (DIST_DIR / "SekaiRender")
     shutil.copy2(src_dist / "SekaiRender.exe", STAGE_DIR / "SekaiRender.exe")
     shutil.copytree(src_dist / "_internal", STAGE_DIR / "_internal")
     stage_cmd = [sys.executable, str(BUILD_STANDALONE), "--minimal-data", "--skip-pyinstaller", "--out-dir", str(STAGE_DIR)]

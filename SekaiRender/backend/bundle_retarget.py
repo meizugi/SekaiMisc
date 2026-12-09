@@ -14,7 +14,6 @@ import concurrent.futures
 import json
 import threading
 import warnings
-from pathlib import Path
 from typing import Callable
 
 import UnityPy

@@ -245,93 +245,6 @@
   opacity: 0.8;
 }
 
-/* Library Rows */
-.mv-row {
-  appearance: none;
-  width: 100%;
-  text-align: left;
-  background: transparent;
-  border: 1px solid transparent;
-  border-left: 3px solid transparent;
-  border-radius: var(--r-sm);
-  padding: 8px 9px;
-  cursor: pointer;
-  color: var(--ink);
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  transition: background-color 120ms var(--ease), border-color 120ms var(--ease);
-}
-
-.mv-row:hover {
-  background: var(--surface-2);
-}
-
-.mv-row.active {
-  background: var(--sekai-teal-soft);
-  border-color: rgba(0, 171, 161, 0.25);
-  border-left-color: var(--sekai-teal);
-}
-
-.mv-row-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-}
-
-.mv-row-id {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--muted);
-}
-
-.mv-row.active .mv-row-id {
-  color: var(--sekai-teal);
-}
-
-.mv-row-tags {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  font-family: var(--font-mono);
-  font-size: 10px;
-  color: var(--muted);
-}
-
-.dot-local {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  color: var(--sekai-teal);
-  font-weight: 600;
-}
-
-.dot-local::before {
-  content: "";
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--sekai-teal);
-}
-
-.mv-row-title {
-  font-weight: 600;
-  font-size: 12.5px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.mv-row-sub {
-  font-size: 11px;
-  color: var(--muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 /* Swap Banner & Slot Cards */
 .swap-banner {
   display: flex;
@@ -618,11 +531,6 @@
 .pill-warn {
   background: var(--sekai-amber-soft);
   color: var(--sekai-amber);
-}
-
-.pill-sky {
-  background: var(--sekai-sky-soft);
-  color: var(--sekai-sky);
 }
 
 .pill-danger {

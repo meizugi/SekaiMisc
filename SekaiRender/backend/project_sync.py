@@ -37,18 +37,6 @@ def _save_synced_state(state: dict[str, int]) -> None:
     SYNC_STATE_PATH.write_text(json.dumps(state, indent=2, sort_keys=True), encoding="utf-8")
 
 
-def record_all_current_bundles_synced() -> int:
-    """Snapshot all bundles currently in data/bundles as synced (call after initial ReSekai export)."""
-    state: dict[str, int] = {}
-    if BUNDLES_DIR.is_dir():
-        for p in BUNDLES_DIR.rglob("*"):
-            if p.is_file():
-                rel = p.relative_to(BUNDLES_DIR).as_posix()
-                state[rel] = p.stat().st_size
-    _save_synced_state(state)
-    return len(state)
-
-
 def get_unsynced_bundles(bundle_names: list[str]) -> list[str]:
     state = _load_synced_state()
     unsynced: list[str] = []

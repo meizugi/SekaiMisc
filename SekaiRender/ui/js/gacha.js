@@ -211,9 +211,8 @@
     if (target === "gacha") {
       renderOrbGrid();
       refreshGachaAssetCheck().catch(() => {});
-    } else if (target === "story" && !state.story.loadedOnce) {
-      state.story.loadedOnce = true;
-      S.loadStories?.("event", "");
+    } else if (target === "story") {
+      S.enterStoryMode?.();
     }
     if (S.refreshRenders) S.refreshRenders(true);
   }
@@ -226,6 +225,8 @@
         const m = btn.dataset.appMode;
         if (m === "3dmv" && state.appMode === "3dmv" && state.mvStep === "stage") {
           S.showMvBrowser?.();
+        } else if (m === "story" && state.appMode === "story" && state.story.step !== "hub") {
+          S.showStoryHub?.();
         } else {
           setAppMode(m, true);
         }

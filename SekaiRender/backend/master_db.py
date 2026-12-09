@@ -34,6 +34,8 @@ STORY_MASTER_FILES = [
     "specialStories.json",
     "cardEpisodes.json",
     "cards.json",
+    "areas.json",
+    "actionSets.json",
 ]
 
 

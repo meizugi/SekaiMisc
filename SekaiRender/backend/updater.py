@@ -45,10 +45,6 @@ def _compare_semver(a: str, b: str) -> int:
     return 0
 
 
-def is_newer_version(remote_tag: str, local_version: str = APP_VERSION) -> bool:
-    return _compare_semver(remote_tag, local_version) > 0
-
-
 def compute_file_sha256(path: Path) -> str:
     h = hashlib.sha256()
     with open(path, "rb") as f:

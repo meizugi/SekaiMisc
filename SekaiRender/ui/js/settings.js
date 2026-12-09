@@ -107,7 +107,6 @@
   }
 
   S.applySettingsToUi = applySettingsToUi;
-  S.updateExportSummary = updateExportSummary;
   S.openSettingsModal = openSettingsModal;
   S.closeSettingsModal = closeSettingsModal;
   S.wireSettings = wireSettings;

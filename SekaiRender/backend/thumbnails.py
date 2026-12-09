@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import threading
-from pathlib import Path
 from typing import Any
 
 import UnityPy
@@ -19,6 +19,9 @@ COSTUME_BUNDLE = "thumbnail/costume"
 CHAR_THUMBS_DIR = THUMBS_DIR / "char"
 COSTUME_THUMBS_DIR = THUMBS_DIR / "costume"
 JACKET_THUMBS_DIR = THUMBS_DIR / "jacket"
+EVENT_BANNER_THUMBS_DIR = THUMBS_DIR / "event_banner"
+CARD_ART_THUMBS_DIR = THUMBS_DIR / "card_art"
+AREA_BG_THUMBS_DIR = THUMBS_DIR / "area_bg"
 
 
 class ThumbnailStore:
@@ -171,6 +174,145 @@ class ThumbnailStore:
             except Exception:
                 continue
         return written
+
+    def ensure_area_bg_thumbs(self, bg_names: list[str]) -> int:
+        """Download and extract clean full-bleed 384x216 WebP area location backgrounds into data/thumbs/area_bg/{bg}.webp."""
+        AREA_BG_THUMBS_DIR.mkdir(parents=True, exist_ok=True)
+        missing = sorted({b for b in bg_names if b and not (AREA_BG_THUMBS_DIR / f"{b}.webp").is_file()})
+        if not missing:
+            return 0
+
+        to_dl = [f"scenario/background/{b}" for b in missing if not (BUNDLES_DIR / f"scenario/background/{b}").is_file()]
+        if to_dl:
+            try:
+                download_bundles(to_dl, workers=8)
+            except Exception:
+                pass
+
+        written = 0
+        for bg in missing:
+            out_p = AREA_BG_THUMBS_DIR / f"{bg}.webp"
+            if out_p.is_file():
+                continue
+            bp = BUNDLES_DIR / f"scenario/background/{bg}"
+            if not bp.is_file():
+                continue
+            try:
+                env = UnityPy.load(str(bp))
+                for obj in env.objects:
+                    if obj.type.name != "Texture2D":
+                        continue
+                    tex = obj.read()
+                    img = tex.image
+                    if img is None:
+                        continue
+                    resized = img.convert("RGB").resize((384, 216), Image.Resampling.LANCZOS)
+                    tmp = out_p.with_suffix(".tmp")
+                    resized.save(tmp, format="WEBP", quality=86)
+                    tmp.replace(out_p)
+                    written += 1
+                    break
+            except Exception:
+                continue
+        return written
+
+    def ensure_event_banners(self, banner_assets: list[str]) -> int:
+        """Download and extract wide 488x208 WebP event banners in parallel into data/thumbs/event_banner/{asset}.webp."""
+        EVENT_BANNER_THUMBS_DIR.mkdir(parents=True, exist_ok=True)
+        missing = sorted({a for a in banner_assets if a and not (EVENT_BANNER_THUMBS_DIR / f"{a}.webp").is_file()})
+        if not missing:
+            return 0
+
+        to_dl = [f"home/banner/{a}" for a in missing if not (BUNDLES_DIR / f"home/banner/{a}").is_file()]
+        if to_dl:
+            try:
+                download_bundles(to_dl, workers=12)
+            except Exception:
+                pass
+
+        def _extract_one(asset: str) -> int:
+            out_p = EVENT_BANNER_THUMBS_DIR / f"{asset}.webp"
+            if out_p.is_file():
+                return 0
+            bp = BUNDLES_DIR / f"home/banner/{asset}"
+            if not bp.is_file():
+                return 0
+            try:
+                env = UnityPy.load(str(bp))
+                for obj in env.objects:
+                    if obj.type.name != "Texture2D":
+                        continue
+                    tex = obj.read()
+                    img = tex.image
+                    if img is None:
+                        continue
+                    tmp = out_p.with_suffix(".tmp")
+                    img.convert("RGB").save(tmp, format="WEBP", quality=85, method=4)
+                    tmp.replace(out_p)
+                    return 1
+            except Exception:
+                pass
+            return 0
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(missing))) as pool:
+            return sum(pool.map(_extract_one, missing))
+
+    def ensure_card_arts(self, card_assets: list[str]) -> int:
+        """Download and extract wide 480x270 WebP card_normal artwork in parallel into data/thumbs/card_art/{asset}.webp."""
+        CARD_ART_THUMBS_DIR.mkdir(parents=True, exist_ok=True)
+        missing = sorted({a for a in card_assets if a and not (CARD_ART_THUMBS_DIR / f"{a}.webp").is_file()})
+        if not missing:
+            return 0
+
+        to_dl = [
+            f"character/member_small/{a}"
+            for a in missing
+            if not (BUNDLES_DIR / f"character/member_small/{a}").is_file()
+        ]
+        if to_dl:
+            try:
+                download_bundles(to_dl, workers=12)
+            except Exception:
+                pass
+
+        def _extract_one(asset: str) -> int:
+            out_p = CARD_ART_THUMBS_DIR / f"{asset}.webp"
+            if out_p.is_file():
+                return 0
+            bp = BUNDLES_DIR / f"character/member_small/{asset}"
+            if not bp.is_file():
+                return 0
+            try:
+                env = UnityPy.load(str(bp))
+                chosen_img = None
+                fallback_img = None
+                for obj in env.objects:
+                    if obj.type.name != "Texture2D":
+                        continue
+                    tex = obj.read()
+                    name = str(tex.m_Name or "").lower()
+                    img = tex.image
+                    if img is None:
+                        continue
+                    if fallback_img is None:
+                        fallback_img = img
+                    if "normal" in name:
+                        chosen_img = img
+                        break
+                img = chosen_img or fallback_img
+                if img is None:
+                    return 0
+                resized = img.convert("RGB").resize((480, 270), Image.Resampling.LANCZOS)
+                tmp = out_p.with_suffix(".tmp")
+                resized.save(tmp, format="WEBP", quality=84, method=4)
+                tmp.replace(out_p)
+                return 1
+            except Exception:
+                pass
+            return 0
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(missing))) as pool:
+            return sum(pool.map(_extract_one, missing))
 
 
 thumbnail_store = ThumbnailStore()

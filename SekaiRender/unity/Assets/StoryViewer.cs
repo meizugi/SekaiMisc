@@ -57,6 +57,7 @@ public partial class StoryViewer : MonoBehaviour
         public string scenarioId = "";
         public string title = "Story";
         public string scenarioBundlePath = "";
+        public string fallbackBackground = "";
         public string[] bundleFiles;
         public KeyPathPair[] audioMap;
         public TranslationEntry[] translationMap;
@@ -75,7 +76,6 @@ public partial class StoryViewer : MonoBehaviour
         public string ffmpegPath = "";
         public string outputMp4Path = "";
         public string audioEventsJsonPath = "";
-        public string debugShowOverlay = ""; // optional probe: "menu" or "log"
     }
 
     [Serializable]
