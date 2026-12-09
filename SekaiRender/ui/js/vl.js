@@ -1,4 +1,4 @@
-/* Virtual Live & Connect Live Browser + Free-Roam Launcher */
+/* Virtual Live Browser + Free-Roam Launcher */
 
 (() => {
   const S = window.Studio;
@@ -60,7 +60,7 @@
       renderVlGrid();
       return;
     }
-    setProgress(20, "Loading Virtual Live & Connect Live catalog...");
+    setProgress(20, "Loading Virtual Live catalog...");
     try {
       const res = await apiCall("get_virtual_lives");
       if (!res || !res.ok) {
@@ -72,7 +72,7 @@
       state.vl.loadedOnce = true;
       updateCategoryCounts();
       renderVlGrid();
-      setProgress(100, `Loaded ${state.vl.lives.length} Virtual Lives & Connect Lives.`);
+      setProgress(100, `Loaded ${state.vl.lives.length} Virtual Lives.`);
     } catch (err) {
       setProgress(0, `Virtual Live catalog error: ${err}`);
     }

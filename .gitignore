@@ -39,3 +39,4 @@ output/
 *.wav
 *.msgpack
 *.db
+HANDOFF.md

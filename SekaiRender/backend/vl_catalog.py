@@ -109,8 +109,11 @@ class VirtualLiveCatalog:
 
         for vl in vls:
             vid = int(vl["id"])
-            self._raw_by_id[vid] = vl
             vtype = str(vl.get("virtualLiveType") or "normal")
+            # Hide Connect Live (streaming): real-time mocap & voice-actor MCs were SSE-streamed and are absent from CDN timelines
+            if vtype == "streaming":
+                continue
+            self._raw_by_id[vid] = vl
             ab = str(vl.get("assetbundleName") or "")
             cat = _classify_live(vl)
             paid_entries = self._paid_by_vl.get(vid, [])
@@ -372,6 +375,8 @@ class VirtualLiveCatalog:
                 cue_bundle = f"streaming_live/music/{cue_name}" if cue_name and f"streaming_live/music/{cue_name}" in sizes else ""
                 if not tl_bundle and not cue_bundle:
                     continue
+                if tl_name.lower().startswith("dummy") or str(m.get("Name") or "").lower().startswith("dummy"):
+                    continue
                 m_title = str(m.get("Name") or "")
                 if music_id and music_id in self._musics:
                     m_title = f"{self._musics[music_id].get('title', m_title)}"
@@ -426,9 +431,7 @@ class VirtualLiveCatalog:
                 "chapters": chapters,
                 "archives": archives,
                 "connectNote": (
-                    "Includes full recorded mocap & live MC archive files in JP CDN, plus individual Connect Live stage-show song timelines."
-                    if archives
-                    else "Connect Live real-time voice-actor MCs were streamed live via SSE and are not on JP CDN; all choreographed stage shows, lighting, props, costumes, and full concert audio tracks are playable."
+                    "Connect Live real-time character mocap & voice-actor MCs were streamed live over SSE and are not archived as timeline animations on JP CDN; full 3D concert arenas, stage lighting shows, decorations, and live concert audio play in free-roam 3D."
                 ),
             }
 

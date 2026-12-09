@@ -1,6 +1,6 @@
-# SekaiRender (`v1.4.0`)
+# SekaiRender (`v1.4.1`)
 
-Standalone Windows desktop application (`SekaiRender.exe`) for offline **Project SEKAI: Colorful Stage! (JP)** rendering, story reading, 3D wardrobe inspection, and free-roam Virtual Live / Connect Live playback — running natively on Unity 2022.3 LTS (`OpenGLCore 4.5`) with zero Unity Editor required for end users.
+Standalone Windows desktop application (`SekaiRender.exe`) for offline **Project SEKAI: Colorful Stage! (JP)** rendering, story reading, 3D wardrobe inspection, and free-roam Virtual Live playback — running natively on Unity 2022.3 LTS (`OpenGLCore 4.5`) with zero Unity Editor required for end users.
 
 > **Game assets are not distributed in this repository.** Bundles, master databases, and audio are downloaded on demand from the anonymous JP CDN (or pre-downloaded via the built-in **Download All Assets** offline archive manager). Rebuilding the Unity player from scratch requires your own Project SEKAI JP APK and a local [ReSekai](https://github.com/ReSekai/ReSekai) checkout.
 
@@ -25,13 +25,13 @@ Standalone Windows desktop application (`SekaiRender.exe`) for offline **Project
 4. **3D Costume Viewer (`Costume`)**
    - Interactive docked or pop-out 3D wardrobe viewport for all 26 characters with left-drag orbit, right-drag pan, scroll zoom, framing presets (`Full` / `Upper` / `Face` / `Back`), lighting/background swatches, turntable spin, SpringBones toggle, seamless mid-animation outfit swapping, `MATCHING SET` quick-equip bar, and transparent/opaque PNG snapshot capture.
 
-5. **Virtual Live & Connect Live Viewer (`Virtual Live`)**
-   - Browse all **533** JP Virtual Lives & Connect Lives (Event After Lives, Birthday & Anniversary Lives, Paid Solo Virtual Lives, 5th Anniv Special Messages, and Paid Connect Lives).
-   - Per-chapter setlist inspector (`MC`, `MCTimeline`, Classic & V2 `Music`, Connect Live song timelines, and full archived Connect Live concerts).
+5. **Virtual Live Viewer (`Virtual Live`)**
+   - Browse all **508** JP Virtual Lives (Event After Lives, Birthday & Anniversary Lives, Paid Solo Virtual Lives, and 5th Anniv Special Messages).
+   - Per-chapter setlist inspector (`MC`, `MCTimeline`, and Classic & V2 `Music` stages with full instruments, stage decorations, override textures, spotlights, and effects).
    - Free-roam 3D concert stage (`Drag` look, `WASD / Q / E` fly, `Shift` fast, `1–5` venue presets, `C` Stage/Director Camera toggle, `Space` pause/resume, forward/backward timeline scrubber, chapter drawer, authentic JP subtitles, and synced voice/BGM/song audio).
 
 ### Built-In Offline & Maintenance Tools
-- **Download All Assets (`Offline Archive Manager`):** Accessible from the Mode Picker, top bar, or Settings. Shows exact file count and size for each of the 5 studios plus a deduplicated **Everything (100% Offline)** option (`~61 GB` raw bundles across all 5 studios), with cancel/resume support.
+- **Download All Assets (`Offline Archive Manager`):** Accessible from the Mode Picker, top bar, or Settings. Shows exact file count and size for each of the 5 studios plus a deduplicated **Everything (100% Offline)** option (`~47 GB` raw bundles across all 5 studios), with cancel/resume support.
 - **1-Click CDN Index Refresh & Auto-Updater:** Checks JP CDN for newly released songs/costumes and checks GitHub Releases for delta app patches or full installers while keeping user settings, cache, presets, and rendered MP4s intact.
 - **Startup Preflight Check:** Verifies OpenGL 4.5+ GPU driver support, WebView2 runtime, and executable directory permissions on launch.
 

@@ -204,8 +204,6 @@ def launch_virtual_live(
             for cand in (
                 f"streaming_live/model/stage/{sname}",
                 ch.get("timelineBundle") or "",
-                "virtual_live/performer/motion/m_apose_wait_01",
-                "virtual_live/performer/motion/w_normal_wait_01",
             ):
                 if cand and cand in sizes:
                     root_bundles.add(cand)
@@ -227,55 +225,9 @@ def launch_virtual_live(
         for b in _collect_char_bundles(cfg, sizes):
             root_bundles.add(b)
 
-    # Also resolve Connect Live cast costumes for each connect_music chapter
+    # Connect Live real-time character mocap was streamed via SSE (not stored in timelines),
+    # so Connect Live chapters run as clean stage/lighting/audio shows without static T-posing mannequins.
     connect_char_configs: dict[int, list[dict[str, Any]]] = {}
-    if live["type"] == "streaming":
-        sl_chars = connect_data_tree.get("characters") or []
-        for ci, ch in enumerate(selected_chapters):
-            if ch["kind"] != "connect_music":
-                continue
-            cast_list: list[dict[str, Any]] = []
-            for cd in ch.get("characterDatas") or []:
-                cidx = int(cd.get("CharacterIndex") or 0)
-                kidx = int(cd.get("CostumeIndex") or 0)
-                if 0 <= cidx < len(sl_chars):
-                    costumes = sl_chars[cidx].get("CostumeData") or []
-                    if 0 <= kidx < len(costumes):
-                        co = costumes[kidx]
-                        cid = int(co.get("CharacterDataId") or 21)
-                        if not (1 <= cid <= 26):
-                            continue
-                        char_meta = vl_catalog._mv.characters.get(cid, {})
-                        bt = str(char_meta.get("bodyType") or "ladies_m")
-                        bn = str(co.get("BodyCostumeModelName") or char_meta.get("defaultBody") or f"{cid:02d}/0001")
-                        fn = str(co.get("FaceCostumeModelName") or char_meta.get("defaultFace") or f"{cid:02d}/0001")
-                        hn = str(co.get("AccessoryCostmeModelName") or "")
-                        if f"live_pv/model/characterv2/body/{bn}/{bt}" not in sizes:
-                            bn = str(char_meta.get("defaultBody") or f"{cid:02d}/0001")
-                        if f"live_pv/model/characterv2/face/{fn}" not in sizes:
-                            fn = str(char_meta.get("defaultFace") or f"{cid:02d}/0001")
-                        if hn and f"live_pv/model/characterv2/head_optional/{hn}" not in sizes:
-                            hn = ""
-                        c_cfg = {
-                            "character3dId": 90000 + len(cast_list),
-                            "characterId": cid,
-                            "name": str(char_meta.get("shortName") or f"Char {cid}"),
-                            "heightCm": float(char_meta.get("height", 158.0)),
-                            "isMale": char_meta.get("figure") in ("mens", "boys"),
-                            "bodyType": bt,
-                            "skinColor": str(char_meta.get("skinColor") or "#fff5e8"),
-                            "skinShadow1": str(char_meta.get("skinShadow1") or "#f4b6cd"),
-                            "skinShadow2": str(char_meta.get("skinShadow2") or "#e982a5"),
-                            "bodyName": bn,
-                            "bodyColorBundle": "",
-                            "faceName": fn,
-                            "headName": hn,
-                            "headColorBundle": "",
-                        }
-                        cast_list.append(c_cfg)
-                        for b in _collect_char_bundles(c_cfg, sizes):
-                            root_bundles.add(b)
-            connect_char_configs[ci] = cast_list
 
     # Expand transitive abcache dependencies for Unity bundles (exclude raw audio bundles from Win64 retargeting)
     unity_bundles = _expand_deps(sorted(root_bundles), deps, sizes)

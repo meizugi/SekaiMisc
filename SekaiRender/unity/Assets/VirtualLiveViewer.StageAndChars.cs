@@ -38,6 +38,9 @@ public partial class VirtualLiveViewer
     private readonly List<SekaiCharacterRimLight> _rimLights = new List<SekaiCharacterRimLight>();
     private readonly List<SekaiCharacterAmbientLight> _charAmbientLights = new List<SekaiCharacterAmbientLight>();
     private readonly List<RenderStagePointLight> _stagePointLights = new List<RenderStagePointLight>();
+    private RenderStageAmbientLight _renderStageAmbientLight;
+    private RenderGlobalSettings _renderGlobalSettings;
+    private readonly List<RenderCharacterAmbientLight> _renderCharAmbientLights = new List<RenderCharacterAmbientLight>();
 
     private void LoadDesktopShaders()
     {
@@ -153,7 +156,34 @@ public partial class VirtualLiveViewer
         if (string.IsNullOrEmpty(shName)) return;
 
         Shader target = null;
-        if (_desktopShaders.TryGetValue(shName, out var desktopSh) && desktopSh != null && desktopSh.isSupported)
+        // Connect Live (streaming_live) stages use Sekai/SekaiRP/* shaders whose custom SRP Pass
+        // LightMode tags are skipped by URP SekaiRendererLive (rendering pure black). Remap them to
+        // matching URP Sekai/Live/* shaders that share _MainTex and _Color!
+        if (shName.StartsWith("Sekai/SekaiRP/", StringComparison.OrdinalIgnoreCase))
+        {
+            string rpTargetName;
+            if (shName.IndexOf("Particle", StringComparison.OrdinalIgnoreCase) >= 0)
+                rpTargetName = "Universal Render Pipeline/Particles/Unlit";
+            else if (shName.IndexOf("Spotlight", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                     shName.IndexOf("Flare", StringComparison.OrdinalIgnoreCase) >= 0)
+                rpTargetName = "Sekai/Live/Default/Add";
+            else if (shName.IndexOf("Transparent", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                     shName.IndexOf("Keepout", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                     shName.IndexOf("Billboard", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                     shName.IndexOf("Monitor", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                     shName.IndexOf("Movie/", StringComparison.OrdinalIgnoreCase) >= 0)
+                rpTargetName = "Sekai/Live/Default/Transparent";
+            else if (shName.IndexOf("Neon", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                     shName.IndexOf("Emissive", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                     shName.IndexOf("Unlit", StringComparison.OrdinalIgnoreCase) >= 0)
+                rpTargetName = "Sekai/Live/Default/Texture";
+            else
+                rpTargetName = "Sekai/Live/Stage/Texture";
+
+            if (!_desktopShaders.TryGetValue(rpTargetName, out target) || target == null || !target.isSupported)
+                _desktopShaders.TryGetValue("Sekai/Live/Default/Texture", out target);
+        }
+        else if (_desktopShaders.TryGetValue(shName, out var desktopSh) && desktopSh != null && desktopSh.isSupported)
             target = desktopSh;
         else
         {
@@ -621,6 +651,32 @@ public partial class VirtualLiveViewer
             var splGo = new GameObject($"StagePointLight{i}");
             splGo.transform.SetParent(_lightRoot.transform, false);
             _stagePointLights.Add(splGo.AddComponent<RenderStagePointLight>());
+        }
+
+        // Connect Live (SekaiRenderPipeline) lighting receivers bridged to URP in UpdateTimelinePlayback
+        var clAmbGo = new GameObject("ConnectStageAmbientLight");
+        clAmbGo.transform.SetParent(_lightRoot.transform, false);
+        _renderStageAmbientLight = clAmbGo.AddComponent<RenderStageAmbientLight>();
+        _renderStageAmbientLight.AmbientColor = new Color(0.55f, 0.55f, 0.60f, 1f);
+        _renderStageAmbientLight.Intensity = 1f;
+
+        var clGlobGo = new GameObject("ConnectGlobalSettings");
+        clGlobGo.transform.SetParent(_lightRoot.transform, false);
+        _renderGlobalSettings = clGlobGo.AddComponent<RenderGlobalSettings>();
+        _renderGlobalSettings.GlobalIntensity = 1f;
+        _renderGlobalSettings.FogStart = 100f;
+        _renderGlobalSettings.FogEnd = 400f;
+
+        _renderCharAmbientLights.Clear();
+        for (int i = 0; i < 10; i++)
+        {
+            var rcalGo = new GameObject($"ConnectCharAmbientLight{i}");
+            rcalGo.transform.SetParent(_lightRoot.transform, false);
+            var rcal = rcalGo.AddComponent<RenderCharacterAmbientLight>();
+            rcal.FormationId = i;
+            rcal.Color = Color.white;
+            rcal.Intensity = 1f;
+            _renderCharAmbientLights.Add(rcal);
         }
 
         RenderSettings.ambientMode = AmbientMode.Flat;
