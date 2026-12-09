@@ -70,9 +70,25 @@ def main() -> int:
         background_color=bg,
     )
     api.attach_window(window)
+
+    def _on_window_closing() -> None:
+        try:
+            api.costume_viewer.stop()
+        except Exception:
+            pass
+        try:
+            api.runner.stop()
+        except Exception:
+            pass
+
+    try:
+        window.events.closing += _on_window_closing
+        window.events.closed += _on_window_closing
+    except Exception:
+        pass
+
     webview.start(debug=False)
-    api.costume_viewer.stop()
-    api.runner.stop()
+    _on_window_closing()
     return 0
 
 

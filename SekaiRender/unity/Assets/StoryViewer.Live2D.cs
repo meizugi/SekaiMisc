@@ -54,6 +54,8 @@ public partial class StoryViewer
         public CubismParameter ParamEyeR;
         public CubismParameter ParamMouthOpen;
         public CubismParameter ParamBreath;
+        public List<CubismParameter> HandParamsL = new List<CubismParameter>();
+        public List<CubismParameter> HandParamsR = new List<CubismParameter>();
 
         public ScenarioCharacterLayout.Side CurrentSide = ScenarioCharacterLayout.Side.Center;
         public float OffsetX;
@@ -378,6 +380,29 @@ public partial class StoryViewer
             TargetAlpha = 0f,
         };
 
+        // Collect mutually-exclusive 0..1 hand shape parameters (ParamHandLA..LP / ParamHandRA..RP)
+        // so crossfading between motions snaps cleanly instead of ghosting two hands at 0.5 opacity.
+        if (cubismModel.Parameters != null)
+        {
+            for (int i = 0; i < cubismModel.Parameters.Length; i++)
+            {
+                var p = cubismModel.Parameters[i];
+                if (p == null || string.IsNullOrEmpty(p.Id)) continue;
+                if (p.MinimumValue < -0.01f || p.MaximumValue > 1.05f) continue;
+                string pid = p.Id;
+                if (pid.StartsWith("ParamHandL", StringComparison.OrdinalIgnoreCase) ||
+                    pid.StartsWith("PARAM_HAND_L", StringComparison.OrdinalIgnoreCase))
+                {
+                    actor.HandParamsL.Add(p);
+                }
+                else if (pid.StartsWith("ParamHandR", StringComparison.OrdinalIgnoreCase) ||
+                         pid.StartsWith("PARAM_HAND_R", StringComparison.OrdinalIgnoreCase))
+                {
+                    actor.HandParamsR.Add(p);
+                }
+            }
+        }
+
         rc.Opacity = 0f;
         updateCtrl.Refresh();
         cubismModel.ForceUpdateNow();
@@ -617,6 +642,8 @@ public partial class StoryViewer
                     a.FaceMixer.SetInputWeight(1, a.FaceBlend);
                 }
                 a.Graph.Evaluate(animDt);
+                SnapDiscreteHandParams(a.HandParamsL);
+                SnapDiscreteHandParams(a.HandParamsR);
             }
 
             if (a.ParamBreath != null)
@@ -665,6 +692,35 @@ public partial class StoryViewer
 
             if (a.Model != null)
                 a.Model.ForceUpdateNow();
+        }
+    }
+
+    private static void SnapDiscreteHandParams(List<CubismParameter> handParams)
+    {
+        if (handParams == null || handParams.Count <= 1) return;
+        int bestIdx = -1;
+        float bestVal = 0.05f;
+        int activeCount = 0;
+        for (int i = 0; i < handParams.Count; i++)
+        {
+            var p = handParams[i];
+            if (p == null) continue;
+            float v = p.Value;
+            if (v > 0.01f) activeCount++;
+            if (v > bestVal)
+            {
+                bestVal = v;
+                bestIdx = i;
+            }
+        }
+        if (activeCount <= 1 && (bestIdx < 0 || bestVal >= 0.99f))
+            return;
+
+        for (int i = 0; i < handParams.Count; i++)
+        {
+            var p = handParams[i];
+            if (p == null) continue;
+            p.Value = (i == bestIdx) ? p.MaximumValue : 0f;
         }
     }
 

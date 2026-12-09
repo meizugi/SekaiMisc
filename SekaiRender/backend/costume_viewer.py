@@ -342,23 +342,39 @@ class CostumeViewerController:
             if on_progress:
                 on_progress({"stage": "costume", "percent": 82, "message": "Starting 3D Costume Viewport..."})
 
-            self._proc = subprocess.Popen(cmd, env=env)
-            self._unity_hwnd = 0
+            popen_kwargs: dict[str, Any] = {"env": env}
+            if os.name == "nt" and can_dock:
+                si = subprocess.STARTUPINFO()
+                si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+                si.wShowWindow = _SW_HIDE
+                popen_kwargs["startupinfo"] = si
 
-            # Wait up to 15s for IPC /health to respond
+            self._proc = subprocess.Popen(cmd, **popen_kwargs)
+            self._unity_hwnd = 0
+            self._applied_docked = None
+
+            # Wait up to 15s for IPC /health to respond; keep Unity splash hidden until ready so it never flashes at (0,0)
             deadline = time.monotonic() + 15.0
             ready = False
             while time.monotonic() < deadline:
                 if self._proc.poll() is not None:
                     return {"ok": False, "error": f"Costume viewer exited early (rc={self._proc.returncode}). Check data/costume_viewer.log."}
+                if os.name == "nt" and can_dock and _USER32 is not None:
+                    if not self._unity_hwnd:
+                        hwnd = _find_window_by_pid(self._proc.pid)
+                        if hwnd:
+                            self._unity_hwnd = hwnd
+                            _USER32.ShowWindow(hwnd, _SW_HIDE)
+                    elif _USER32.IsWindow(self._unity_hwnd):
+                        _USER32.ShowWindow(self._unity_hwnd, _SW_HIDE)
                 try:
-                    h = self._http_call("/health", None, timeout=1.0)
+                    h = self._http_call("/health", None, timeout=0.6)
                     if h.get("ok"):
                         ready = True
                         break
                 except Exception:
                     pass
-                time.sleep(0.15)
+                time.sleep(0.05)
 
             if not ready:
                 self._terminate_unlocked()
@@ -366,11 +382,13 @@ class CostumeViewerController:
 
             if os.name == "nt":
                 for _ in range(25):
+                    if self._unity_hwnd and _USER32 is not None and _USER32.IsWindow(self._unity_hwnd):
+                        break
                     hwnd = _find_window_by_pid(self._proc.pid)
                     if hwnd:
                         self._unity_hwnd = hwnd
                         break
-                    time.sleep(0.08)
+                    time.sleep(0.05)
                 self._apply_window_placement_unlocked()
                 self._start_sync_watcher_unlocked()
 
@@ -527,10 +545,14 @@ class CostumeViewerController:
                 with self._lock:
                     if not self.is_running():
                         break
-                    if not self._docked or _USER32 is None:
+                    if _USER32 is None:
                         continue
                     parent_hwnd = _get_pywebview_hwnd(self._window_ref)
-                    if not parent_hwnd:
+                    if self._window_ref is not None and (not parent_hwnd or not _USER32.IsWindow(parent_hwnd)):
+                        # Host window was destroyed — terminate child Unity player immediately so it never stays stuck
+                        self._terminate_unlocked()
+                        break
+                    if not self._docked or not parent_hwnd:
                         continue
                     iconic = bool(_USER32.IsIconic(parent_hwnd))
                     pt = wt.POINT(0, 0)

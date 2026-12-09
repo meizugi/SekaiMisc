@@ -171,32 +171,60 @@ public partial class GachaViewer
 
     private void SyncLiveAudio(float timelineTime)
     {
-        if (_audioSrc == null || _audioClip == null) return;
-        _audioSrc.mute = muteAudio;
+        if (_waitAudioSrc != null) _waitAudioSrc.mute = muteAudio;
+        if (_audioSrc != null) _audioSrc.mute = muteAudio;
 
-        if (!_triggered)
+        // Before tap: loop the full 38.14s gacha_3rd wait BGM seamlessly between its native loop points (8.368s..38.140s)
+        // instead of chopping every 2.92s or desyncing post-tap SEs.
+        if (!_triggered || timelineTime < 2.95f)
         {
-            if (!_audioSrc.isPlaying)
+            if (_audioSrc != null && _audioSrc.isPlaying)
+                _audioSrc.Stop();
+
+            if (_waitAudioSrc != null && _waitAudioClip != null)
             {
-                _audioSrc.time = Mathf.Clamp(timelineTime, 0f, Math.Min(2.9f, _audioClip.length - 0.1f));
-                _audioSrc.Play();
+                if (!_waitAudioSrc.isPlaying)
+                {
+                    _waitAudioSrc.Play();
+                }
+                else
+                {
+                    float loopEnd = Mathf.Min(WaitBgmLoopEndSec, _waitAudioClip.length - 0.05f);
+                    if (_waitAudioSrc.time >= loopEnd)
+                        _waitAudioSrc.time = Mathf.Min(WaitBgmLoopStartSec, loopEnd * 0.5f);
+                }
             }
-            else if (_audioSrc.time >= 2.92f)
+            else if (_audioSrc != null && _audioClip != null)
             {
-                _audioSrc.time = 0f;
+                // Fallback if wait BGM file wasn't built yet
+                if (!_audioSrc.isPlaying)
+                {
+                    _audioSrc.time = Mathf.Clamp(timelineTime, 0f, Math.Min(2.9f, _audioClip.length - 0.1f));
+                    _audioSrc.Play();
+                }
+                else if (_audioSrc.time >= 2.92f)
+                {
+                    _audioSrc.time = 0f;
+                }
             }
             return;
         }
 
-        if (!_audioSyncedPostTap && timelineTime >= 2.95f)
+        // Post-tap (timelineTime >= 2.95s): hand off seamlessly to the mixed pull track locked to timelineTime
+        if (_waitAudioSrc != null && _waitAudioSrc.isPlaying)
+            _waitAudioSrc.Stop();
+
+        if (_audioSrc == null || _audioClip == null) return;
+
+        if (!_audioSyncedPostTap)
         {
             _audioSyncedPostTap = true;
             _audioSrc.time = Mathf.Clamp(timelineTime, 0f, _audioClip.length - 0.05f);
-            if (!_audioSrc.isPlaying) _audioSrc.Play();
+            _audioSrc.Play();
         }
-        else if (_audioSyncedPostTap && _audioSrc.isPlaying && timelineTime < _audioClip.length - 0.1f)
+        else if (_audioSrc.isPlaying && timelineTime < _audioClip.length - 0.1f)
         {
-            if (Mathf.Abs(_audioSrc.time - timelineTime) > 0.25f)
+            if (Mathf.Abs(_audioSrc.time - timelineTime) > 0.08f)
                 _audioSrc.time = Mathf.Clamp(timelineTime, 0f, _audioClip.length - 0.05f);
         }
     }
@@ -206,7 +234,7 @@ public partial class GachaViewer
         if (_director == null) return;
         double rawDur = _director.duration > 1.0 ? _director.duration : 19.3667;
         double endHold = Math.Min(rawDur - 0.06, GachaEndHoldSec);
-        if (_triggered && _director.time >= endHold - 0.02)
+        if (_completed || (_triggered && _director.time >= endHold - 0.02))
         {
             SpawnAndPlay(currentMode);
             return;
@@ -216,11 +244,23 @@ public partial class GachaViewer
         {
             _director.Pause();
             if (_audioSrc != null && _audioSrc.isPlaying) _audioSrc.Pause();
+            if (_waitAudioSrc != null && _waitAudioSrc.isPlaying) _waitAudioSrc.Pause();
         }
         else
         {
             _director.Resume();
-            if (_audioSrc != null) _audioSrc.UnPause();
+            if (_audioSyncedPostTap)
+            {
+                if (_audioSrc != null) _audioSrc.UnPause();
+            }
+            else if (_waitAudioSrc != null && _waitAudioClip != null)
+            {
+                _waitAudioSrc.UnPause();
+            }
+            else if (_audioSrc != null)
+            {
+                _audioSrc.UnPause();
+            }
         }
         _status = _paused ? "Paused" : "Playing";
     }
@@ -229,6 +269,7 @@ public partial class GachaViewer
     {
         muteAudio = !muteAudio;
         if (_audioSrc != null) _audioSrc.mute = muteAudio;
+        if (_waitAudioSrc != null) _waitAudioSrc.mute = muteAudio;
     }
 
     private void TriggerLoop()
@@ -245,9 +286,9 @@ public partial class GachaViewer
     private void PrepareAudioForLive(RarityMode mode)
     {
         string wavPath = _audioWavPath;
+        string dir = !string.IsNullOrEmpty(wavPath) ? Path.GetDirectoryName(wavPath) : null;
         if (!string.IsNullOrEmpty(wavPath))
         {
-            string dir = Path.GetDirectoryName(wavPath);
             string wantName = (mode == RarityMode.Rainbow4Star || mode == RarityMode.Flip3To4Star) ? "gacha_rainbow.wav" : "gacha_normal.wav";
             string alt = !string.IsNullOrEmpty(dir) ? Path.Combine(dir, wantName) : wantName;
             if (File.Exists(alt)) wavPath = alt;
@@ -265,13 +306,38 @@ public partial class GachaViewer
 
         if (_audioSrc == null)
         {
-            _audioSrc = gameObject.GetComponent<AudioSource>() ?? gameObject.AddComponent<AudioSource>();
+            _audioSrc = gameObject.AddComponent<AudioSource>();
             _audioSrc.playOnAwake = false;
             _audioSrc.spatialBlend = 0f;
             _audioSrc.loop = false;
         }
         _audioSrc.clip = _audioClip;
         _audioSrc.mute = muteAudio;
+        _audioSrc.Stop();
+
+        string waitPath = !string.IsNullOrEmpty(dir) ? Path.Combine(dir, "gacha_wait_bgm.wav") : "gacha_wait_bgm.wav";
+        if (File.Exists(waitPath))
+        {
+            if (_waitAudioClip == null)
+                _waitAudioClip = WavLoader.LoadClip(waitPath);
+            if (_waitAudioClip != null)
+            {
+                if (_waitAudioSrc == null)
+                {
+                    _waitAudioSrc = gameObject.AddComponent<AudioSource>();
+                    _waitAudioSrc.playOnAwake = false;
+                    _waitAudioSrc.spatialBlend = 0f;
+                    _waitAudioSrc.loop = false;
+                }
+                _waitAudioSrc.clip = _waitAudioClip;
+                _waitAudioSrc.mute = muteAudio;
+                _waitAudioSrc.time = 0f;
+                _waitAudioSrc.Play();
+                return;
+            }
+        }
+
+        // Fallback if wait BGM file doesn't exist
         _audioSrc.time = 0f;
         _audioSrc.Play();
     }

@@ -130,7 +130,14 @@ def ensure_gacha_audio_wav(
     key = "rainbow" if variant in ("rainbow", "4star", "flip", "r04", "r03_r04", "4", "3to4") else "normal"
     target_dir = out_dir or AUDIO_DIR
     out_wav = target_dir / f"gacha_{key}.wav"
-    if out_wav.is_file() and out_wav.stat().st_size > 100_000 and not force:
+    wait_wav = target_dir / "gacha_wait_bgm.wav"
+    if (
+        out_wav.is_file()
+        and out_wav.stat().st_size > 100_000
+        and wait_wav.is_file()
+        and wait_wav.stat().st_size > 100_000
+        and not force
+    ):
         return out_wav
 
     broot = bundles_dir or BUNDLES_DIR
@@ -186,4 +193,11 @@ def ensure_gacha_audio_wav(
         mix *= 0.92 / peak
 
     _write_wav(out_wav, mix)
+    # Also write full-length wait-loop BGM (38.14s, native loop 8.368s..38.140s) for seamless pre-tap waiting in Live mode
+    if not wait_wav.is_file() or wait_wav.stat().st_size < 100_000 or force:
+        wait_mix = bgm1 * 0.52
+        w_peak = float(np.abs(wait_mix).max())
+        if w_peak > 0.92:
+            wait_mix = wait_mix * (0.92 / w_peak)
+        _write_wav(wait_wav, wait_mix)
     return out_wav

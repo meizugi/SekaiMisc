@@ -141,13 +141,18 @@ public partial class GachaViewer : MonoBehaviour
     private MethodInfo _charaUpdateMethod;
 
     // Audio playback (interactive Live mode + FFmpeg muxing in Render mode)
+    private const float WaitBgmLoopStartSec = 369028f / 44100f; // 8.368s (exact gacha_3rd cue #1 loop start)
+    private const float WaitBgmLoopEndSec = 1681974f / 44100f;  // 38.140s (exact gacha_3rd cue #1 loop end)
     private string _audioWavPath;
     private AudioClip _audioClip;
     private AudioSource _audioSrc;
+    private AudioClip _waitAudioClip;
+    private AudioSource _waitAudioSrc;
     private bool _audioSyncedPostTap;
 
     private bool _paused;
     private bool _triggered;
+    private bool _completed;
     private bool _isQuitting;
     private string _status = "Ready";
 
@@ -395,7 +400,13 @@ public partial class GachaViewer : MonoBehaviour
                 _director.Evaluate();
                 _director.Pause();
                 _paused = true;
+                _completed = true;
+                // _director.Pause() invokes FadeOutMixerBehaviour.DisablePostEffect -> SetFadeOut(0.5f),
+                // so restore full whiteout (1.0f) to match the official in-game transition cleanly.
+                if (_postEffect != null)
+                    _postEffect.SetFadeOut(1.0f);
                 if (_audioSrc != null && _audioSrc.isPlaying) _audioSrc.Stop();
+                if (_waitAudioSrc != null && _waitAudioSrc.isPlaying) _waitAudioSrc.Stop();
                 _status = "Complete (Press R to Replay)";
                 return;
             }
@@ -411,6 +422,10 @@ public partial class GachaViewer : MonoBehaviour
             }
 
             SyncLiveAudio(t);
+        }
+        else if (_completed && _postEffect != null)
+        {
+            _postEffect.SetFadeOut(1.0f);
         }
     }
 
@@ -429,6 +444,11 @@ public partial class GachaViewer : MonoBehaviour
             Destroy(_audioClip);
             _audioClip = null;
         }
+        if (_waitAudioClip != null)
+        {
+            Destroy(_waitAudioClip);
+            _waitAudioClip = null;
+        }
         foreach (var ab in _loadedBundles)
         {
             try { ab?.Unload(false); } catch { }
@@ -442,6 +462,11 @@ public partial class GachaViewer : MonoBehaviour
         {
             try { _audioSrc.Stop(); } catch { }
         }
+        if (_waitAudioSrc != null)
+        {
+            try { _waitAudioSrc.Stop(); } catch { }
+        }
+        _completed = false;
         if (_instance != null)
         {
             Destroy(_instance);
