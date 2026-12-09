@@ -52,6 +52,12 @@ def main() -> int:
         action="store_true",
         help="Reuse existing SekaiRender.exe + _internal/ from dist/SekaiRender",
     )
+    parser.add_argument(
+        "--player-dir",
+        type=Path,
+        default=None,
+        help="Optional Unity standalone player directory (defaults to dist/player)",
+    )
     args = parser.parse_args()
 
     makensis = find_makensis()
@@ -75,10 +81,10 @@ def main() -> int:
     src_dist = DIST_DIR / "SekaiRender"
     shutil.copy2(src_dist / "SekaiRender.exe", STAGE_DIR / "SekaiRender.exe")
     shutil.copytree(src_dist / "_internal", STAGE_DIR / "_internal")
-    proc2 = subprocess.run(
-        [sys.executable, str(BUILD_STANDALONE), "--minimal-data", "--skip-pyinstaller", "--out-dir", str(STAGE_DIR)],
-        cwd=str(APP_DIR),
-    )
+    stage_cmd = [sys.executable, str(BUILD_STANDALONE), "--minimal-data", "--skip-pyinstaller", "--out-dir", str(STAGE_DIR)]
+    if args.player_dir:
+        stage_cmd.extend(["--player-dir", str(args.player_dir.resolve())])
+    proc2 = subprocess.run(stage_cmd, cwd=str(APP_DIR))
     if proc2.returncode != 0:
         raise RuntimeError(f"Minimal staging failed (rc={proc2.returncode})")
 

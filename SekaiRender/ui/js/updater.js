@@ -47,11 +47,18 @@
   function openUpdateModal() {
     if (!pendingAppUpdate) return;
     const u = pendingAppUpdate;
-    $("updModalVersion").textContent = `v${u.currentVersion} → v${u.latestVersion}`;
-    const isPatch = u.updateKind === "app_patch";
-    $("updModalKindLabel").textContent = isPatch
-      ? "Quick app patch (keeps player & cache)"
-      : "Full in-place update (includes Unity player)";
+    $("updModalVersion").textContent = u.playerRepairNeeded
+      ? `v${u.currentVersion} (Unity player update)`
+      : `v${u.currentVersion} → v${u.latestVersion}`;
+    let kindLabel = "Full in-place update (includes Unity player)";
+    if (u.updateKind === "app_patch") {
+      kindLabel = "Quick app patch (keeps player & cache)";
+    } else if (u.updateKind === "installer_then_patch") {
+      kindLabel = "Unity player base + latest app patch (1-click in-place)";
+    } else if (u.updateKind === "player_update_required") {
+      kindLabel = u.error || "Full Unity player installer required on GitHub Releases";
+    }
+    $("updModalKindLabel").textContent = kindLabel;
     $("updModalSize").textContent = u.sizeBytes > 0 ? fmtBytes(u.sizeBytes) : "Ready";
     const notesEl = $("updModalNotes");
     if (notesEl) {
@@ -90,11 +97,13 @@
       if (res && res.ok && res.updateAvailable) {
         pendingAppUpdate = res;
         if (pill) {
-          pill.textContent = `Update v${res.latestVersion}`;
+          pill.textContent = res.playerRepairNeeded ? "Update Player" : `Update v${res.latestVersion}`;
           pill.classList.remove("hidden");
         }
         if (sumEl) {
-          sumEl.textContent = `Update v${res.latestVersion} available (current: v${res.currentVersion}).`;
+          sumEl.textContent = res.playerRepairNeeded
+            ? `Unity player update required for v${res.currentVersion}.`
+            : `Update v${res.latestVersion} available (current: v${res.currentVersion}).`;
         }
         if (manual) {
           S.closeSettingsModal?.();
@@ -106,7 +115,7 @@
         if (manual && sumEl) {
           sumEl.textContent =
             res && res.ok
-              ? `Up to date (SekaiRender v${res.currentVersion || state.appVersion || "1.1.2"}).`
+              ? `Up to date (SekaiRender v${res.currentVersion || state.appVersion || "1.1.3"}).`
               : `Could not reach GitHub Releases (${(res && res.error) || "offline"}).`;
         }
       }

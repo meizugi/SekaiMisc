@@ -135,11 +135,16 @@ def run_pyinstaller(python_exe: Path, dist_parent: Path | None = None) -> None:
         raise RuntimeError(f"PyInstaller failed with exit code {proc.returncode}")
 
 
-def assemble_portable_bundle(minimal_data: bool, out_dir: Path | None = None) -> None:
+def assemble_portable_bundle(
+    minimal_data: bool,
+    out_dir: Path | None = None,
+    player_dir: Path | None = None,
+) -> None:
     target_dir = out_dir or OUT_APP_DIR
-    if not (PLAYER_SRC_DIR / "SekaiMvPlayer.exe").is_file():
+    src_player = player_dir.resolve() if player_dir else PLAYER_SRC_DIR
+    if not (src_player / "SekaiMvPlayer.exe").is_file():
         raise FileNotFoundError(
-            f"Standalone Unity player missing: {PLAYER_SRC_DIR / 'SekaiMvPlayer.exe'}\n"
+            f"Standalone Unity player missing: {src_player / 'SekaiMvPlayer.exe'}\n"
             "Build it first via BuildMvScene.BuildStandalonePlayer."
         )
     ffmpeg_src = _find_ffmpeg()
@@ -147,9 +152,9 @@ def assemble_portable_bundle(minimal_data: bool, out_dir: Path | None = None) ->
     if not (vgm_src / "vgmstream-cli.exe").is_file():
         raise FileNotFoundError(f"vgmstream-cli.exe missing under {vgm_src}")
 
-    print("[build_standalone] Copying Unity standalone player...")
+    print(f"[build_standalone] Copying Unity standalone player from {src_player}...")
     _copy_tree(
-        PLAYER_SRC_DIR,
+        src_player,
         target_dir / "player",
         ignore_names={"SekaiMvPlayer_BurstDebugInformation_DoNotShip"},
     )
@@ -244,6 +249,12 @@ def main() -> int:
         default=None,
         help="Optional target output directory (defaults to dist/SekaiRender)",
     )
+    parser.add_argument(
+        "--player-dir",
+        type=Path,
+        default=None,
+        help="Optional Unity standalone player directory (defaults to dist/player)",
+    )
     args = parser.parse_args()
 
     out_dir = args.out_dir.resolve() if args.out_dir else OUT_APP_DIR
@@ -254,7 +265,7 @@ def main() -> int:
             if out_dir.exists():
                 shutil.rmtree(out_dir)
             built.rename(out_dir)
-    assemble_portable_bundle(minimal_data=args.minimal_data, out_dir=out_dir)
+    assemble_portable_bundle(minimal_data=args.minimal_data, out_dir=out_dir, player_dir=args.player_dir)
     return 0
 
 

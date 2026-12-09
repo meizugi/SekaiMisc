@@ -30,6 +30,8 @@ DIST_DIR = APP_DIR / "dist"
 STAGE_FRESH = APP_DIR / "build" / "release_fresh" / "SekaiRender"
 BUILD_STANDALONE = APP_DIR / "tools" / "build_standalone.py"
 BUILD_INSTALLER = APP_DIR / "tools" / "build_installer.py"
+BASE_INSTALLER_STATE = DIST_DIR / "base_installer_state.json"
+GITHUB_DOWNLOAD_BASE = "https://github.com/meizugi/SekaiMisc/releases/download"
 
 
 def sha256_file(path: Path) -> str:
@@ -89,10 +91,59 @@ def sync_dist_catalog_to_dev() -> None:
                 shutil.copy2(fp, dp)
 
 
+def _load_matching_base_installer(player_hash: str) -> dict[str, object]:
+    """Load saved base full-installer metadata matching player_hash for --patch-only releases."""
+    if not player_hash:
+        return {}
+    candidates = [BASE_INSTALLER_STATE, DIST_DIR / "update_manifest.json"]
+    for fp in candidates:
+        if not fp.is_file():
+            continue
+        try:
+            data = json.loads(fp.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if str(data.get("playerHash") or "").lower().strip() != player_hash:
+            continue
+        base_url = str(data.get("baseInstallerUrl") or "").strip()
+        if base_url:
+            return {
+                "baseInstallerTag": str(data.get("baseInstallerTag") or "").strip(),
+                "baseInstallerAsset": str(data.get("baseInstallerAsset") or "").strip(),
+                "baseInstallerSha256": str(data.get("baseInstallerSha256") or "").lower().strip(),
+                "baseInstallerSize": int(data.get("baseInstallerSize") or 0),
+                "baseInstallerUrl": base_url,
+            }
+        inst_asset = str(data.get("installerAsset") or "").strip()
+        inst_sha = str(data.get("installerSha256") or "").lower().strip()
+        ver = str(data.get("version") or "").strip().lstrip("vV")
+        if inst_asset and ver:
+            tag = f"v{ver}"
+            local_setup = DIST_DIR / inst_asset
+            return {
+                "baseInstallerTag": tag,
+                "baseInstallerAsset": inst_asset,
+                "baseInstallerSha256": inst_sha,
+                "baseInstallerSize": local_setup.stat().st_size if local_setup.is_file() else 0,
+                "baseInstallerUrl": f"{GITHUB_DOWNLOAD_BASE}/{tag}/{inst_asset}",
+            }
+    return {}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Build SekaiRender GitHub Release assets")
     parser.add_argument("--version", default=APP_VERSION, help=f"Release version (default: {APP_VERSION})")
     parser.add_argument("--patch-only", action="store_true", help="Skip rebuilding the full NSIS installer")
+    parser.add_argument(
+        "--keep-dist-player",
+        action="store_true",
+        help="Reuse existing dist/SekaiRender/player instead of dist/player (preserves existing playerHash)",
+    )
+    parser.add_argument(
+        "--allow-unmatched-base",
+        action="store_true",
+        help="Allow --patch-only even if no matching baseInstaller metadata exists for this playerHash",
+    )
     parser.add_argument("--sync-dist-data", action="store_true", help="Sync newer abcache/master from dist/ into dev data/ first")
     args = parser.parse_args()
 
@@ -100,24 +151,48 @@ def main() -> int:
     if args.sync_dist_data:
         sync_dist_catalog_to_dev()
 
+    local_dist = DIST_DIR / "SekaiRender"
+    effective_player_dir = (
+        (local_dist / "player")
+        if ((args.patch_only or args.keep_dist_player) and (local_dist / "player").is_dir())
+        else (DIST_DIR / "player")
+    )
+    player_hash = compute_player_hash(effective_player_dir)
+
+    if args.patch_only:
+        base_meta = _load_matching_base_installer(player_hash)
+        if not base_meta and not args.allow_unmatched_base:
+            raise RuntimeError(
+                f"Cannot build --patch-only: no recorded full installer matches playerHash={player_hash[:12]}...!\n"
+                "Run a full build (without --patch-only) whenever the Unity player changes so users skipping versions "
+                "can upgrade cleanly, or pass --allow-unmatched-base to override."
+            )
+    else:
+        base_meta = {}
+
     # 1. Build fresh PyInstaller bundle into a clean stage (never locks or wipes dist/SekaiRender/output/)
     if STAGE_FRESH.exists():
         shutil.rmtree(STAGE_FRESH)
-    proc = subprocess.run(
-        [sys.executable, str(BUILD_STANDALONE), "--minimal-data", "--out-dir", str(STAGE_FRESH)],
-        cwd=str(APP_DIR),
-    )
+    standalone_cmd = [
+        sys.executable,
+        str(BUILD_STANDALONE),
+        "--minimal-data",
+        "--out-dir",
+        str(STAGE_FRESH),
+        "--player-dir",
+        str(effective_player_dir),
+    ]
+    proc = subprocess.run(standalone_cmd, cwd=str(APP_DIR))
     if proc.returncode != 0:
         raise RuntimeError(f"build_standalone.py failed (rc={proc.returncode})")
 
     # Safely update local dist/SekaiRender/ without touching output/ or cached bundles
-    local_dist = DIST_DIR / "SekaiRender"
     if local_dist.is_dir():
         shutil.copy2(STAGE_FRESH / "SekaiRender.exe", local_dist / "SekaiRender.exe")
         if (local_dist / "_internal").exists():
             shutil.rmtree(local_dist / "_internal")
         shutil.copytree(STAGE_FRESH / "_internal", local_dist / "_internal")
-        if not args.patch_only and (STAGE_FRESH / "player").is_dir():
+        if not args.patch_only and not args.keep_dist_player and (STAGE_FRESH / "player").is_dir():
             if (local_dist / "player").exists():
                 shutil.rmtree(local_dist / "player")
             shutil.copytree(STAGE_FRESH / "player", local_dist / "player")
@@ -132,7 +207,7 @@ def main() -> int:
     else:
         shutil.copytree(STAGE_FRESH, local_dist)
 
-    # 2. Build fast ~30 MB app-only update zip
+    # 2. Build fast ~41 MB app-only update zip
     patch_name = f"SekaiRender-app-update-{ver}.zip"
     patch_zip = DIST_DIR / patch_name
     build_app_patch_zip(STAGE_FRESH, patch_zip)
@@ -143,23 +218,40 @@ def main() -> int:
     # 3. Build full NSIS Setup EXE (unless --patch-only)
     installer_name = f"SekaiRender-Setup-{ver}.exe"
     installer_sha = ""
+    installer_size = 0
     if not args.patch_only:
-        proc2 = subprocess.run(
-            [sys.executable, str(BUILD_INSTALLER), "--version", ver, "--skip-pyinstaller"],
-            cwd=str(APP_DIR),
-        )
+        inst_cmd = [
+            sys.executable,
+            str(BUILD_INSTALLER),
+            "--version",
+            ver,
+            "--skip-pyinstaller",
+            "--player-dir",
+            str(effective_player_dir),
+        ]
+        proc2 = subprocess.run(inst_cmd, cwd=str(APP_DIR))
         if proc2.returncode != 0:
             raise RuntimeError(f"build_installer.py failed (rc={proc2.returncode})")
         setup_default = DIST_DIR / "SekaiRender-Setup.exe"
         setup_ver = DIST_DIR / installer_name
         shutil.copy2(setup_default, setup_ver)
         installer_sha = sha256_file(setup_ver)
-        inst_mb = setup_ver.stat().st_size / (1024 * 1024)
+        installer_size = setup_ver.stat().st_size
+        inst_mb = installer_size / (1024 * 1024)
         print(f"[build_release] Built installer: {setup_ver} ({inst_mb:.1f} MB, sha256={installer_sha[:12]}...)")
+        base_meta = {
+            "baseInstallerTag": f"v{ver}",
+            "baseInstallerAsset": installer_name,
+            "baseInstallerSha256": installer_sha,
+            "baseInstallerSize": installer_size,
+            "baseInstallerUrl": f"{GITHUB_DOWNLOAD_BASE}/v{ver}/{installer_name}",
+        }
+        BASE_INSTALLER_STATE.write_text(
+            json.dumps({"playerHash": player_hash, **base_meta}, indent=2),
+            encoding="utf-8",
+        )
 
     # 4. Write update_manifest.json for GitHub Releases auto-updater
-    player_dir_for_hash = (local_dist / "player") if (args.patch_only and (local_dist / "player").is_dir()) else (DIST_DIR / "player")
-    player_hash = compute_player_hash(player_dir_for_hash)
     manifest = {
         "version": ver,
         "playerHash": player_hash,
@@ -167,10 +259,11 @@ def main() -> int:
         "appPatchSha256": patch_sha,
         "installerAsset": installer_name if installer_sha else "",
         "installerSha256": installer_sha,
+        **base_meta,
     }
     manifest_path = DIST_DIR / "update_manifest.json"
     manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-    print(f"[build_release] Wrote {manifest_path}")
+    print(f"[build_release] Wrote {manifest_path} (playerHash={player_hash[:12]}...)")
 
     # Cleanup temp staging dirs
     for junk in (

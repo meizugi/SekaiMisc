@@ -31,13 +31,22 @@ def parse_semver(tag: str) -> tuple[int, ...]:
     return tuple(parts) if parts else (0,)
 
 
+def _compare_semver(a: str, b: str) -> int:
+    """Return 1 if a > b, 0 if equal, -1 if a < b."""
+    ra = parse_semver(a)
+    rb = parse_semver(b)
+    n = max(len(ra), len(rb))
+    ra_pad = ra + (0,) * (n - len(ra))
+    rb_pad = rb + (0,) * (n - len(rb))
+    if ra_pad > rb_pad:
+        return 1
+    if ra_pad < rb_pad:
+        return -1
+    return 0
+
+
 def is_newer_version(remote_tag: str, local_version: str = APP_VERSION) -> bool:
-    r = parse_semver(remote_tag)
-    l = parse_semver(local_version)
-    n = max(len(r), len(l))
-    r_pad = r + (0,) * (n - len(r))
-    l_pad = l + (0,) * (n - len(l))
-    return r_pad > l_pad
+    return _compare_semver(remote_tag, local_version) > 0
 
 
 def compute_file_sha256(path: Path) -> str:
@@ -76,8 +85,59 @@ def _http_get_json(url: str, timeout: float = 8.0) -> Any:
         return json.loads(resp.read().decode("utf-8"))
 
 
+def _find_matching_base_installer(target_player_hash: str, timeout: float = 8.0) -> dict[str, Any] | None:
+    """Fallback: scan recent GitHub releases for an NSIS installer whose manifest matches target_player_hash."""
+    if not target_player_hash or "/releases" not in GITHUB_RELEASES_API:
+        return None
+    list_url = GITHUB_RELEASES_API.rsplit("/latest", 1)[0] + "?per_page=10"
+    try:
+        releases = _http_get_json(list_url, timeout=timeout)
+    except Exception:
+        return None
+    if not isinstance(releases, list):
+        return None
+    for rel in releases:
+        if not isinstance(rel, dict) or rel.get("draft"):
+            continue
+        assets = rel.get("assets") or []
+        by_name = {str(a.get("name") or ""): a for a in assets if a.get("browser_download_url")}
+        m_asset = by_name.get("update_manifest.json")
+        if not m_asset:
+            continue
+        try:
+            m = _http_get_json(m_asset["browser_download_url"], timeout=timeout)
+        except Exception:
+            continue
+        if str(m.get("playerHash") or "").lower().strip() != target_player_hash:
+            continue
+        inst_name = str(m.get("installerAsset") or "").strip()
+        inst = by_name.get(inst_name) if inst_name else None
+        if not inst:
+            for nm, a in by_name.items():
+                if nm.lower().endswith(".exe") and "setup" in nm.lower():
+                    inst = a
+                    break
+        if inst:
+            return {
+                "tag": str(rel.get("tag_name") or "").strip(),
+                "asset": str(inst.get("name") or ""),
+                "url": str(inst.get("browser_download_url") or ""),
+                "sha256": str(m.get("installerSha256") or "").lower().strip(),
+                "size": int(inst.get("size") or 0),
+            }
+    return None
+
+
 def check_app_update(timeout: float = 8.0) -> dict[str, Any]:
-    """Query GitHub Releases latest tag and select the smallest compatible update asset."""
+    """Query GitHub Releases latest tag and select the smallest compatible update path.
+
+    Never silently applies an app-only patch over a mismatched Unity player:
+    - Same playerHash -> fast 'app_patch' (~41 MB zip).
+    - Different playerHash + installer on latest -> 'installer' (~315 MB NSIS).
+    - Different playerHash + patch-only latest + matching baseInstallerUrl -> 'installer_then_patch'
+      (downloads base NSIS + latest app patch and applies both in a single restart).
+    - Same version but stale local playerHash -> self-healing player repair update.
+    """
     try:
         rel = _http_get_json(GITHUB_RELEASES_API, timeout=timeout)
     except Exception as exc:
@@ -90,7 +150,18 @@ def check_app_update(timeout: float = 8.0) -> dict[str, Any]:
 
     tag = str(rel.get("tag_name") or "").strip()
     latest_ver = tag.lstrip("vV") or "0.0.0"
-    if not tag or not is_newer_version(tag, APP_VERSION):
+    if not tag:
+        return {
+            "ok": True,
+            "currentVersion": APP_VERSION,
+            "latestVersion": latest_ver,
+            "updateAvailable": False,
+            "releaseUrl": str(rel.get("html_url") or ""),
+        }
+
+    ver_cmp = _compare_semver(tag, APP_VERSION)
+    if ver_cmp < 0:
+        # Local version is newer than GitHub latest (e.g. dev build) — never downgrade
         return {
             "ok": True,
             "currentVersion": APP_VERSION,
@@ -114,7 +185,18 @@ def check_app_update(timeout: float = 8.0) -> dict[str, Any]:
     remote_player_hash = str(manifest.get("playerHash") or "").lower().strip()
     player_needs_update = bool(remote_player_hash and local_player_hash and remote_player_hash != local_player_hash)
 
-    # Locate fast app patch zip and full NSIS installer
+    if ver_cmp == 0 and not player_needs_update:
+        return {
+            "ok": True,
+            "currentVersion": APP_VERSION,
+            "latestVersion": latest_ver,
+            "updateAvailable": False,
+            "releaseUrl": str(rel.get("html_url") or ""),
+        }
+
+    player_repair_needed = bool(ver_cmp == 0 and player_needs_update)
+
+    # Locate fast app patch zip and full NSIS installer on latest release
     patch_asset = None
     patch_sha = str(manifest.get("appPatchSha256") or "").lower().strip()
     if manifest.get("appPatchAsset") and manifest["appPatchAsset"] in by_name:
@@ -137,21 +219,90 @@ def check_app_update(timeout: float = 8.0) -> dict[str, Any]:
                 installer_asset = a
                 break
 
-    selected = None
     update_kind = ""
+    download_url = ""
+    asset_name = ""
     expected_sha = ""
+    size_bytes = 0
+    base_installer_url = ""
+    base_installer_asset = ""
+    base_installer_sha = ""
+    base_installer_size = 0
+    patch_download_url = ""
+    patch_asset_name = ""
+    patch_size_bytes = 0
+    block_error = ""
+
     if patch_asset and not player_needs_update:
-        selected = patch_asset
         update_kind = "app_patch"
+        download_url = str(patch_asset.get("browser_download_url") or "")
+        asset_name = str(patch_asset.get("name") or "")
         expected_sha = patch_sha
+        size_bytes = int(patch_asset.get("size") or 0)
     elif installer_asset:
-        selected = installer_asset
         update_kind = "installer"
+        download_url = str(installer_asset.get("browser_download_url") or "")
+        asset_name = str(installer_asset.get("name") or "")
         expected_sha = installer_sha
+        size_bytes = int(installer_asset.get("size") or 0)
+    elif player_needs_update:
+        # Patch-only release when local Unity player is outdated: resolve matching base installer
+        base_tag = str(manifest.get("baseInstallerTag") or "").strip()
+        base_url = str(manifest.get("baseInstallerUrl") or "").strip()
+        base_name = str(manifest.get("baseInstallerAsset") or "").strip()
+        base_sha = str(manifest.get("baseInstallerSha256") or "").lower().strip()
+        base_size = int(manifest.get("baseInstallerSize") or 0)
+
+        if not base_url:
+            found = _find_matching_base_installer(remote_player_hash, timeout=timeout)
+            if found:
+                base_tag = found["tag"]
+                base_url = found["url"]
+                base_name = found["asset"]
+                base_sha = found["sha256"]
+                base_size = found["size"]
+
+        if base_url:
+            if not base_name:
+                base_name = base_url.rsplit("/", 1)[-1] or "SekaiRender-Setup.exe"
+            if patch_asset and (not base_tag or _compare_semver(tag, base_tag) > 0):
+                update_kind = "installer_then_patch"
+                base_installer_url = base_url
+                base_installer_asset = base_name
+                base_installer_sha = base_sha
+                base_installer_size = base_size
+                patch_download_url = str(patch_asset.get("browser_download_url") or "")
+                patch_asset_name = str(patch_asset.get("name") or "")
+                patch_size_bytes = int(patch_asset.get("size") or 0)
+                download_url = base_url
+                asset_name = base_name
+                expected_sha = base_sha
+                size_bytes = base_size + patch_size_bytes
+            else:
+                update_kind = "installer"
+                download_url = base_url
+                asset_name = base_name
+                expected_sha = base_sha
+                size_bytes = base_size
+        else:
+            # Never silently overwrite only the app when the Unity player is out of date
+            update_kind = "player_update_required"
+            block_error = (
+                "This update requires a newer Unity player, but no matching full installer was found on GitHub. "
+                "Please download the latest full SekaiRender Setup from GitHub Releases."
+            )
     elif patch_asset:
-        selected = patch_asset
         update_kind = "app_patch"
+        download_url = str(patch_asset.get("browser_download_url") or "")
+        asset_name = str(patch_asset.get("name") or "")
         expected_sha = patch_sha
+        size_bytes = int(patch_asset.get("size") or 0)
+
+    can_auto = bool(
+        IS_FROZEN
+        and update_kind in ("app_patch", "installer", "installer_then_patch")
+        and download_url
+    )
 
     return {
         "ok": True,
@@ -159,14 +310,24 @@ def check_app_update(timeout: float = 8.0) -> dict[str, Any]:
         "latestVersion": latest_ver,
         "tag": tag,
         "updateAvailable": True,
-        "canAutoInstall": bool(IS_FROZEN and selected is not None),
+        "canAutoInstall": can_auto,
         "isFrozen": IS_FROZEN,
         "updateKind": update_kind,
         "playerNeedsUpdate": player_needs_update,
-        "assetName": str(selected.get("name") or "") if selected else "",
-        "downloadUrl": str(selected.get("browser_download_url") or "") if selected else "",
-        "sizeBytes": int(selected.get("size") or 0) if selected else 0,
+        "playerRepairNeeded": player_repair_needed,
+        "assetName": asset_name,
+        "downloadUrl": download_url,
+        "sizeBytes": size_bytes,
         "sha256": expected_sha,
+        "baseInstallerUrl": base_installer_url,
+        "baseInstallerAsset": base_installer_asset,
+        "baseInstallerSha256": base_installer_sha,
+        "baseInstallerSize": base_installer_size,
+        "patchDownloadUrl": patch_download_url,
+        "patchAssetName": patch_asset_name,
+        "patchSha256": patch_sha if update_kind == "installer_then_patch" else "",
+        "patchSizeBytes": patch_size_bytes,
+        "error": block_error,
         "releaseNotes": str(rel.get("body") or "").strip(),
         "releaseUrl": str(rel.get("html_url") or ""),
     }
@@ -178,10 +339,14 @@ def _download_with_progress(
     total_hint: int,
     on_progress: ProgressCallback | None,
     cancel_event: Any = None,
+    pct_start: int = 2,
+    pct_end: int = 90,
+    label: str = "Downloading update",
 ) -> Path:
     req = urllib.request.Request(url, headers={"User-Agent": f"SekaiRender/{APP_VERSION}"})
     dst.parent.mkdir(parents=True, exist_ok=True)
     downloaded = 0
+    span = max(1, pct_end - pct_start)
     with urllib.request.urlopen(req, timeout=30.0) as resp:
         total = int(resp.headers.get("Content-Length") or total_hint or 0)
         with open(dst, "wb") as f:
@@ -194,16 +359,38 @@ def _download_with_progress(
                 f.write(chunk)
                 downloaded += len(chunk)
                 if on_progress:
-                    pct = int(min(90, downloaded * 90 / max(1, total))) if total > 0 else 45
+                    pct = (
+                        int(min(pct_end, pct_start + downloaded * span / max(1, total)))
+                        if total > 0
+                        else (pct_start + span // 2)
+                    )
                     mb_done = downloaded / (1024 * 1024)
                     mb_tot = total / (1024 * 1024)
                     msg = (
-                        f"Downloading update ({mb_done:.1f} / {mb_tot:.1f} MB)..."
+                        f"{label} ({mb_done:.1f} / {mb_tot:.1f} MB)..."
                         if total > 0
-                        else f"Downloading update ({mb_done:.1f} MB)..."
+                        else f"{label} ({mb_done:.1f} MB)..."
                     )
                     on_progress({"stage": "update", "percent": pct, "message": msg})
     return dst
+
+
+def _extract_app_patch_zip(zip_path: Path, extract_dir: Path) -> Path:
+    """Safely extract an app-patch zip and return the directory containing SekaiRender.exe and _internal/."""
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        base_resolved = extract_dir.resolve()
+        for member in zf.namelist():
+            resolved = (extract_dir / member).resolve()
+            if not str(resolved).startswith(str(base_resolved)):
+                raise ValueError(f"Unsafe path in update zip: {member}")
+        zf.extractall(extract_dir)
+
+    src_root = extract_dir
+    if not (src_root / "SekaiRender.exe").is_file() and (src_root / "SekaiRender" / "SekaiRender.exe").is_file():
+        src_root = src_root / "SekaiRender"
+    if not (src_root / "SekaiRender.exe").is_file() or not (src_root / "_internal").is_dir():
+        raise ValueError("Invalid app patch zip (missing SekaiRender.exe or _internal/).")
+    return src_root
 
 
 def download_and_stage_update(
@@ -223,30 +410,16 @@ def download_and_stage_update(
     asset_name = str(update_info.get("assetName") or "update_pkg")
     expected_sha = str(update_info.get("sha256") or "").lower().strip()
     total_hint = int(update_info.get("sizeBytes") or 0)
-    if not url or kind not in ("app_patch", "installer"):
-        return {"ok": False, "error": "No compatible update package found on this release."}
+    if not url or kind not in ("app_patch", "installer", "installer_then_patch"):
+        return {
+            "ok": False,
+            "error": str(update_info.get("error") or "No compatible update package found on this release."),
+        }
 
     stage_root = Path(tempfile.gettempdir()) / "SekaiRender_update"
     if stage_root.exists():
         shutil.rmtree(stage_root, ignore_errors=True)
     stage_root.mkdir(parents=True, exist_ok=True)
-
-    pkg_path = stage_root / Path(asset_name).name
-    if on_progress:
-        on_progress({"stage": "update", "percent": 2, "message": f"Downloading {pkg_path.name}..."})
-
-    _download_with_progress(url, pkg_path, total_hint, on_progress, cancel_event=cancel_event)
-
-    if expected_sha:
-        if on_progress:
-            on_progress({"stage": "update", "percent": 92, "message": "Verifying SHA-256 checksum..."})
-        actual_sha = compute_file_sha256(pkg_path)
-        if actual_sha != expected_sha:
-            shutil.rmtree(stage_root, ignore_errors=True)
-            return {
-                "ok": False,
-                "error": f"Checksum mismatch (expected {expected_sha[:12]}..., got {actual_sha[:12]}...). Update aborted.",
-            }
 
     app_dir = str(APP_ROOT.resolve())
     exe_path = str((APP_ROOT / "SekaiRender.exe").resolve())
@@ -271,28 +444,125 @@ try {{
     Log "Parent PID $appPid exited."
 """
 
-    if kind == "app_patch":
-        if on_progress:
-            on_progress({"stage": "update", "percent": 95, "message": "Extracting update package..."})
-        extract_dir = stage_root / "extracted"
-        with zipfile.ZipFile(pkg_path, "r") as zf:
-            # Guard against zip-slip path traversal
-            for member in zf.namelist():
-                resolved = (extract_dir / member).resolve()
-                if not str(resolved).startswith(str(extract_dir.resolve())):
-                    shutil.rmtree(stage_root, ignore_errors=True)
-                    return {"ok": False, "error": f"Unsafe path in update zip: {member}"}
-            zf.extractall(extract_dir)
+    if kind == "installer_then_patch":
+        base_url = str(update_info.get("baseInstallerUrl") or url)
+        base_name = Path(str(update_info.get("baseInstallerAsset") or asset_name)).name
+        base_sha = str(update_info.get("baseInstallerSha256") or expected_sha).lower().strip()
+        base_hint = int(update_info.get("baseInstallerSize") or 0)
 
-        # Support zip rooted either directly at SekaiRender.exe or inside SekaiRender/
-        src_root = extract_dir
-        if not (src_root / "SekaiRender.exe").is_file() and (src_root / "SekaiRender" / "SekaiRender.exe").is_file():
-            src_root = src_root / "SekaiRender"
-        if not (src_root / "SekaiRender.exe").is_file() or not (src_root / "_internal").is_dir():
+        patch_url = str(update_info.get("patchDownloadUrl") or "")
+        patch_name = Path(str(update_info.get("patchAssetName") or "app_patch.zip")).name
+        patch_sha = str(update_info.get("patchSha256") or "").lower().strip()
+        patch_hint = int(update_info.get("patchSizeBytes") or 0)
+        if not base_url or not patch_url:
             shutil.rmtree(stage_root, ignore_errors=True)
-            return {"ok": False, "error": "Invalid app patch zip (missing SekaiRender.exe or _internal/)."}
+            return {"ok": False, "error": "Missing base installer or app patch URL for combined update."}
 
-        script = wait_block + f"""    $src = '{_ps_quote(str(src_root))}'
+        installer_path = stage_root / base_name
+        if on_progress:
+            on_progress({"stage": "update", "percent": 2, "message": f"Step 1/2: Downloading Unity player base ({base_name})..."})
+        _download_with_progress(
+            base_url, installer_path, base_hint, on_progress, cancel_event=cancel_event,
+            pct_start=2, pct_end=70, label="Step 1/2: Downloading Unity player",
+        )
+        if base_sha:
+            if on_progress:
+                on_progress({"stage": "update", "percent": 71, "message": "Verifying Unity player installer checksum..."})
+            actual = compute_file_sha256(installer_path)
+            if actual != base_sha:
+                shutil.rmtree(stage_root, ignore_errors=True)
+                return {
+                    "ok": False,
+                    "error": f"Base installer checksum mismatch (expected {base_sha[:12]}..., got {actual[:12]}...). Update aborted.",
+                }
+
+        patch_path = stage_root / patch_name
+        if on_progress:
+            on_progress({"stage": "update", "percent": 72, "message": f"Step 2/2: Downloading latest app patch ({patch_name})..."})
+        _download_with_progress(
+            patch_url, patch_path, patch_hint, on_progress, cancel_event=cancel_event,
+            pct_start=72, pct_end=92, label="Step 2/2: Downloading latest app patch",
+        )
+        if patch_sha:
+            if on_progress:
+                on_progress({"stage": "update", "percent": 93, "message": "Verifying app patch checksum..."})
+            actual = compute_file_sha256(patch_path)
+            if actual != patch_sha:
+                shutil.rmtree(stage_root, ignore_errors=True)
+                return {
+                    "ok": False,
+                    "error": f"App patch checksum mismatch (expected {patch_sha[:12]}..., got {actual[:12]}...). Update aborted.",
+                }
+
+        if on_progress:
+            on_progress({"stage": "update", "percent": 95, "message": "Extracting latest app patch..."})
+        try:
+            src_root = _extract_app_patch_zip(patch_path, stage_root / "extracted")
+        except Exception as exc:
+            shutil.rmtree(stage_root, ignore_errors=True)
+            return {"ok": False, "error": str(exc)}
+
+        # Run silent base NSIS installer first (upgrades Unity player), then overlay latest app patch
+        script = wait_block + f"""    $installer = '{_ps_quote(str(installer_path))}'
+    $src = '{_ps_quote(str(src_root))}'
+    $dst = '{_ps_quote(app_dir)}'
+    $dstInt = Join-Path $dst '_internal'
+    Log "Step 1/2: Running silent base installer: $installer /S /D=$dst"
+    $proc = Start-Process -FilePath $installer -ArgumentList ("/S /D=" + $dst) -Wait -PassThru
+    Log ("Base installer exited with code " + $proc.ExitCode)
+    if ($proc.ExitCode -ne 0) {{ throw ("Base installer failed with exit code " + $proc.ExitCode) }}
+    Start-Sleep -Milliseconds 800
+    Log "Step 2/2: Applying latest app patch overlay from $src"
+    for ($try = 1; $try -le 10; $try++) {{
+        try {{
+            Copy-Item -LiteralPath (Join-Path $src 'SekaiRender.exe') -Destination (Join-Path $dst 'SekaiRender.exe') -Force
+            if (Test-Path -LiteralPath $dstInt) {{ Remove-Item -LiteralPath $dstInt -Recurse -Force }}
+            Copy-Item -LiteralPath (Join-Path $src '_internal') -Destination $dstInt -Recurse -Force
+            break
+        }} catch {{
+            Log "Patch overlay retry $try failed: $($_.Exception.Message)"
+            if ($try -eq 10) {{ throw }}
+            Start-Sleep -Milliseconds 600
+        }}
+    }}
+    Log "Combined update complete. Relaunching SekaiRender..."
+    Start-Process -FilePath '{_ps_quote(exe_path)}' -WorkingDirectory $dst
+    Start-Sleep -Seconds 2
+    Remove-Item -LiteralPath '{_ps_quote(str(stage_root))}' -Recurse -Force -ErrorAction SilentlyContinue
+    Log "Update complete."
+}} catch {{
+    Log ("ERROR: " + $_.Exception.ToString())
+    exit 1
+}}
+"""
+    else:
+        pkg_path = stage_root / Path(asset_name).name
+        if on_progress:
+            on_progress({"stage": "update", "percent": 2, "message": f"Downloading {pkg_path.name}..."})
+
+        _download_with_progress(url, pkg_path, total_hint, on_progress, cancel_event=cancel_event)
+
+        if expected_sha:
+            if on_progress:
+                on_progress({"stage": "update", "percent": 92, "message": "Verifying SHA-256 checksum..."})
+            actual_sha = compute_file_sha256(pkg_path)
+            if actual_sha != expected_sha:
+                shutil.rmtree(stage_root, ignore_errors=True)
+                return {
+                    "ok": False,
+                    "error": f"Checksum mismatch (expected {expected_sha[:12]}..., got {actual_sha[:12]}...). Update aborted.",
+                }
+
+        if kind == "app_patch":
+            if on_progress:
+                on_progress({"stage": "update", "percent": 95, "message": "Extracting update package..."})
+            try:
+                src_root = _extract_app_patch_zip(pkg_path, stage_root / "extracted")
+            except Exception as exc:
+                shutil.rmtree(stage_root, ignore_errors=True)
+                return {"ok": False, "error": str(exc)}
+
+            script = wait_block + f"""    $src = '{_ps_quote(str(src_root))}'
     $dst = '{_ps_quote(app_dir)}'
     $dstInt = Join-Path $dst '_internal'
     for ($try = 1; $try -le 10; $try++) {{
@@ -317,10 +587,10 @@ try {{
     exit 1
 }}
 """
-    else:
-        # Full NSIS silent in-place upgrade (updates Unity player + app, preserves output/ and cached bundles)
-        # Note: NSIS requires /D=<path> to be the final, UNQUOTED argument even if path contains spaces.
-        script = wait_block + f"""    $installer = '{_ps_quote(str(pkg_path))}'
+        else:
+            # Full NSIS silent in-place upgrade (updates Unity player + app, preserves output/ and cached bundles)
+            # Note: NSIS requires /D=<path> to be the final, UNQUOTED argument even if path contains spaces.
+            script = wait_block + f"""    $installer = '{_ps_quote(str(pkg_path))}'
     $dst = '{_ps_quote(app_dir)}'
     Log "Running silent installer: $installer /S /D=$dst"
     $proc = Start-Process -FilePath $installer -ArgumentList ("/S /D=" + $dst) -Wait -PassThru
