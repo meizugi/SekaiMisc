@@ -20,6 +20,9 @@
           pill.classList.add("hidden");
           pill.disabled = false;
         }
+        state.story.meta = null;
+        state.story.loadedOnce = false;
+        state.vl.loadedOnce = false;
         await S.boot?.();
       }
     } finally {

@@ -129,7 +129,8 @@
 
   function buildCharStrip(containerId, onSelect) {
     const el = $(containerId);
-    if (!el || el.childElementCount > 0) return;
+    if (!el || el.childElementCount > 1) return;
+    el.innerHTML = "";
     const chars = state.characters || [];
 
     const allBtn = document.createElement("button");

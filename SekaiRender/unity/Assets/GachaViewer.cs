@@ -431,6 +431,19 @@ public partial class GachaViewer : MonoBehaviour
         }
     }
 
+    private void LateUpdate()
+    {
+        if (_director == null || _isQuitting || _recording) return;
+        if (_charaHair != null && _charaHair.gameObject.activeInHierarchy)
+        {
+            try { _charaHair.OnUpdate(); } catch { }
+        }
+        if (enableSpringBones && !_paused && !_completed)
+        {
+            StepSpringManagers(1);
+        }
+    }
+
     private double GetEffectiveTimelineTime()
     {
         if (_director == null) return 0.0;

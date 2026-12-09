@@ -203,6 +203,14 @@ public partial class MvViewer
 
         if (!_showHud) return;
 
+        if (_hudLabelStyle == null)
+        {
+            _hudLabelStyle = new GUIStyle(GUI.skin.label) { richText = true, fontSize = 13 };
+            _hudLabelStyle.normal.textColor = Color.white;
+            var jpFont = Resources.Load<Font>("font/fot-rodinntlgpro-db");
+            if (jpFont != null) _hudLabelStyle.font = jpFont;
+        }
+
         float barH = 66f;
         float margin = 16f;
         float barW = Screen.width - margin * 2f;
@@ -217,7 +225,7 @@ public partial class MvViewer
 
         string cutTag = (_activePlayer != null && _activePlayer.isCutIn) ? $" [CUT-IN {_activePlayer.mvId}]" : "";
         string timeStr = $"{FormatTime(_currentTime)} / {FormatTime(_timelineDuration)}";
-        GUI.Label(new Rect(x, y, 480f, 22f), $"<b>{_cfg.mvId} — {_cfg.title}{cutTag}</b>   |   {timeStr}   |   {_fpsSmooth:F0} fps");
+        GUI.Label(new Rect(x, y, 480f, 22f), $"<b>{_cfg.mvId} — {_cfg.title}{cutTag}</b>   |   {timeStr}   |   {_fpsSmooth:F0} fps", _hudLabelStyle);
 
         float bx = margin + barW - 360f;
         if (GUI.Button(new Rect(bx, y, 76f, 24f), _paused ? "Play" : "Pause")) TogglePause();
@@ -237,6 +245,8 @@ public partial class MvViewer
             SeekTo(newVal);
         }
     }
+
+    private GUIStyle _hudLabelStyle;
 
     private static string FormatTime(double sec)
     {

@@ -644,6 +644,9 @@
   }
 
   async function enterCostumeMode() {
+    if (!state.characters || state.characters.length === 0) {
+      return;
+    }
     if (!cv.initialized) {
       cv.initialized = true;
       renderCharacterStrip();

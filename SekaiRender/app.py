@@ -73,11 +73,7 @@ def main() -> int:
 
     def _on_window_closing() -> None:
         try:
-            api.costume_viewer.stop()
-        except Exception:
-            pass
-        try:
-            api.runner.stop()
+            api.shutdown_all_viewers()
         except Exception:
             pass
 

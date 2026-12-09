@@ -294,8 +294,19 @@ def check_app_update(timeout: float = 8.0) -> dict[str, Any]:
         expected_sha = patch_sha
         size_bytes = int(patch_asset.get("size") or 0)
 
+    app_dir_writable = False
+    if IS_FROZEN:
+        try:
+            probe = APP_ROOT / ".update_write_test"
+            probe.write_text("ok", encoding="utf-8")
+            probe.unlink(missing_ok=True)
+            app_dir_writable = True
+        except OSError:
+            app_dir_writable = False
+
     can_auto = bool(
         IS_FROZEN
+        and app_dir_writable
         and update_kind in ("app_patch", "installer", "installer_then_patch")
         and download_url
     )
@@ -604,7 +615,8 @@ try {{
 }}
 """
 
-    helper_ps1.write_text(script, encoding="utf-8")
+    # UTF-8 with BOM so Windows PowerShell 5.1 preserves non-ASCII Unicode paths/usernames
+    helper_ps1.write_text(script, encoding="utf-8-sig")
     if on_progress:
         on_progress({"stage": "update", "percent": 100, "message": "Applying update and restarting SekaiRender..."})
 

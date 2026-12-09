@@ -63,6 +63,15 @@ window.Studio = (() => {
       lastPlan: null,
       loadedOnce: false,
     },
+    vl: {
+      loadedOnce: false,
+      lives: [],
+      counts: {},
+      category: "all",
+      query: "",
+      selectedId: null,
+      detail: null,
+    },
   };
 
   const $ = (id) => document.getElementById(id);
@@ -101,7 +110,8 @@ window.Studio = (() => {
     $("btnWatchLive").disabled =
       busy ||
       (state.appMode === "3dmv" && (!state.currentMv || state.mvStep !== "stage")) ||
-      (state.appMode === "story" && (!state.story.currentEpisode || state.story.step !== "detail"));
+      (state.appMode === "story" && (!state.story.currentEpisode || state.story.step !== "detail")) ||
+      (state.appMode === "vl" && !state.vl.selectedId);
     $("btnExportMp4").disabled = busy || !state.currentMv;
     $("btnDownloadSync").disabled = busy || !state.currentMv || Boolean(state.lastAssetCheck && state.lastAssetCheck.readyToPlay);
     $("btnConfirmDownload").disabled = busy;

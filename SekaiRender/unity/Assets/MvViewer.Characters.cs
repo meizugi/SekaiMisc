@@ -272,16 +272,30 @@ public partial class MvViewer
         }
     }
 
-    private static void CloneRendererMaterials(GameObject rootObj)
+    private static void CloneRendererMaterials(GameObject rootObj, HashSet<Material> alreadyCloned = null)
     {
         foreach (var r in rootObj.GetComponentsInChildren<Renderer>(true))
         {
             var mats = r.sharedMaterials;
             if (mats == null || mats.Length == 0) continue;
+            bool changed = false;
             var cloned = new Material[mats.Length];
             for (int i = 0; i < mats.Length; i++)
-                cloned[i] = mats[i] != null ? Instantiate(mats[i]) : null;
-            r.sharedMaterials = cloned;
+            {
+                var m = mats[i];
+                if (m != null && (alreadyCloned == null || !alreadyCloned.Contains(m)))
+                {
+                    var inst = Instantiate(m);
+                    cloned[i] = inst;
+                    alreadyCloned?.Add(inst);
+                    changed = true;
+                }
+                else
+                {
+                    cloned[i] = m;
+                }
+            }
+            if (changed) r.sharedMaterials = cloned;
         }
     }
 
@@ -360,15 +374,18 @@ public partial class MvViewer
         var faceGo = Instantiate(facePrefab, parent);
         var bodyGo = Instantiate(bodyPrefab, parent);
 
-        if (partsGroup.Body.HasColorTexture)
-        {
-            var bodySmr = bodyGo.GetComponentInChildren<SkinnedMeshRenderer>(true);
-            if (bodySmr != null && bodySmr.sharedMaterial != null)
-                bodySmr.sharedMaterial = Instantiate(bodySmr.sharedMaterial);
-        }
+        // CRITICAL: Clone all body, face, and accessory materials per character slot!
+        // CharacterModel.SetupFormation(i) writes _CharacterId & Stencil onto sharedMaterial, and
+        // SetupFaceShadowAction() writes per-head lighting vectors onto Face.SharedMaterial.
+        // Without per-slot cloning, duplicate characters or synced Insert slots (e.g. mv_0767)
+        // overwrite Main slots' face _CharacterId with an Insert slot's dark/red ambient light!
+        var clonedSet = new HashSet<Material>();
+        CloneRendererMaterials(faceGo, clonedSet);
+        CloneRendererMaterials(bodyGo, clonedSet);
 
         var cm = bodyGo.AddComponent<CharacterModel>();
         ModelUtility.CreateCharacterGameObject(cm, bodyGo, faceGo, partsGroup, accessoryPart, heightMeters, combineMesh: false);
+        CloneRendererMaterials(bodyGo, clonedSet);
 
         var anim = bodyGo.GetComponent<Animator>();
         if (anim != null)

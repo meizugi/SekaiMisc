@@ -53,7 +53,7 @@ def _prune_empty_dirs(root: Path) -> None:
             pass
 
 
-CLEARABLE_THUMB_SUBDIRS = ("costume", "card_art", "event_banner", "area_bg")
+CLEARABLE_THUMB_SUBDIRS = ("costume", "card_art", "event_banner", "area_bg", "vl_banner")
 
 
 def compute_disk_stats() -> dict[str, int]:

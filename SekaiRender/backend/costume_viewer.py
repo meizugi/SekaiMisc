@@ -12,16 +12,13 @@ import subprocess
 import threading
 import time
 import urllib.request
-from pathlib import Path
 from typing import Any, Callable
 
 from .bundle_retarget import WIN64_BUNDLES_DIR, ensure_win64_bundles
 from .config import (
     BUNDLES_DIR,
     DATA_DIR,
-    DEFAULT_UNITY_EXE,
     OUTPUT_DIR,
-    UNITY_PROJECT_DIR,
     ensure_dirs,
     find_standalone_player,
 )

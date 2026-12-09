@@ -222,6 +222,8 @@
       renderRendersList(res.renders || []);
       S.renderPresetsDropdown(res.presets || []);
       S.renderMvList();
+      if (state.appMode === "costume") S.enterCostumeMode?.();
+      else if (state.appMode === "vl") S.enterVirtualLiveMode?.();
       setProgress(100, `Catalog ready (${state.mvs.length} 3DMVs).`);
       S.checkCatalogUpdateAsync?.();
       S.checkAppUpdateAsync?.(false);
@@ -306,6 +308,10 @@
         if (S.launchCostumeLive) await S.launchCostumeLive();
         return;
       }
+      if (state.appMode === "vl") {
+        if (S.launchVirtualLive) await S.launchVirtualLive();
+        return;
+      }
       if (!state.currentMv) return;
       setBusy(true);
       try {
@@ -358,6 +364,7 @@
         $("settingsModal").classList.add("hidden");
         $("presetModal").classList.add("hidden");
         $("downloadModal").classList.add("hidden");
+        if ($("bulkDownloadModal")) $("bulkDownloadModal").classList.add("hidden");
         if ($("updateModal")) $("updateModal").classList.add("hidden");
       }
     });
@@ -376,6 +383,7 @@
   if (S.wireGacha) S.wireGacha();
   if (S.wireStory) S.wireStory();
   if (S.wireCostumeViewer) S.wireCostumeViewer();
+  if (S.wireVirtualLive) S.wireVirtualLive();
   if (S.wireUpdater) S.wireUpdater();
   wireActions();
 

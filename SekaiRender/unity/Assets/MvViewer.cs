@@ -284,6 +284,15 @@ public partial class MvViewer : MonoBehaviour
             return;
         }
 
+        if (string.Equals(_cfg.appMode, "virtuallive", StringComparison.OrdinalIgnoreCase))
+        {
+            Debug.Log("[MvViewer] Dispatching to VirtualLiveViewer (appMode=virtuallive)");
+            var vlGo = new GameObject("VirtualLiveViewer");
+            vlGo.AddComponent<VirtualLiveViewer>();
+            enabled = false;
+            return;
+        }
+
         _renderMode = string.Equals(_cfg.mode, "render", StringComparison.OrdinalIgnoreCase);
         _showHud = !_renderMode;
         Application.runInBackground = true;

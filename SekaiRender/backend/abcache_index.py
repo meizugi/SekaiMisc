@@ -12,13 +12,15 @@ from .config import ABCACHE_PATH, BUNDLES_DIR, DATA_DIR
 
 CACHE_MAGIC = b"SSSKCACHE"
 SLIM_CACHE_PATH = DATA_DIR / "abcache_slim.msgpack"
-SLIM_CACHE_VERSION = 8
+SLIM_CACHE_VERSION = 11
 
-# Root prefixes needed by 3DMV, Gacha, and Story Reader (plus any transitive deps they reference)
+# Root prefixes needed by 3DMV, Gacha, Story Reader, Costume Viewer, and Virtual Live Viewer (plus any transitive deps)
 RELEVANT_PREFIXES = (
     "live_pv/",
     "music/",
     "shader/",
+    "gacha/",
+    "sound/menu/",
     "scenario/",
     "live2d/",
     "event_story/",
@@ -27,13 +29,18 @@ RELEVANT_PREFIXES = (
     "sound/card_scenario/",
     "sound/actionset/",
     "character/scenario_data",
+    "character/character_select_small",
     "character/member/",
     "character/member_small/",
     "character/motion/costume_setting/",
+    "thumbnail/costume",
     "home/banner/",
     "character_archive/",
     "area/area25",
     "area/area28",
+    "virtual_live/",
+    "paid_virtual_live/",
+    "streaming_live/",
 )
 
 

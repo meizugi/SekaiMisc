@@ -35,6 +35,8 @@ namespace ReSekai.Decompiler
         public static double exp2(double x) => Math.Pow(2.0, x);
         public static float logf(float x) => (float)Math.Log(x);
         public static double log(double x) => Math.Log(x);
+        public static float log10f(float x) => (float)Math.Log10(x);
+        public static double log10(double x) => Math.Log10(x);
         public static float sqrtf(float x) => (float)Math.Sqrt(x);
         public static double sqrt(double x) => Math.Sqrt(x);
         public static float acosf(float x) => (float)Math.Acos(x);
@@ -53,6 +55,24 @@ namespace ReSekai.Decompiler
             sin = (float)Math.Sin(x);
             cos = (float)Math.Cos(x);
         }
+    }
+}
+"""
+
+PRIVATE_IMPL_DETAILS_CS = """internal static class _003CPrivateImplementationDetails_003E
+{
+    internal static uint ComputeStringHash(string s)
+    {
+        uint num = 0u;
+        if (s != null)
+        {
+            num = 2166136261u;
+            for (int i = 0; i < s.Length; i++)
+            {
+                num = (s[i] ^ num) * 16777619u;
+            }
+        }
+        return num;
     }
 }
 """
@@ -309,6 +329,13 @@ def _patch_unity_core_and_native(project: Path, scripts: Path, dry_run: bool) ->
         write_text(acs_ni, NATIVE_IMPORTS_CS, dry_run)
     else:
         print("  [ok] Assembly-CSharp/ReSekai.Decompiler/NativeImports.cs")
+
+    acs_pid = scripts / "Assembly-CSharp" / "ReSekai.Decompiler" / "PrivateImplementationDetails.cs"
+    if not acs_pid.is_file() or acs_pid.read_text(encoding="utf-8", errors="replace") != PRIVATE_IMPL_DETAILS_CS:
+        print("  [write] Assembly-CSharp/ReSekai.Decompiler/PrivateImplementationDetails.cs")
+        write_text(acs_pid, PRIVATE_IMPL_DETAILS_CS, dry_run)
+    else:
+        print("  [ok] Assembly-CSharp/ReSekai.Decompiler/PrivateImplementationDetails.cs")
 
     # Add Reset() to stub UnityEngine.UI UIBehaviour.cs if missing
     ui_beh = scripts / "UnityEngine.UI" / "UnityEngine.EventSystems" / "UIBehaviour.cs"
@@ -749,6 +776,28 @@ def _patch_story_ui_and_stubs(scripts: Path, dry_run: bool) -> None:
             )],
             dry_run,
             "CharacterScenarioData.cs",
+        )
+
+    pam_cs = scripts / "Assembly-CSharp" / "Sekai.Core.Streaming" / "PlayerActionManager.cs"
+    if pam_cs.is_file():
+        patch_file(
+            pam_cs,
+            [
+                (
+                    "private global::UnityEngine.Vector3 spawnItemPositionOffset;",
+                    "internal global::UnityEngine.Vector3 spawnItemPositionOffset;",
+                ),
+                (
+                    "private void SetupStamp()",
+                    "internal void SetupStamp()",
+                ),
+                (
+                    "private void SetupItem()",
+                    "internal void SetupItem()",
+                ),
+            ],
+            dry_run,
+            "PlayerActionManager.cs",
         )
 
 

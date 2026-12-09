@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import struct
 import subprocess
@@ -14,6 +15,7 @@ import UnityPy
 from .config import AUDIO_DIR, BUNDLES_DIR, UNITY_FALLBACK_VERSION, VGMSTREAM_CLI_EXE
 
 UnityPy.config.FALLBACK_UNITY_VERSION = UNITY_FALLBACK_VERSION
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
 
 
 def _find_vgmstream_cli() -> str:
@@ -98,6 +100,7 @@ def decode_vocal_bundle_to_wav(vocal_assetbundle_name: str, force: bool = False)
             [vgmstream_cli, "-i", "-o", str(tmp_wav), str(hca_path)],
             capture_output=True,
             text=True,
+            creationflags=_NO_WINDOW,
         )
         if res.returncode != 0 or not tmp_wav.is_file():
             raise RuntimeError(f"vgmstream-cli HCA decode failed (rc={res.returncode}): {res.stderr.strip() or res.stdout.strip()}")
@@ -131,6 +134,7 @@ def probe_duration(media_path: Path) -> float:
         ],
         capture_output=True,
         text=True,
+        creationflags=_NO_WINDOW,
     )
     if res.returncode == 0 and res.stdout.strip():
         try:

@@ -182,11 +182,12 @@
 
   function setAppMode(mode, closePicker = true) {
     const prev = state.appMode;
-    const target = mode === "gacha" ? "gacha" : mode === "story" ? "story" : mode === "costume" ? "costume" : "3dmv";
+    const target = mode === "gacha" ? "gacha" : mode === "story" ? "story" : mode === "costume" ? "costume" : mode === "vl" ? "vl" : "3dmv";
     state.appMode = target;
     $("gachaView").classList.toggle("hidden", target !== "gacha");
     if ($("storyView")) $("storyView").classList.toggle("hidden", target !== "story");
     if ($("costumeViewerView")) $("costumeViewerView").classList.toggle("hidden", target !== "costume");
+    if ($("virtualLiveView")) $("virtualLiveView").classList.toggle("hidden", target !== "vl");
     if (prev === "costume" && target !== "costume") {
       S.leaveCostumeMode?.();
     }
@@ -214,7 +215,9 @@
           ? "Read Live Story"
           : target === "costume"
             ? "Reload 3D Model"
-            : "Watch Live 3D";
+            : target === "vl"
+              ? "Watch Virtual Live"
+              : "Watch Live 3D";
     setBusy(state.busy);
     if (closePicker) {
       $("modePickerModal").classList.add("hidden");
@@ -226,6 +229,8 @@
       S.enterStoryMode?.();
     } else if (target === "costume") {
       S.enterCostumeMode?.();
+    } else if (target === "vl") {
+      S.enterVirtualLiveMode?.();
     }
     if (S.refreshRenders) S.refreshRenders(true);
   }

@@ -143,19 +143,69 @@ public partial class MvViewer
         }
     }
 
+    private double DetectFirstAudioSoundTimelineSec()
+    {
+        if (_audioClip == null || _audioClip.samples <= 0 || _audioClip.frequency <= 0)
+            return -1.0;
+
+        int freq = _audioClip.frequency;
+        int ch = Math.Max(1, _audioClip.channels);
+        double maxScanSec = Math.Min(22.0, Math.Max(0.0, _audioClip.length - 2.0));
+        int totalFrames = Math.Min(_audioClip.samples, (int)(maxScanSec * freq));
+        if (totalFrames <= 0) return -1.0;
+
+        int winFrames = Math.Max(1, freq / 50); // 20ms RMS window
+        int bufFrames = Math.Min(totalFrames, freq * 2);
+        float[] buf = new float[bufFrames * ch];
+        int offset = 0;
+
+        while (offset < totalFrames)
+        {
+            int count = Math.Min(bufFrames, totalFrames - offset);
+            if (buf.Length != count * ch) buf = new float[count * ch];
+            if (!_audioClip.GetData(buf, offset)) break;
+
+            for (int f = 0; f < count; f += winFrames)
+            {
+                int endF = Math.Min(count, f + winFrames);
+                double sumSq = 0.0;
+                int n = 0;
+                for (int i = f; i < endF; i++)
+                {
+                    int baseIdx = i * ch;
+                    for (int c = 0; c < ch; c++)
+                    {
+                        float s = buf[baseIdx + c];
+                        sumSq += s * s;
+                        n++;
+                    }
+                }
+                double rms = n > 0 ? Math.Sqrt(sumSq / n) : 0.0;
+                if (rms > 0.008)
+                {
+                    double audioSec = (offset + f) / (double)freq;
+                    return Math.Max(0.0, audioSec - _audioOffsetSec);
+                }
+            }
+            offset += count;
+        }
+        return -1.0;
+    }
+
     private double DetectAutoIntroStartSec()
     {
-        if (_audioOffsetSec >= 0.1 || _cfg.fillerSec <= 1.5f || _timelineDuration <= _cfg.fillerSec + 10.0)
+        double maxProbe = Math.Min(Math.Max(_cfg.fillerSec + 4.0, 12.0), Math.Max(0.0, _timelineDuration - 5.0));
+        if (maxProbe <= 0.5)
         {
-            _autoStartReason = "no_preroll";
+            _autoStartReason = "too_short";
             return 0.0;
         }
 
-        double maxProbe = Math.Min(_cfg.fillerSec, _timelineDuration - 5.0);
+        // Signal 1: Exact first non-silent audio onset from decoded PCM WAV (eliminates long silent pauses!)
+        double audioOnset = DetectFirstAudioSoundTimelineSec();
 
-        // Signal 1: Probe CameraTimeline PostEffectV2 fade-out curve across 0..fillerSec.
-        // Songs that hold solid black/white during countdown (e.g. Emerald 0..2s, Teo, the WALL)
-        // start automatically right as the fade begins to lift.
+        // Signal 2: Fine-grained (0.05s) CameraTimeline PostEffectV2 fade-out lift probe
+        double fadeLift = -1.0;
         if (_mainPlayer != null && _mainPlayer.postEffect != null && _peFadeOutField != null)
         {
             PlayableDirector camDir = null;
@@ -173,16 +223,15 @@ public partial class MvViewer
                 camDir.time = 0.0;
                 camDir.Evaluate();
                 bool startsOpaque = IsPostEffectOpaqueFade(_mainPlayer.postEffect);
-                double detected = -1.0;
                 if (startsOpaque)
                 {
-                    for (double probe = 0.25; probe <= maxProbe + 0.01; probe += 0.25)
+                    for (double probe = 0.05; probe <= maxProbe + 0.01; probe += 0.05)
                     {
                         camDir.time = probe;
                         camDir.Evaluate();
                         if (!IsPostEffectOpaqueFade(_mainPlayer.postEffect))
                         {
-                            detected = Math.Max(0.0, probe - 0.25);
+                            fadeLift = Math.Max(0.0, probe - 0.05);
                             break;
                         }
                     }
@@ -190,17 +239,39 @@ public partial class MvViewer
                 _mainPlayer.postEffect.Reset();
                 camDir.time = 0.0;
                 camDir.Evaluate();
-
-                if (detected >= 0.5)
-                {
-                    _autoStartReason = "auto_fade";
-                    return detected;
-                }
             }
         }
 
-        // Signal 2: If LightTimeline clips all start after 1.0s (e.g. Tell Your World at 6.0s, MainCamera at 5.73s),
-        // start at the earliest MainCamera/Light clip start.
+        // Combine audio onset and visual fade lift:
+        // - Never start during solid black fade (fadeLift).
+        // - Give a crisp 0.35s lead-in before first audio beat, or up to 1.0s if visuals open just before audio.
+        if (audioOnset >= 0.6)
+        {
+            double target = Math.Max(0.0, audioOnset - 0.35);
+            if (fadeLift >= 0.0)
+            {
+                if (fadeLift > target)
+                {
+                    // Fade lifts after target (e.g. black intro) -> start right as fade lifts (but never clip music)
+                    target = Math.Min(fadeLift, Math.Max(0.0, audioOnset - 0.10));
+                }
+                else if (audioOnset - fadeLift <= 1.25)
+                {
+                    // Visuals open right before music -> keep clean fade-in
+                    target = fadeLift;
+                }
+            }
+            _autoStartReason = fadeLift >= 0.0 ? $"audio({audioOnset:F2}s)+fade({fadeLift:F2}s)" : $"audio_rms({audioOnset:F2}s)";
+            return target;
+        }
+
+        if (fadeLift >= 0.25)
+        {
+            _autoStartReason = $"auto_fade({fadeLift:F2}s)";
+            return fadeLift;
+        }
+
+        // Signal 3: Earliest Light / MainCamera clip start if audio unavailable
         if (_mainPlayer != null)
         {
             double minLight = double.MaxValue;
@@ -226,16 +297,16 @@ public partial class MvViewer
                     }
                 }
             }
-            if (minLight < double.MaxValue && minLight >= 1.0 && minLight < maxProbe)
+            if (minLight < double.MaxValue && minLight >= 0.5 && minLight < maxProbe)
             {
-                double startPick = (minMainCam < minLight && minMainCam >= 1.0) ? minMainCam : minLight;
+                double startPick = (minMainCam < minLight && minMainCam >= 0.5) ? minMainCam : minLight;
                 _autoStartReason = "auto_clips";
                 return startPick;
             }
         }
 
-        _autoStartReason = "filler-3.5s";
-        return Math.Max(0.0, _cfg.fillerSec - 3.5);
+        _autoStartReason = "no_preroll";
+        return 0.0;
     }
 
     private double DefaultStartSec()

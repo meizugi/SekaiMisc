@@ -170,7 +170,8 @@ def assemble_portable_bundle(
     dst_data = target_dir / "data"
     dst_data.mkdir(parents=True, exist_ok=True)
 
-    for fname in ("abcache.db", "abcache_slim.msgpack", "costumes_index.msgpack", "app_settings.json"):
+    # Never bundle developer app_settings.json so fresh installs get defaults and upgrades preserve user settings
+    for fname in ("abcache.db", "abcache_slim.msgpack", "costumes_index.msgpack"):
         fp = src_data / fname
         if fp.is_file():
             shutil.copy2(fp, dst_data / fname)

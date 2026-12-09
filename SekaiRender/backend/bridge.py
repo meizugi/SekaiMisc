@@ -9,6 +9,10 @@ import webbrowser
 from typing import Any
 
 from .bundle_retarget import ensure_win64_bundles
+from .bulk_downloader import (
+    compute_bulk_download_summary,
+    download_studio_assets as _download_studio_assets,
+)
 from .config import (
     ABCACHE_PATH,
     APP_VERSION,
@@ -25,7 +29,7 @@ from .config import (
 from .costume_viewer import CostumeViewerController
 from .downloader import download_bundles, refresh_abcache
 from .gacha_audio import GACHA_AUDIO_BUNDLES, ensure_gacha_audio_wav
-from .master_db import MasterCatalog, check_catalog_update, ensure_master_db
+from .master_db import MasterCatalog, check_catalog_update, ensure_master_db, ensure_story_master_db, ensure_vl_master_db
 from .mv_catalog import BASE_SHADER_BUNDLES, resolve_music_id
 from .presets import (
     clear_local_cache,
@@ -45,6 +49,8 @@ from .story_catalog import StoryCatalog
 from .story_launcher import run_story_session
 from .thumbnails import thumbnail_store
 from .updater import check_app_update, download_and_stage_update
+from .vl_catalog import VirtualLiveCatalog
+from .vl_launcher import launch_virtual_live
 
 GACHA_UNITY_BUNDLES = [
     "live_pv/sp/gacha/main",
@@ -63,9 +69,11 @@ class DesktopApi:
         ensure_dirs()
         self.catalog = MasterCatalog()
         self.story_catalog = StoryCatalog(self.catalog.abcache)
+        self.vl_catalog = VirtualLiveCatalog(self.catalog.abcache, self.catalog)
         self.costume_viewer = CostumeViewerController(self.catalog)
         self.runner = UnityRunner()
         self._story_procs: list[Any] = []
+        self._vl_procs: list[Any] = []
         self._preflight: dict[str, Any] | None = preflight_report
         self._window: Any = None
         self._busy = False
@@ -320,8 +328,18 @@ class DesktopApi:
         try:
             self._emit_progress({"stage": "master", "percent": 10, "message": "Updating JP master DB..."})
             ensure_master_db(force=True)
+            try:
+                ensure_story_master_db(force=True)
+            except Exception:
+                pass
+            try:
+                ensure_vl_master_db(force=True)
+            except Exception:
+                pass
             refresh_abcache(on_progress=self._emit_progress)
             self.catalog.load(force_reload=True)
+            self.story_catalog._loaded = False
+            self.vl_catalog.reset()
             self._emit_progress(
                 {"stage": "done", "percent": 100, "message": f"Index updated ({self.catalog.abcache.total_count} bundles)."}
             )
@@ -457,7 +475,7 @@ class DesktopApi:
     def stop_unity(self) -> dict[str, Any]:
         self._cancel_event.set()
         stopped = self.runner.stop()
-        for p in list(self._story_procs):
+        for p in list(self._story_procs) + list(self._vl_procs):
             try:
                 if p is not None and p.poll() is None:
                     p.terminate()
@@ -465,6 +483,7 @@ class DesktopApi:
             except Exception:
                 pass
         self._story_procs.clear()
+        self._vl_procs.clear()
         if self.costume_viewer.is_running():
             self.costume_viewer.stop()
             stopped = True
@@ -831,18 +850,77 @@ class DesktopApi:
     def get_cache_stats(self) -> dict[str, Any]:
         return {"ok": True, "disk": compute_disk_stats()}
 
+    def get_bulk_download_summary(self) -> dict[str, Any]:
+        try:
+            self.catalog.load()
+            res = compute_bulk_download_summary(self.catalog.abcache)
+            res["disk"] = compute_disk_stats()
+            return res
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def download_studio_assets(self, studio_key: str) -> dict[str, Any]:
+        with self._lock:
+            if self._busy:
+                return {"ok": False, "error": "Another operation is already running."}
+            self._busy = True
+            self._cancel_event.clear()
+        try:
+            self.catalog.load()
+            res = _download_studio_assets(
+                self.catalog.abcache,
+                studio_key,
+                on_progress=self._emit_progress,
+                cancel_event=self._cancel_event,
+            )
+            self.catalog.load(force_reload=True)
+            res["disk"] = compute_disk_stats()
+            res["mvs"] = self.catalog.mv_list
+            return res
+        except Exception as exc:
+            self._emit_progress({"stage": "error", "percent": 0, "message": str(exc)})
+            return {"ok": False, "error": str(exc)}
+        finally:
+            with self._lock:
+                self._busy = False
+
+    def shutdown_all_viewers(self) -> bool:
+        stopped = False
+        try:
+            if self.costume_viewer.is_running():
+                self.costume_viewer.stop()
+                stopped = True
+        except Exception:
+            pass
+        try:
+            if self.runner.stop():
+                stopped = True
+        except Exception:
+            pass
+        for p in list(self._story_procs) + list(self._vl_procs):
+            try:
+                if p is not None and p.poll() is None:
+                    p.terminate()
+                    stopped = True
+            except Exception:
+                pass
+        self._story_procs.clear()
+        self._vl_procs.clear()
+        return stopped
+
     def clear_cache(self) -> dict[str, Any]:
         with self._lock:
             if self._busy:
                 return {"ok": False, "error": "Stop the running render or download before clearing cache."}
             self._busy = True
         try:
-            self._emit_progress({"stage": "cache", "percent": 25, "message": "Closing active 3D viewport to release cached files..."})
-            self.costume_viewer.stop()
-            self.runner.stop()
+            self._emit_progress({"stage": "cache", "percent": 25, "message": "Closing active 3D viewports to release cached files..."})
+            self.shutdown_all_viewers()
+            thumbnail_store.reset_costume_cache()
             self._emit_progress({"stage": "cache", "percent": 50, "message": "Clearing downloaded cache..."})
             res = clear_local_cache()
             self.catalog.load(force_reload=True)
+            self.vl_catalog.reset()
             freed_mb = res["freedBytes"] / (1024 * 1024)
             self._emit_progress({
                 "stage": "done",
@@ -860,6 +938,71 @@ class DesktopApi:
 
     def save_preset(self, name: str, mv_id: str, vocal_ab: str, slots: list[dict[str, Any]]) -> dict[str, Any]:
         return save_preset(name, mv_id, vocal_ab, slots)
+
+    # ── Virtual Live & Connect Live Viewer APIs ─────────────────────────────
+
+    def get_virtual_lives(self) -> dict[str, Any]:
+        try:
+            self.catalog.load()
+            return self.vl_catalog.list_lives()
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def get_virtual_live_detail(self, vl_id: int) -> dict[str, Any]:
+        try:
+            self.catalog.load()
+            return self.vl_catalog.get_live_detail(int(vl_id))
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def ensure_vl_banners(self, items: list[dict[str, str]]) -> dict[str, Any]:
+        try:
+            n = thumbnail_store.ensure_vl_banners(items or [])
+            vl_dir = THUMBS_DIR / "vl_banner"
+            ready_keys = [
+                str(it.get("key") or "")
+                for it in (items or [])
+                if it.get("key") and (vl_dir / f"{it['key']}.webp").is_file()
+            ]
+            return {"ok": True, "extracted": n, "readyKeys": ready_keys}
+        except Exception as exc:
+            return {"ok": False, "extracted": 0, "readyKeys": [], "error": str(exc)}
+
+    def watch_virtual_live(self, payload: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            if self._busy:
+                return {"ok": False, "error": "Another operation is already running."}
+            self._busy = True
+            self._cancel_event.clear()
+        try:
+            self.catalog.load()
+            for p in list(self._vl_procs):
+                try:
+                    if p is not None and p.poll() is None:
+                        p.terminate()
+                except Exception:
+                    pass
+            self._vl_procs.clear()
+            res = launch_virtual_live(
+                self.vl_catalog,
+                payload or {},
+                on_progress=self._emit_progress,
+                proc_sink=self._vl_procs,
+                cancel_event=self._cancel_event,
+            )
+            if res.get("cancelled"):
+                self._emit_progress({"stage": "idle", "percent": 0, "message": "Virtual Live download cancelled."})
+            elif res.get("ok"):
+                self._emit_progress({"stage": "idle", "percent": 100, "message": f"Watching: {res.get('liveName', 'Virtual Live')}"})
+            else:
+                self._emit_progress({"stage": "error", "percent": 0, "message": str(res.get("error") or "Launch failed")})
+            return res
+        except Exception as exc:
+            self._emit_progress({"stage": "error", "percent": 0, "message": str(exc)})
+            return {"ok": False, "error": str(exc)}
+        finally:
+            with self._lock:
+                self._busy = False
 
     def delete_preset(self, name: str) -> dict[str, Any]:
         return delete_preset(name)
@@ -879,7 +1022,7 @@ class DesktopApi:
 
     def _shutdown_for_update(self) -> None:
         try:
-            self.costume_viewer.stop()
+            self.shutdown_all_viewers()
         except Exception:
             pass
         try:

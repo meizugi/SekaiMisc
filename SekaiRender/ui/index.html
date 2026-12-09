@@ -15,6 +15,7 @@
   <link rel="stylesheet" href="css/gacha.css" />
   <link rel="stylesheet" href="css/story.css" />
   <link rel="stylesheet" href="css/costume_viewer.css" />
+  <link rel="stylesheet" href="css/vl.css" />
 </head>
 <body>
   <div class="app-shell">
@@ -36,6 +37,7 @@
           <button class="mode-tab" type="button" data-app-mode="gacha">Gacha</button>
           <button class="mode-tab" type="button" data-app-mode="story">Story</button>
           <button class="mode-tab" type="button" data-app-mode="costume">Costume</button>
+          <button class="mode-tab" type="button" data-app-mode="vl">Virtual Live</button>
         </div>
       </div>
 
@@ -577,6 +579,58 @@
         <div id="cvGridScroll" class="cv-grid-scroll"></div>
       </section>
     </div>
+
+    <!-- Virtual Live & Connect Live Free-Roam Browser -->
+    <div id="virtualLiveView" class="vl-view hidden">
+      <section class="vl-main">
+        <div class="vl-header">
+          <div>
+            <span class="eyebrow">FREE-ROAM CONCERT VIEWER</span>
+            <div class="vl-title-row">
+              <h1 class="vl-heading">Virtual Live &amp; Connect Live</h1>
+              <span id="vlCountBadge" class="mono-count">0</span>
+            </div>
+          </div>
+          <div class="vl-controls">
+            <input id="vlSearchInput" class="input-field vl-search" type="text" placeholder="Search live title or ID..." />
+            <div class="filter-bar" id="vlFilterGroup">
+              <button class="filter-pill active" type="button" data-vl-cat="all">All</button>
+              <button class="filter-pill" type="button" data-vl-cat="after_live">After Live</button>
+              <button class="filter-pill" type="button" data-vl-cat="birthday">Birthday</button>
+              <button class="filter-pill" type="button" data-vl-cat="connect_live">Connect Live</button>
+              <button class="filter-pill" type="button" data-vl-cat="solo_live">Solo VL</button>
+              <button class="filter-pill" type="button" data-vl-cat="special_message">Message</button>
+              <button class="filter-pill" type="button" data-vl-cat="other">Special</button>
+            </div>
+          </div>
+        </div>
+        <div id="vlGrid" class="vl-grid" role="listbox" aria-label="Virtual Lives"></div>
+      </section>
+
+      <aside class="vl-detail-rail">
+        <div id="vlDetailEmpty" class="vl-detail-empty">
+          <strong>Select a Virtual Live</strong>
+          <span>Pick any Event After Live, Birthday Live, Paid Solo Virtual Live, Special Message, or Connect Live to browse its MCs &amp; songs and watch in free-roam 3D.</span>
+        </div>
+
+        <div id="vlDetailContent" class="vl-detail-hero hidden" style="display:flex;flex-direction:column;min-height:0;flex:1;">
+          <img id="vlDetailBanner" class="vl-detail-banner hidden" alt="" />
+          <h2 id="vlDetailTitle" class="vl-detail-title"></h2>
+          <div id="vlDetailNote" class="vl-detail-note hidden"></div>
+          <div class="vl-detail-actions">
+            <button id="btnVlWatchFull" class="btn btn-primary btn-chamfer" type="button">Watch Full Live (Free-Roam)</button>
+          </div>
+          <div class="vl-chapters-head">
+            <span>SETLIST &amp; MCs</span>
+            <span id="vlChaptersCount">0 chapters</span>
+          </div>
+          <div id="vlChaptersList" class="vl-chapters-list"></div>
+          <div class="vl-controls-hint">
+            <strong>Controls:</strong> Drag to look · <code>WASD / Q / E</code> to fly · <code>Shift</code> fast · <code>1–5</code> camera presets · <code>C</code> Stage Cam · <code>Space</code> pause · Scrubber to seek
+          </div>
+        </div>
+      </aside>
+    </div>
   </div>
 
   <!-- Full-Screen Startup Mode Picker (hides underlying studio completely) -->
@@ -590,7 +644,10 @@
             <h2 id="modePickerTitle">Choose a Renderer</h2>
           </div>
         </div>
-        <button id="btnPickerTheme" class="btn btn-sm btn-ghost" type="button" title="Toggle Daylight / Stage Night theme">Night</button>
+        <div class="mode-picker-head-actions">
+          <button id="btnPickerBulkDownload" class="btn btn-sm btn-ghost" type="button" title="Download all offline assets per studio or everything">Download All Assets</button>
+          <button id="btnPickerTheme" class="btn btn-sm btn-ghost" type="button" title="Toggle Daylight / Stage Night theme">Night</button>
+        </div>
       </div>
       <div class="mode-picker-body">
         <p class="mode-picker-sub">Select which studio mode to open. You can switch modes anytime from the top bar.</p>
@@ -618,6 +675,12 @@
             <h3>Costume Viewer</h3>
             <p>Preview any character's 3D costume, accessory, and hairstyle</p>
             <span class="mode-card-cta">Open Costume Viewer →</span>
+          </button>
+          <button id="btnPickVirtualLive" class="mode-card mode-card-vl" type="button">
+            <span class="mode-card-badge">FREE-ROAM STAGE</span>
+            <h3>Virtual Live Viewer</h3>
+            <p>Watch Virtual Lives, MCs &amp; Connect Lives with free-roam camera</p>
+            <span class="mode-card-cta">Browse Virtual Lives →</span>
           </button>
         </div>
       </div>
@@ -726,6 +789,8 @@
               <span>Max Duration Sec (0 = full)</span>
               <input id="expDur" class="input-field" type="number" min="0" step="1" value="0" />
             </label>
+          </div>
+          <div class="settings-check-grid">
             <label class="form-cell check-cell">
               <input id="expSpring" type="checkbox" checked />
               <span>Enable SpringBones</span>
@@ -760,6 +825,14 @@
         </section>
 
         <section class="settings-group">
+          <div class="eyebrow">OFFLINE ASSETS</div>
+          <div class="settings-action-row">
+            <span class="cdn-note">Pre-download all bundles for any studio or download everything for offline use.</span>
+            <button id="btnOpenBulkDownload" class="btn btn-sm btn-primary" type="button">Download All Assets</button>
+          </div>
+        </section>
+
+        <section class="settings-group">
           <div class="eyebrow">LOCAL CACHE</div>
           <div class="settings-action-row">
             <span id="settingsCacheSummary" class="cdn-note">Clears downloaded songs, costumes, decoded audio &amp; thumbs. Keeps MP4 renders &amp; presets.</span>
@@ -789,6 +862,31 @@
             <span id="settingsSystemEnvSummary" class="cdn-note">Checking OpenGL GPU driver &amp; WebView2...</span>
           </div>
         </section>
+      </div>
+    </div>
+  </div>
+
+  <!-- Bulk Offline Assets Downloader Modal -->
+  <div id="bulkDownloadModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="bulkDownloadTitle">
+    <div class="modal-backdrop" id="bulkDownloadBackdrop"></div>
+    <div class="modal-box modal-box-md">
+      <div class="modal-head">
+        <div>
+          <span class="eyebrow">OFFLINE ARCHIVE MANAGER</span>
+          <h2 id="bulkDownloadTitle">Download All Assets</h2>
+        </div>
+        <button id="btnCloseBulkDownload" class="btn btn-sm btn-ghost" type="button">Close</button>
+      </div>
+      <div class="bulk-dl-body">
+        <p class="bulk-dl-lead">
+          Choose any individual studio or download everything for offline use. Shared costumes, stages, and audio are downloaded once and reused across studios. Click <strong>Stop</strong> in the top bar anytime to pause — already downloaded files are kept.
+        </p>
+        <div id="bulkDownloadList" class="bulk-dl-list">
+          <div class="cdn-note">Calculating studio bundle sizes...</div>
+        </div>
+        <div class="bulk-dl-foot-note">
+          Note: Downloaded bundles are prepared locally on first playback (Win64 texture retargeting &amp; HCA audio decoding run 100% offline).
+        </div>
       </div>
     </div>
   </div>
@@ -874,6 +972,7 @@
   <script defer src="js/gacha.js"></script>
   <script defer src="js/story.js"></script>
   <script defer src="js/costume_viewer.js"></script>
+  <script defer src="js/vl.js"></script>
   <script defer src="js/updater.js"></script>
   <script defer src="js/main.js"></script>
 </body>

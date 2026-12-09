@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 IS_FROZEN = bool(getattr(sys, "frozen", False))
-APP_VERSION = "1.3.2"
+APP_VERSION = "1.4.0"
 GITHUB_RELEASES_API = "https://api.github.com/repos/meizugi/SekaiMisc/releases/latest"
 APP_ROOT = Path(sys.executable).resolve().parent if IS_FROZEN else Path(__file__).resolve().parents[1]
 WORKSPACE_ROOT = APP_ROOT.parent
@@ -147,18 +147,33 @@ UNIT_LABELS = {
 def ensure_dirs() -> None:
     for d in (DATA_DIR, BUNDLES_DIR, AUDIO_DIR, THUMBS_DIR, MASTER_DIR, OUTPUT_DIR):
         d.mkdir(parents=True, exist_ok=True)
-    # If running from a read-only install folder (e.g. Program Files), seed initial catalog/shaders once
+    # If running from a read-only install folder (e.g. Program Files), seed initial catalog/shaders/gacha once
     if DATA_DIR != BUNDLED_DATA_DIR and BUNDLED_DATA_DIR.is_dir():
-        for fname in ("abcache.db", "abcache_slim.msgpack", "costumes_index.msgpack", "app_settings.json"):
+        for fname in ("abcache.db", "abcache_slim.msgpack", "costumes_index.msgpack"):
             src = BUNDLED_DATA_DIR / fname
             dst = DATA_DIR / fname
             if src.is_file() and not dst.is_file():
                 shutil.copy2(src, dst)
-        for sub in ("master", "bundles/shader"):
+        for sub in (
+            "master",
+            "bundles/shader",
+            "bundles/live_pv/sp/gacha",
+            "bundles/live_pv/model/characterv2/face/common",
+            "bundles/live_pv/model/character_settings/water_eye_preset",
+            "thumbs/char",
+            "thumbs/jacket",
+        ):
             src_d = BUNDLED_DATA_DIR / sub
             dst_d = DATA_DIR / sub
-            if src_d.is_dir() and not any(dst_d.iterdir()):
+            if src_d.is_dir() and (not dst_d.is_dir() or not any(dst_d.iterdir())):
+                dst_d.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copytree(src_d, dst_d, dirs_exist_ok=True)
+        for frel in ("bundles/gacha/sound/se/se_gacha", "bundles/sound/menu/menu_bgm/gacha_3rd"):
+            src_f = BUNDLED_DATA_DIR / frel
+            dst_f = DATA_DIR / frel
+            if src_f.is_file() and not dst_f.is_file():
+                dst_f.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src_f, dst_f)
 
 
 def get_body_type(figure: str, breast_size: str) -> str:
