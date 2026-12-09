@@ -169,14 +169,13 @@ public partial class GachaViewer
         return mp.x >= 10f && mp.x <= 400f && yTop >= 10f && yTop <= 215f;
     }
 
-    private void SyncLiveAudio(float timelineTime)
+    private void SyncLiveAudio(float effectiveTimelineTime)
     {
         if (_waitAudioSrc != null) _waitAudioSrc.mute = muteAudio;
         if (_audioSrc != null) _audioSrc.mute = muteAudio;
 
-        // Before tap: loop the full 38.14s gacha_3rd wait BGM seamlessly between its native loop points (8.368s..38.140s)
-        // instead of chopping every 2.92s or desyncing post-tap SEs.
-        if (!_triggered || timelineTime < 2.95f)
+        // Before tap: loop the full 38.14s gacha_3rd wait BGM seamlessly between its native loop points (8.368s..38.140s).
+        if (!_triggered)
         {
             if (_audioSrc != null && _audioSrc.isPlaying)
                 _audioSrc.Stop();
@@ -196,10 +195,9 @@ public partial class GachaViewer
             }
             else if (_audioSrc != null && _audioClip != null)
             {
-                // Fallback if wait BGM file wasn't built yet
                 if (!_audioSrc.isPlaying)
                 {
-                    _audioSrc.time = Mathf.Clamp(timelineTime, 0f, Math.Min(2.9f, _audioClip.length - 0.1f));
+                    _audioSrc.time = Mathf.Clamp(effectiveTimelineTime, 0f, Math.Min(2.9f, _audioClip.length - 0.1f));
                     _audioSrc.Play();
                 }
                 else if (_audioSrc.time >= 2.92f)
@@ -210,22 +208,24 @@ public partial class GachaViewer
             return;
         }
 
-        // Post-tap (timelineTime >= 2.95s): hand off seamlessly to the mixed pull track locked to timelineTime
+        // Post-tap: LoopBehaviour.OnTrigger() shifts all post-tap clips earlier by (3.0 - clickTime),
+        // so effectiveTimelineTime (= _director.time + TriggerInvokedOffesetTime) jumps immediately to 3.000s!
         if (_waitAudioSrc != null && _waitAudioSrc.isPlaying)
             _waitAudioSrc.Stop();
 
         if (_audioSrc == null || _audioClip == null) return;
 
+        float targetAudioTime = Mathf.Clamp(effectiveTimelineTime, 0f, _audioClip.length - 0.05f);
         if (!_audioSyncedPostTap)
         {
             _audioSyncedPostTap = true;
-            _audioSrc.time = Mathf.Clamp(timelineTime, 0f, _audioClip.length - 0.05f);
+            _audioSrc.time = targetAudioTime;
             _audioSrc.Play();
         }
-        else if (_audioSrc.isPlaying && timelineTime < _audioClip.length - 0.1f)
+        else if (_audioSrc.isPlaying && effectiveTimelineTime < _audioClip.length - 0.1f)
         {
-            if (Mathf.Abs(_audioSrc.time - timelineTime) > 0.08f)
-                _audioSrc.time = Mathf.Clamp(timelineTime, 0f, _audioClip.length - 0.05f);
+            if (Mathf.Abs(_audioSrc.time - targetAudioTime) > 0.08f)
+                _audioSrc.time = targetAudioTime;
         }
     }
 
@@ -234,7 +234,7 @@ public partial class GachaViewer
         if (_director == null) return;
         double rawDur = _director.duration > 1.0 ? _director.duration : 19.3667;
         double endHold = Math.Min(rawDur - 0.06, GachaEndHoldSec);
-        if (_completed || (_triggered && _director.time >= endHold - 0.02))
+        if (_completed || (_triggered && GetEffectiveTimelineTime() >= endHold - 0.02))
         {
             SpawnAndPlay(currentMode);
             return;
@@ -280,6 +280,8 @@ public partial class GachaViewer
             _triggered = true;
             _audioSyncedPostTap = false;
             _status = "Triggered";
+            // Immediately hand off from wait BGM to pull SE/BGM on the exact click frame (0ms delay)
+            SyncLiveAudio((float)GetEffectiveTimelineTime());
         }
     }
 
@@ -348,9 +350,10 @@ public partial class GachaViewer
         GUILayout.BeginArea(new Rect(14, 14, 380, 200), GUI.skin.box);
         GUILayout.Label($"SekaiRender — Gacha | {_status}");
         if (_director != null)
-            GUILayout.Label($"Time: {_director.time:F2}s / {_director.duration:F2}s   |   Audio: {(muteAudio ? "Muted" : "On")}");
+            GUILayout.Label($"Time: {GetEffectiveTimelineTime():F2}s / {_director.duration:F2}s   |   Audio: {(muteAudio ? "Muted" : "On")}");
         GUILayout.BeginHorizontal();
-        if (GUILayout.Button(_paused ? "Resume (Space)" : "Pause (Space)", GUILayout.Height(24))) TogglePause();
+        string pauseLabel = _completed ? "Replay (Space)" : (_paused ? "Resume (Space)" : "Pause (Space)");
+        if (GUILayout.Button(pauseLabel, GUILayout.Height(24))) TogglePause();
         if (GUILayout.Button(muteAudio ? "Unmute (M)" : "Mute (M)", GUILayout.Height(24))) ToggleMute();
         if (GUILayout.Button("Trigger (Enter)", GUILayout.Height(24))) TriggerLoop();
         if (GUILayout.Button("Replay (R)", GUILayout.Height(24))) SpawnAndPlay(currentMode);

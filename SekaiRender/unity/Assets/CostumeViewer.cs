@@ -142,6 +142,13 @@ public class CostumeViewer : MonoBehaviour
     private bool _playingFaceIntro;
     private double _motionIntroElapsed;
     private double _faceIntroElapsed;
+    private bool _resumeExistingAnim;
+    private bool _savedPlayingMotionIntro;
+    private bool _savedPlayingFaceIntro;
+    private double _savedMotionTime;
+    private double _savedFaceTime;
+    private double _savedMotionIntroElapsed;
+    private double _savedFaceIntroElapsed;
     private bool _motionPaused;
     private int _springCalmFrames;
 
@@ -720,6 +727,26 @@ public class CostumeViewer : MonoBehaviour
         try
         {
             bool charChanged = _currentCharacterId != req.characterId;
+            if (!charChanged && !req.playReaction && _animGraphValid)
+            {
+                _resumeExistingAnim = true;
+                _savedPlayingMotionIntro = _playingMotionIntro;
+                _savedPlayingFaceIntro = _playingFaceIntro;
+                _savedMotionTime = _motionPlayable.IsValid() ? _motionPlayable.GetTime() : 0.0;
+                _savedFaceTime = _facePlayable.IsValid() ? _facePlayable.GetTime() : 0.0;
+                _savedMotionIntroElapsed = _motionIntroElapsed;
+                _savedFaceIntroElapsed = _faceIntroElapsed;
+            }
+            else
+            {
+                _resumeExistingAnim = false;
+                _savedPlayingMotionIntro = false;
+                _savedPlayingFaceIntro = false;
+                _savedMotionTime = 0.0;
+                _savedFaceTime = 0.0;
+                _savedMotionIntroElapsed = 0.0;
+                _savedFaceIntroElapsed = 0.0;
+            }
             _currentCharacterId = req.characterId;
             _enableSpringBones = req.enableSpringBones;
 
@@ -906,34 +933,58 @@ public class CostumeViewer : MonoBehaviour
         _animGraph.SetTimeUpdateMode(DirectorUpdateMode.Manual);
         var mixer = AnimationLayerMixerPlayable.Create(_animGraph, 2);
 
-        var startMotion = (playReaction && _clipMotionIntro != null) ? _clipMotionIntro : _clipMotionLoop;
+        bool wantMotionIntro = _resumeExistingAnim ? _savedPlayingMotionIntro : playReaction;
+        var startMotion = (wantMotionIntro && _clipMotionIntro != null) ? _clipMotionIntro : _clipMotionLoop;
         if (startMotion != null)
         {
             _motionPlayable = AnimationClipPlayable.Create(_animGraph, startMotion);
             _motionPlayable.SetApplyFootIK(false);
+            if (_resumeExistingAnim && _savedMotionTime > 0.0 && startMotion.length > 0.01f)
+            {
+                double tM = wantMotionIntro ? Math.Min(_savedMotionTime, startMotion.length - 0.02) : (_savedMotionTime % startMotion.length);
+                _motionPlayable.SetTime(Math.Max(0.0, tM));
+            }
             _animGraph.Connect(_motionPlayable, 0, mixer, 0);
             mixer.SetInputWeight(0, 1f);
-            _playingMotionIntro = playReaction && _clipMotionIntro != null && _clipMotionIntro != _clipMotionLoop;
-            _motionIntroElapsed = 0.0;
+            _playingMotionIntro = wantMotionIntro && _clipMotionIntro != null && _clipMotionIntro != _clipMotionLoop;
+            _motionIntroElapsed = (_resumeExistingAnim && _playingMotionIntro) ? _savedMotionIntroElapsed : 0.0;
         }
 
-        var startFace = (playReaction && _clipFaceIntro != null) ? _clipFaceIntro : _clipFaceLoop;
+        bool wantFaceIntro = _resumeExistingAnim ? _savedPlayingFaceIntro : playReaction;
+        var startFace = (wantFaceIntro && _clipFaceIntro != null) ? _clipFaceIntro : _clipFaceLoop;
         if (startFace != null)
         {
             _facePlayable = AnimationClipPlayable.Create(_animGraph, startFace);
             _facePlayable.SetApplyFootIK(false);
+            if (_resumeExistingAnim && _savedFaceTime > 0.0 && startFace.length > 0.01f)
+            {
+                double tF = wantFaceIntro ? Math.Min(_savedFaceTime, startFace.length - 0.02) : (_savedFaceTime % startFace.length);
+                _facePlayable.SetTime(Math.Max(0.0, tF));
+            }
             _animGraph.Connect(_facePlayable, 0, mixer, 1);
             mixer.SetLayerAdditive(1, true);
             mixer.SetInputWeight(1, 1f);
-            _playingFaceIntro = playReaction && _clipFaceIntro != null && _clipFaceIntro != _clipFaceLoop;
-            _faceIntroElapsed = 0.0;
+            _playingFaceIntro = wantFaceIntro && _clipFaceIntro != null && _clipFaceIntro != _clipFaceLoop;
+            _faceIntroElapsed = (_resumeExistingAnim && _playingFaceIntro) ? _savedFaceIntroElapsed : 0.0;
         }
 
         var output = AnimationPlayableOutput.Create(_animGraph, "CostumeAnimOutput", anim);
         output.SetSourcePlayable(mixer);
         _animGraph.Play();
-        _animGraph.Evaluate(0.05f);
+        _animGraph.Evaluate(_resumeExistingAnim ? 0.0f : 0.05f);
         _animGraphValid = true;
+    }
+
+    private void ResetAllBlendShapes()
+    {
+        if (_character == null) return;
+        foreach (var smr in _character.GetComponentsInChildren<SkinnedMeshRenderer>(true))
+        {
+            if (smr == null || smr.sharedMesh == null) continue;
+            int cnt = smr.sharedMesh.blendShapeCount;
+            for (int i = 0; i < cnt; i++)
+                smr.SetBlendShapeWeight(i, 0f);
+        }
     }
 
     private void ReplayReactionMotion()
@@ -947,6 +998,11 @@ public class CostumeViewer : MonoBehaviour
             try { _animGraph.Destroy(); } catch { }
             _animGraphValid = false;
         }
+
+        // Clear any stale mid-blink / facial blendshape weights from face_loop before starting face intro
+        ResetAllBlendShapes();
+        anim.Rebind();
+        anim.Update(0f);
 
         anim.cullingMode = AnimatorCullingMode.AlwaysAnimate;
         _animGraph = PlayableGraph.Create("CostumeSettingGraph");

@@ -365,7 +365,7 @@
       if (headParts.length > 0 && !headParts.some((hp) => isCvItemSelected(hp.item, "head"))) {
         equipItem(headParts[0].item, "head", false, false);
       }
-      pushOutfitToUnity(true);
+      pushOutfitToUnity(false);
     });
     bar.appendChild(cta);
     bar.classList.remove("hidden");
@@ -541,7 +541,7 @@
     renderInlineVariantsAndSets();
     renderCostumeGrid();
     if (triggerLoad) {
-      pushOutfitToUnity(true);
+      pushOutfitToUnity(false);
     }
   }
 
@@ -694,7 +694,7 @@
         else if (hairs.length > 0) equipItem(hairs[Math.floor(Math.random() * hairs.length)], "hair", false);
         if (matchH) equipItem(matchH, "head", false);
         else equipItem({ assetName: "", name: "None", thumb: "", colorId: 1, colorBundle: "" }, "head", false);
-        pushOutfitToUnity(true);
+        pushOutfitToUnity(false);
       }
     });
     $("btnCvDefaultOutfit")?.addEventListener("click", () => selectCharacter(cv.characterId, false));

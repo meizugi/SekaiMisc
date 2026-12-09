@@ -19,6 +19,67 @@ using Debug = UnityEngine.Debug;
 
 public partial class GachaViewer
 {
+    private struct SavedClipTiming
+    {
+        public double start;
+        public double duration;
+        public double blendIn;
+        public double blendOut;
+    }
+
+    private TimelineAsset _pristineTimelineAsset;
+    private readonly Dictionary<TimelineClip, SavedClipTiming> _pristineClips = new Dictionary<TimelineClip, SavedClipTiming>();
+    private readonly Dictionary<Marker, double> _pristineMarkers = new Dictionary<Marker, double>();
+
+    private void SnapshotOrRestoreTimelineAsset(TimelineAsset ta)
+    {
+        if (ta == null) return;
+        // LoopBehaviour.OnTrigger() mutates TimelineClip.start/duration/markers directly on the shared TimelineAsset
+        // and LoopBehaviour.Reset() skips restoring when Application.isPlaying == true!
+        // Snapshot the pristine timings on first load and restore them before every SpawnAndPlay.
+        if (_pristineTimelineAsset != ta)
+        {
+            _pristineTimelineAsset = ta;
+            _pristineClips.Clear();
+            _pristineMarkers.Clear();
+            foreach (var tr in ta.GetOutputTracks())
+            {
+                if (tr == null) continue;
+                foreach (var c in tr.GetClips())
+                {
+                    if (c == null || _pristineClips.ContainsKey(c)) continue;
+                    _pristineClips[c] = new SavedClipTiming
+                    {
+                        start = c.start,
+                        duration = c.duration,
+                        blendIn = c.blendInDuration,
+                        blendOut = c.blendOutDuration,
+                    };
+                }
+                foreach (var im in tr.GetMarkers())
+                {
+                    if (im is Marker mk && !_pristineMarkers.ContainsKey(mk))
+                        _pristineMarkers[mk] = mk.time;
+                }
+            }
+            return;
+        }
+
+        foreach (var kv in _pristineClips)
+        {
+            if (kv.Key == null) continue;
+            kv.Key.start = kv.Value.start;
+            kv.Key.duration = kv.Value.duration;
+            kv.Key.blendInDuration = kv.Value.blendIn;
+            kv.Key.blendOutDuration = kv.Value.blendOut;
+        }
+        foreach (var kv in _pristineMarkers)
+        {
+            if (kv.Key == null) continue;
+            kv.Key.time = kv.Value;
+        }
+    }
+
     private void InitRuntimeBundles(string[] bundleFiles)
     {
         LoadDesktopShaders();
@@ -244,7 +305,13 @@ public partial class GachaViewer
         try { effectMgr.Setup(false, -1); } catch (Exception e) { Debug.LogWarning($"[GachaViewer] LiveEffectTimelineManager.Setup: {e.Message}"); }
 
         _waitTimeline = _director.GetComponent<LoopWaitTimeline>();
-        if (_waitTimeline != null) _waitTimeline.Trigger = false;
+        if (_waitTimeline != null)
+        {
+            _waitTimeline.Trigger = false;
+            _waitTimeline.TriggerInvokedOffesetTime = 0.0;
+        }
+
+        SnapshotOrRestoreTimelineAsset(_director.playableAsset as TimelineAsset);
 
         _chara = _instance.GetComponentInChildren<CharacterModel>(true);
         var dirLight = _instance.GetComponentInChildren<SekaiDirectionalLight>(true);

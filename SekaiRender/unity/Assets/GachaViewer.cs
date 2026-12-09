@@ -394,9 +394,11 @@ public partial class GachaViewer : MonoBehaviour
         {
             double rawDur = _director.duration > 1.0 ? _director.duration : 19.3667;
             double endHold = Math.Min(rawDur - 0.06, GachaEndHoldSec);
-            if (_triggered && _director.time >= endHold)
+            double effectiveTime = GetEffectiveTimelineTime();
+            if (_triggered && effectiveTime >= endHold)
             {
-                _director.time = endHold;
+                double offset = _waitTimeline != null ? _waitTimeline.TriggerInvokedOffesetTime : 0.0;
+                _director.time = Math.Max(0.0, endHold - offset);
                 _director.Evaluate();
                 _director.Pause();
                 _paused = true;
@@ -407,11 +409,11 @@ public partial class GachaViewer : MonoBehaviour
                     _postEffect.SetFadeOut(1.0f);
                 if (_audioSrc != null && _audioSrc.isPlaying) _audioSrc.Stop();
                 if (_waitAudioSrc != null && _waitAudioSrc.isPlaying) _waitAudioSrc.Stop();
-                _status = "Complete (Press R to Replay)";
+                _status = "Complete (Press R or Space to Replay)";
                 return;
             }
 
-            float t = (float)_director.time;
+            float t = (float)effectiveTime;
             Shader.SetGlobalFloat("_PerformanceElapsedTime", t);
             try { Shader.SetGlobalFloat(ShaderPropertyID.PERFORMANCE_ELAPSED_TIME_ID, t); } catch { }
 
@@ -427,6 +429,13 @@ public partial class GachaViewer : MonoBehaviour
         {
             _postEffect.SetFadeOut(1.0f);
         }
+    }
+
+    private double GetEffectiveTimelineTime()
+    {
+        if (_director == null) return 0.0;
+        double offset = (_triggered && _waitTimeline != null) ? _waitTimeline.TriggerInvokedOffesetTime : 0.0;
+        return _director.time + offset;
     }
 
     private void OnApplicationQuit()
@@ -458,6 +467,10 @@ public partial class GachaViewer : MonoBehaviour
 
     private void Cleanup()
     {
+        if (_director != null)
+        {
+            try { _director.Stop(); } catch { }
+        }
         if (_audioSrc != null)
         {
             try { _audioSrc.Stop(); } catch { }
