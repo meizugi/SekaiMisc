@@ -14,6 +14,7 @@
   <link rel="stylesheet" href="css/modals.css" />
   <link rel="stylesheet" href="css/gacha.css" />
   <link rel="stylesheet" href="css/story.css" />
+  <link rel="stylesheet" href="css/costume_viewer.css" />
 </head>
 <body>
   <div class="app-shell">
@@ -34,6 +35,7 @@
           <button class="mode-tab active" type="button" data-app-mode="3dmv">3DMV</button>
           <button class="mode-tab" type="button" data-app-mode="gacha">Gacha</button>
           <button class="mode-tab" type="button" data-app-mode="story">Story</button>
+          <button class="mode-tab" type="button" data-app-mode="costume">Costume</button>
         </div>
       </div>
 
@@ -486,6 +488,95 @@
         </aside>
       </div>
     </div>
+
+    <!-- Costume Viewer Mode: Split Live 3D Stage (Left) + Character & Outfit Studio (Right) -->
+    <div id="costumeViewerView" class="costume-viewer-shell hidden">
+      <section class="cv-stage-pane">
+        <div class="cv-stage-head">
+          <div class="cv-char-badge">
+            <span id="cvCharSwatch" class="char-swatch"></span>
+            <div>
+              <div id="cvCharName" class="cv-char-name">Hatsune Miku</div>
+              <div id="cvCharUnit" class="cv-char-unit">VIRTUAL SINGER</div>
+            </div>
+          </div>
+          <div class="cv-stage-head-actions">
+            <label class="check-chip" title="Save Snap PNG with a transparent background (no backdrop or floor shadow) for thumbnails and edits">
+              <input id="cvSnapTransparent" type="checkbox" />
+              <span>Transparent BG</span>
+            </label>
+            <button id="btnCvSnapshot" class="btn btn-sm btn-ghost" type="button" title="Save 1920x1080 PNG to output/">Snap PNG</button>
+            <button id="btnCvDockToggle" class="btn btn-sm btn-ghost" type="button" title="Pop the 3D viewport out into a separate resizable window or dock it back">Pop Out</button>
+          </div>
+        </div>
+
+        <div id="costumeViewportHost" class="cv-viewport-host">
+          <div class="cv-viewport-placeholder">
+            <strong>3D Costume Stage</strong>
+            <span id="cvViewportStatus">Select any character or costume on the right to preview in live 3D.</span>
+          </div>
+        </div>
+
+        <div class="cv-stage-controls">
+          <div class="cv-ctrl-row">
+            <div class="seg-group" id="cvCameraPresetGroup">
+              <button class="seg active" type="button" data-cam-preset="full">Full</button>
+              <button class="seg" type="button" data-cam-preset="upper">Upper</button>
+              <button class="seg" type="button" data-cam-preset="face">Face</button>
+              <button class="seg" type="button" data-cam-preset="back">Back</button>
+            </div>
+            <div class="cv-backdrop-swatches" id="cvBackdropSwatches" title="Studio background">
+              <button type="button" class="cv-swatch is-light active" data-backdrop="light" title="Light Studio"></button>
+              <button type="button" class="cv-swatch is-dark" data-backdrop="dark" title="Dark Studio"></button>
+              <button type="button" class="cv-swatch is-pastel" data-backdrop="pastel" title="Pastel Studio"></button>
+              <button type="button" class="cv-swatch is-teal" data-backdrop="teal" title="SEKAI Teal"></button>
+              <button type="button" class="cv-swatch is-green" data-backdrop="green" title="Green Screen"></button>
+            </div>
+          </div>
+          <div class="cv-ctrl-row">
+            <div class="seg-group">
+              <button id="btnCvSpin" class="seg" type="button">Spin</button>
+              <button id="btnCvReplayPose" class="seg" type="button">Replay Pose</button>
+              <button id="btnCvPausePose" class="seg" type="button">Pause</button>
+              <button id="btnCvSpring" class="seg active" type="button">SpringBones</button>
+            </div>
+            <span class="cv-hint-line">Left-drag: Orbit · Right-drag: Pan · Scroll: Zoom · Double-click: Reset</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="cv-picker-pane">
+        <div id="cvCharStrip" class="cv-char-strip" aria-label="Select character"></div>
+
+        <div class="cv-equipped-bar">
+          <div id="cvEquippedSlots" class="cv-equipped-slots"></div>
+          <div class="cv-equipped-actions">
+            <button id="btnCvRandomOutfit" class="btn btn-xs btn-ghost" type="button" title="Random body & matching/random hair and accessory">Random</button>
+            <button id="btnCvDefaultOutfit" class="btn btn-xs btn-ghost" type="button">Default</button>
+            <button id="btnCvBnwOutfit" class="btn btn-xs btn-ghost" type="button">BNW</button>
+          </div>
+        </div>
+
+        <div id="cvMatchingSetBar" class="matching-set-bar cv-matching-set-bar hidden"></div>
+
+        <div id="cvInlineStrip" class="cv-inline-strip hidden"></div>
+
+        <div class="cv-filter-row">
+          <div class="seg-group" id="cvTabGroup">
+            <button class="seg active" type="button" data-cv-tab="body">Body <span id="cvTabCntBody" class="tab-cnt">0</span></button>
+            <button class="seg" type="button" data-cv-tab="head">Accessory <span id="cvTabCntHead" class="tab-cnt">0</span></button>
+            <button class="seg" type="button" data-cv-tab="hair">Hairstyle <span id="cvTabCntHair" class="tab-cnt">0</span></button>
+          </div>
+          <input id="cvSearchInput" class="input-field cv-search-input" type="text" placeholder="Search costume, color, or ID..." />
+          <label class="check-chip">
+            <input id="cvLocalOnly" type="checkbox" />
+            <span>Local</span>
+          </label>
+        </div>
+
+        <div id="cvGridScroll" class="cv-grid-scroll"></div>
+      </section>
+    </div>
   </div>
 
   <!-- Full-Screen Startup Mode Picker (hides underlying studio completely) -->
@@ -521,6 +612,12 @@
             <h3>Story Reader</h3>
             <p>Read or export stories with Live2D and voices</p>
             <span class="mode-card-cta">Browse Stories →</span>
+          </button>
+          <button id="btnPickCostume" class="mode-card mode-card-costume" type="button">
+            <span class="mode-card-badge">3D WARDROBE</span>
+            <h3>Costume Viewer</h3>
+            <p>Preview any character's 3D costume, accessory, and hairstyle</p>
+            <span class="mode-card-cta">Open Costume Viewer →</span>
           </button>
         </div>
       </div>
@@ -776,6 +873,7 @@
   <script defer src="js/costumes.js"></script>
   <script defer src="js/gacha.js"></script>
   <script defer src="js/story.js"></script>
+  <script defer src="js/costume_viewer.js"></script>
   <script defer src="js/updater.js"></script>
   <script defer src="js/main.js"></script>
 </body>

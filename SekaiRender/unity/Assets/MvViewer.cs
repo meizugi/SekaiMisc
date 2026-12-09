@@ -275,6 +275,15 @@ public partial class MvViewer : MonoBehaviour
             return;
         }
 
+        if (string.Equals(_cfg.appMode, "costume", StringComparison.OrdinalIgnoreCase))
+        {
+            Debug.Log("[MvViewer] Dispatching to CostumeViewer (appMode=costume)");
+            var costumeGo = new GameObject("CostumeViewer");
+            costumeGo.AddComponent<CostumeViewer>();
+            enabled = false;
+            return;
+        }
+
         _renderMode = string.Equals(_cfg.mode, "render", StringComparison.OrdinalIgnoreCase);
         _showHud = !_renderMode;
         Application.runInBackground = true;

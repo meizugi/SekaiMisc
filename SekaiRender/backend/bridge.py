@@ -22,6 +22,7 @@ from .config import (
     save_app_settings,
     use_standalone_player,
 )
+from .costume_viewer import CostumeViewerController
 from .downloader import download_bundles, refresh_abcache
 from .gacha_audio import GACHA_AUDIO_BUNDLES, ensure_gacha_audio_wav
 from .master_db import MasterCatalog, check_catalog_update, ensure_master_db
@@ -62,6 +63,7 @@ class DesktopApi:
         ensure_dirs()
         self.catalog = MasterCatalog()
         self.story_catalog = StoryCatalog(self.catalog.abcache)
+        self.costume_viewer = CostumeViewerController(self.catalog)
         self.runner = UnityRunner()
         self._story_procs: list[Any] = []
         self._preflight: dict[str, Any] | None = preflight_report
@@ -73,6 +75,7 @@ class DesktopApi:
 
     def attach_window(self, window: Any) -> None:
         self._window = window
+        self.costume_viewer.attach_window(window)
 
     def _emit_progress(self, payload: dict[str, Any]) -> None:
         self._last_progress = dict(payload)
@@ -462,6 +465,9 @@ class DesktopApi:
             except Exception:
                 pass
         self._story_procs.clear()
+        if self.costume_viewer.is_running():
+            self.costume_viewer.stop()
+            stopped = True
         self._emit_progress({"stage": "idle", "percent": 0, "message": "Stopped active job." if stopped else "Cancelled."})
         return {"ok": True, "stopped": stopped}
 
@@ -786,6 +792,30 @@ class DesktopApi:
             with self._lock:
                 self._busy = False
 
+    def costume_viewer_load(self, payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            self.catalog.load()
+            return self.costume_viewer.load_outfit(dict(payload or {}), on_progress=self._emit_progress)
+        except Exception as exc:
+            self._emit_progress({"stage": "error", "percent": 0, "message": str(exc)})
+            return {"ok": False, "error": str(exc)}
+
+    def costume_viewer_camera(self, cmd: dict[str, Any]) -> dict[str, Any]:
+        return self.costume_viewer.send_camera_cmd(dict(cmd or {}))
+
+    def costume_viewer_sync_bounds(self, rect: dict[str, Any] | None, visible: bool, docked: bool | None = None) -> dict[str, Any]:
+        return self.costume_viewer.sync_viewport(rect, bool(visible), docked)
+
+    def costume_viewer_snapshot(self, transparent: bool = False) -> dict[str, Any]:
+        res = self.costume_viewer.take_snapshot(bool(transparent))
+        if res.get("ok"):
+            self._emit_progress({"stage": "costume", "percent": 100, "message": f"Saved PNG: {res.get('filename', '')}"})
+        return res
+
+    def costume_viewer_stop(self) -> dict[str, Any]:
+        self.costume_viewer.stop()
+        return {"ok": True}
+
     def list_renders(self) -> dict[str, Any]:
         return {"ok": True, "renders": list_renders()}
 
@@ -807,7 +837,10 @@ class DesktopApi:
                 return {"ok": False, "error": "Stop the running render or download before clearing cache."}
             self._busy = True
         try:
-            self._emit_progress({"stage": "cache", "percent": 35, "message": "Clearing downloaded cache..."})
+            self._emit_progress({"stage": "cache", "percent": 25, "message": "Closing active 3D viewport to release cached files..."})
+            self.costume_viewer.stop()
+            self.runner.stop()
+            self._emit_progress({"stage": "cache", "percent": 50, "message": "Clearing downloaded cache..."})
             res = clear_local_cache()
             self.catalog.load(force_reload=True)
             freed_mb = res["freedBytes"] / (1024 * 1024)
@@ -845,6 +878,10 @@ class DesktopApi:
         return {"ok": False, "error": "Invalid URL"}
 
     def _shutdown_for_update(self) -> None:
+        try:
+            self.costume_viewer.stop()
+        except Exception:
+            pass
         try:
             if self._window is not None:
                 self._window.destroy()

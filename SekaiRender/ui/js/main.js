@@ -84,13 +84,11 @@
       const res = await apiCall("get_cache_stats");
       if (!res || !res.ok || !res.disk) return;
       const d = res.disk;
-      if (typeof d.downloadedBytes === "number") {
-        $("cacheDiskBadge").textContent = `${fmtBytes(d.downloadedBytes)} cached`;
-      }
+      const clearable = Number(d.clearableBytes ?? d.downloadedBytes ?? 0);
+      $("cacheDiskBadge").textContent = `${fmtBytes(clearable)} cached`;
       const summary = $("settingsCacheSummary");
       const btn = $("btnClearCache");
       if (summary) {
-        const clearable = Number(d.clearableBytes || 0);
         const count = Number(d.clearableFileCount || 0);
         summary.textContent =
           clearable > 0
@@ -98,7 +96,7 @@
             : "Cache is clean (0 B clearable). Keeps MP4 renders, presets & core shaders.";
       }
       if (btn && !btn.classList.contains("is-confirming")) {
-        btn.disabled = state.busy || Number(d.clearableBytes || 0) <= 0;
+        btn.disabled = state.busy || clearable <= 0;
       }
     } catch {
       // ignore
@@ -304,6 +302,10 @@
         if (S.launchStoryLive) await S.launchStoryLive();
         return;
       }
+      if (state.appMode === "costume") {
+        if (S.launchCostumeLive) await S.launchCostumeLive();
+        return;
+      }
       if (!state.currentMv) return;
       setBusy(true);
       try {
@@ -373,6 +375,7 @@
   S.wireCostumes();
   if (S.wireGacha) S.wireGacha();
   if (S.wireStory) S.wireStory();
+  if (S.wireCostumeViewer) S.wireCostumeViewer();
   if (S.wireUpdater) S.wireUpdater();
   wireActions();
 

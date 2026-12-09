@@ -71,6 +71,7 @@ def main() -> int:
     )
     api.attach_window(window)
     webview.start(debug=False)
+    api.costume_viewer.stop()
     api.runner.stop()
     return 0
 

@@ -53,6 +53,9 @@ def _prune_empty_dirs(root: Path) -> None:
             pass
 
 
+CLEARABLE_THUMB_SUBDIRS = ("costume", "card_art", "event_banner", "area_bg")
+
+
 def compute_disk_stats() -> dict[str, int]:
     bundle_bytes = 0
     bundle_count = 0
@@ -90,10 +93,11 @@ def compute_disk_stats() -> dict[str, int]:
 
     audio_bytes = 0
     if AUDIO_DIR.is_dir():
-        for p in AUDIO_DIR.glob("*.wav"):
-            if p.is_file():
+        for dirpath, _dirnames, filenames in os.walk(AUDIO_DIR):
+            for fn in filenames:
+                full = Path(dirpath) / fn
                 try:
-                    sz = p.stat().st_size
+                    sz = full.stat().st_size
                 except OSError:
                     continue
                 audio_bytes += sz
@@ -101,12 +105,15 @@ def compute_disk_stats() -> dict[str, int]:
                 clearable_files += 1
 
     costume_thumb_bytes = 0
-    costume_thumb_dir = THUMBS_DIR / "costume"
-    if costume_thumb_dir.is_dir():
-        for p in costume_thumb_dir.iterdir():
-            if p.is_file():
+    for sub in CLEARABLE_THUMB_SUBDIRS:
+        sub_dir = THUMBS_DIR / sub
+        if not sub_dir.is_dir():
+            continue
+        for dirpath, _dirnames, filenames in os.walk(sub_dir):
+            for fn in filenames:
+                full = Path(dirpath) / fn
                 try:
-                    sz = p.stat().st_size
+                    sz = full.stat().st_size
                 except OSError:
                     continue
                 costume_thumb_bytes += sz
@@ -115,7 +122,8 @@ def compute_disk_stats() -> dict[str, int]:
 
     return {
         "downloadedBundleCount": bundle_count,
-        "downloadedBytes": bundle_bytes,
+        "downloadedBytes": clearable_bytes,
+        "rawBundleBytes": bundle_bytes,
         "win64Bytes": win64_bytes,
         "decodedAudioBytes": audio_bytes,
         "costumeThumbBytes": costume_thumb_bytes,
@@ -125,15 +133,8 @@ def compute_disk_stats() -> dict[str, int]:
     }
 
 
-def clear_local_cache() -> dict[str, Any]:
-    """Delete downloaded 3DMV/costume bundles, Win64 retarget cache, decoded WAVs, and costume thumbnails.
-
-    Always preserves exported MP4s (output/), master DB, abcache, presets, app_settings,
-    character portraits, song jackets, and core pre-bundled shader/gacha bundles.
-    """
-    freed = 0
-    removed = 0
-
+def _collect_clearable_files() -> list[Path]:
+    targets: list[Path] = []
     for root_dir in (BUNDLES_DIR, WIN64_BUNDLES_DIR):
         if not root_dir.is_dir():
             continue
@@ -142,17 +143,60 @@ def clear_local_cache() -> dict[str, Any]:
                 if fn == ".retarget_state.json":
                     continue
                 full = Path(dirpath) / fn
-                rel = _norm_rel(root_dir, full)
-                if rel in CORE_PRESERVED_BUNDLES:
+                if _norm_rel(root_dir, full) in CORE_PRESERVED_BUNDLES:
                     continue
-                try:
-                    sz = full.stat().st_size
-                    full.unlink()
-                    freed += sz
-                    removed += 1
-                except OSError:
-                    pass
+                targets.append(full)
+
+    if AUDIO_DIR.is_dir():
+        for dirpath, _dirnames, filenames in os.walk(AUDIO_DIR):
+            for fn in filenames:
+                targets.append(Path(dirpath) / fn)
+
+    for sub in CLEARABLE_THUMB_SUBDIRS:
+        sub_dir = THUMBS_DIR / sub
+        if not sub_dir.is_dir():
+            continue
+        for dirpath, _dirnames, filenames in os.walk(sub_dir):
+            for fn in filenames:
+                targets.append(Path(dirpath) / fn)
+
+    return targets
+
+
+def clear_local_cache() -> dict[str, Any]:
+    """Delete downloaded 3DMV/costume/story bundles, Win64 retarget cache, decoded audio, and clearable thumbnails.
+
+    Always preserves exported MP4s (output/), master DB, abcache, presets, app_settings,
+    character portraits, song jackets, and core pre-bundled shader/gacha bundles.
+    """
+    freed = 0
+    removed = 0
+
+    # Retry up to 3 passes so files briefly released after stopping Unity are 100% removed in one click
+    pending = _collect_clearable_files()
+    for attempt in range(3):
+        still_locked: list[Path] = []
+        for full in pending:
+            try:
+                if not full.exists():
+                    continue
+                sz = full.stat().st_size
+                full.unlink()
+                freed += sz
+                removed += 1
+            except OSError:
+                if full.exists():
+                    still_locked.append(full)
+        if not still_locked:
+            break
+        pending = still_locked
+        if attempt < 2:
+            time.sleep(0.18)
+
+    for root_dir in (BUNDLES_DIR, WIN64_BUNDLES_DIR, AUDIO_DIR):
         _prune_empty_dirs(root_dir)
+    for sub in CLEARABLE_THUMB_SUBDIRS:
+        _prune_empty_dirs(THUMBS_DIR / sub)
 
     state_path = WIN64_BUNDLES_DIR / ".retarget_state.json"
     if state_path.is_file():
@@ -166,29 +210,6 @@ def clear_local_cache() -> dict[str, Any]:
                 state_path.unlink()
             except OSError:
                 pass
-
-    if AUDIO_DIR.is_dir():
-        for p in AUDIO_DIR.glob("*.wav"):
-            if p.is_file():
-                try:
-                    sz = p.stat().st_size
-                    p.unlink()
-                    freed += sz
-                    removed += 1
-                except OSError:
-                    pass
-
-    costume_thumb_dir = THUMBS_DIR / "costume"
-    if costume_thumb_dir.is_dir():
-        for p in costume_thumb_dir.iterdir():
-            if p.is_file():
-                try:
-                    sz = p.stat().st_size
-                    p.unlink()
-                    freed += sz
-                    removed += 1
-                except OSError:
-                    pass
 
     return {
         "ok": True,

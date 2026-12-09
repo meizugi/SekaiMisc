@@ -75,5 +75,7 @@ def run_http_preview(api: Any, ui_dir: Path, port: int) -> int:
         pass
     finally:
         srv.server_close()
+        if hasattr(api, "costume_viewer"):
+            api.costume_viewer.stop()
         api.runner.stop()
     return 0

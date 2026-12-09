@@ -1,0 +1,450 @@
+/* SekaiRender 3D Costume Viewer (Split Stage Left + Outfit Studio Right) */
+
+.costume-viewer-shell {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(420px, 46%) 1fr;
+  gap: 0;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+/* Left Pane: Live 3D Stage */
+.cv-stage-pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--surface);
+  border-right: 1px solid var(--line);
+  padding: 12px 14px;
+  gap: 10px;
+}
+
+.cv-stage-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.cv-char-badge {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.cv-char-name {
+  font-family: var(--font-display);
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cv-char-unit {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--ink-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.cv-stage-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cv-viewport-host {
+  position: relative;
+  flex: 1;
+  min-height: 280px;
+  border-radius: 12px;
+  border: 1.5px solid var(--line);
+  background: radial-gradient(circle at 50% 42%, rgba(0, 171, 161, 0.08), var(--surface-2) 72%);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.cv-viewport-placeholder {
+  text-align: center;
+  padding: 20px;
+  max-width: 300px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink-muted);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.cv-viewport-placeholder strong {
+  color: var(--ink);
+  font-size: 14px;
+  font-family: var(--font-display);
+}
+
+.cv-stage-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.cv-ctrl-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cv-backdrop-swatches {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cv-swatch {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2px solid var(--line-strong);
+  cursor: pointer;
+  padding: 0;
+  transition: transform 120ms var(--ease), border-color 120ms var(--ease);
+}
+
+.cv-swatch:hover {
+  transform: scale(1.12);
+}
+
+.cv-swatch.active {
+  border-color: var(--sekai-teal);
+  box-shadow: 0 0 0 2px rgba(0, 171, 161, 0.3);
+}
+
+.cv-swatch.is-light { background: #ecf2f8; }
+.cv-swatch.is-dark { background: #151b28; }
+.cv-swatch.is-pastel { background: #f3e9f6; }
+.cv-swatch.is-teal { background: #d6f1ef; }
+.cv-swatch.is-green { background: #00e000; }
+
+.cv-hint-line {
+  font-size: 11px;
+  color: var(--ink-muted);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* Right Pane: Character & Outfit Picker */
+.cv-picker-pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  padding: 12px 16px 14px;
+  gap: 10px;
+}
+
+.cv-char-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 2px 2px 6px;
+  flex-shrink: 0;
+}
+
+.cv-char-pill {
+  width: 40px;
+  height: 40px;
+  flex: 0 0 40px;
+  border-radius: 50%;
+  padding: 0;
+  border: 2.5px solid transparent;
+  background: var(--surface);
+  overflow: hidden;
+  cursor: pointer;
+  transition: transform 120ms var(--ease), border-color 120ms var(--ease), box-shadow 120ms var(--ease);
+}
+
+.cv-char-pill img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.cv-char-pill:hover {
+  transform: scale(1.08);
+  border-color: var(--char-color, var(--sekai-teal));
+}
+
+.cv-char-pill.active {
+  border-color: var(--char-color, var(--sekai-teal));
+  box-shadow: 0 0 0 2.5px rgba(0, 171, 161, 0.3);
+  transform: scale(1.06);
+}
+
+/* Equipped Summary + Inline Color Swatches */
+.cv-equipped-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.cv-equipped-slots {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cv-eq-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 8px 4px 4px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  cursor: pointer;
+  color: var(--ink);
+  font-size: 11.5px;
+  max-width: 190px;
+}
+
+.cv-eq-chip:hover {
+  border-color: var(--sekai-teal);
+}
+
+.cv-eq-chip img,
+.cv-eq-chip .cv-eq-empty {
+  width: 30px;
+  height: 30px;
+  border-radius: 6px;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.cv-eq-chip .cv-eq-empty {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--surface);
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 9px;
+}
+
+.cv-eq-copy {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  text-align: left;
+}
+
+.cv-eq-label {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  color: var(--ink-muted);
+  letter-spacing: 0.05em;
+}
+
+.cv-eq-name {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cv-equipped-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Matching Set Bar (matches 3DMV Costume Picker 1:1) */
+.cv-matching-set-bar {
+  border-radius: 10px;
+  border: 1px solid rgba(0, 171, 161, 0.25);
+  padding: 8px 10px;
+  flex-shrink: 0;
+}
+
+/* Inline Color Variants & Matching Set Strip */
+.cv-inline-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  background: rgba(0, 171, 161, 0.07);
+  border: 1px solid rgba(0, 171, 161, 0.25);
+  border-radius: 9px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.cv-strip-label {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--sekai-teal);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.cv-variant-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px 3px 4px;
+  border-radius: 7px;
+  border: 1.5px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.cv-variant-pill img {
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+  object-fit: cover;
+}
+
+.cv-variant-pill:hover {
+  border-color: var(--sekai-teal);
+}
+
+.cv-variant-pill.active {
+  border-color: var(--sekai-teal);
+  background: rgba(0, 171, 161, 0.14);
+}
+
+/* Filter Controls Row */
+.cv-filter-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.cv-search-input {
+  flex: 1;
+  min-width: 170px;
+}
+
+/* Scrollable Costume Thumbnail Grid */
+.cv-grid-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+  grid-auto-rows: max-content;
+  gap: 10px;
+  padding: 2px 4px 16px 2px;
+}
+
+.cv-item-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 6px 7px;
+  border-radius: 10px;
+  border: 1.5px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  cursor: pointer;
+  text-align: center;
+  transition: transform 110ms var(--ease), border-color 110ms var(--ease), box-shadow 110ms var(--ease);
+}
+
+.cv-item-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--sekai-teal);
+  box-shadow: 0 6px 14px rgba(10, 20, 35, 0.08);
+}
+
+.cv-item-card.active {
+  border-color: var(--sekai-teal);
+  background: rgba(0, 171, 161, 0.1);
+  box-shadow: 0 0 0 2px rgba(0, 171, 161, 0.25);
+}
+
+.cv-item-thumb-wrap {
+  position: relative;
+  width: 78px;
+  height: 78px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.cv-item-thumb-wrap img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.cv-item-badge {
+  position: absolute;
+  bottom: 3px;
+  right: 3px;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgba(15, 23, 42, 0.78);
+  color: #fff;
+}
+
+.cv-item-badge.is-local {
+  top: 3px;
+  left: 3px;
+  bottom: auto;
+  right: auto;
+  background: rgba(0, 155, 146, 0.88);
+}
+
+.cv-item-name {
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.25;
+  width: 100%;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
+}
