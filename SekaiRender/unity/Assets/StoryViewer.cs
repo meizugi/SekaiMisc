@@ -513,6 +513,17 @@ public partial class StoryViewer : MonoBehaviour
         }
         string shortName = Path.GetFileNameWithoutExtension(bgName.Replace('\\', '/'));
         if (_bgTextures.TryGetValue(shortName, out var byShort)) return byShort;
+        // Legacy opening/tutorial bg names like "bg00025" map to "bg_a000025"
+        if (shortName.Length == 7 && shortName.StartsWith("bg", StringComparison.OrdinalIgnoreCase))
+        {
+            string legacyAlt = "bg_a0" + shortName.Substring(2);
+            if (_bgTextures.TryGetValue(legacyAlt, out var byLegacy)) return byLegacy;
+            foreach (var kv in _bgTextures)
+            {
+                if (kv.Key.IndexOf(legacyAlt, StringComparison.OrdinalIgnoreCase) >= 0)
+                    return kv.Value;
+            }
+        }
         foreach (var kv in _bgTextures)
         {
             if (kv.Key.IndexOf(shortName, StringComparison.OrdinalIgnoreCase) >= 0)

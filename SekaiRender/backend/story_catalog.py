@@ -688,14 +688,27 @@ class StoryCatalog:
                     needed_non_audio.add(b)
 
         # 2. FirstBackground (or Area fallbackBackground) & SpecialEffect backgrounds/stills
+        def _resolve_bg_bundle(bg_name: str) -> str:
+            if not bg_name:
+                return ""
+            if ":" in bg_name:
+                c = bg_name.split(":", 1)[0]
+                return c if c in sizes else ""
+            if f"scenario/background/{bg_name}" in sizes:
+                return f"scenario/background/{bg_name}"
+            if bg_name in sizes:
+                return bg_name
+            m_bg = re.match(r"^bg(\d{5})$", bg_name.lower())
+            if m_bg:
+                c2 = f"scenario/background/bg_a0{m_bg.group(1)}"
+                if c2 in sizes:
+                    return c2
+            return ""
+
         first_bg = str(tt.get("FirstBackground") or "") or str(ep.get("fallbackBackground") or "")
-        if first_bg:
-            if ":" in first_bg:
-                cand = first_bg.split(":", 1)[0]
-            else:
-                cand = f"scenario/background/{first_bg}"
-            if cand in sizes:
-                needed_non_audio.add(cand)
+        bg_cand = _resolve_bg_bundle(first_bg)
+        if bg_cand:
+            needed_non_audio.add(bg_cand)
 
         need_extra_stills = False
         for ef in tt.get("SpecialEffectData") or []:
@@ -704,8 +717,9 @@ class StoryCatalog:
             sv_sub = str(ef.get("StringValSub") or "")
             if etype in (7, 11, 17):  # ChangeBackground / ChangeCardStill / ChangeBackgroundStill
                 for k in (sv, sv_sub):
-                    if k and f"scenario/background/{k}" in sizes:
-                        needed_non_audio.add(f"scenario/background/{k}")
+                    bk = _resolve_bg_bundle(k)
+                    if bk:
+                        needed_non_audio.add(bk)
                 if etype in (11, 17):
                     need_extra_stills = True
             for k in (sv, sv_sub):
@@ -718,21 +732,29 @@ class StoryCatalog:
                     needed_non_audio.add(eb)
 
         # 3. Live2D models & character motion bases
+        def _norm_costume(c_name: str) -> str:
+            s = str(c_name or "").strip()
+            if s.lower().startswith("v2_v2_"):
+                s = "v2_" + s[6:]
+            elif s.lower() == "miku_normal":
+                s = "21miku_normal"
+            return s
+
         costumes: set[str] = set()
         char2d_ids: set[int] = set()
         for ac in tt.get("AppearCharacters") or []:
             if ac.get("CostumeType"):
-                costumes.add(str(ac["CostumeType"]))
+                costumes.add(_norm_costume(ac["CostumeType"]))
             if ac.get("Character2dId"):
                 char2d_ids.add(int(ac["Character2dId"]))
         for fl in tt.get("FirstLayout") or []:
             if fl.get("CostumeType"):
-                costumes.add(str(fl["CostumeType"]))
+                costumes.add(_norm_costume(fl["CostumeType"]))
             if fl.get("Character2dId"):
                 char2d_ids.add(int(fl["Character2dId"]))
         for ld in tt.get("LayoutData") or []:
             if ld.get("CostumeType"):
-                costumes.add(str(ld["CostumeType"]))
+                costumes.add(_norm_costume(ld["CostumeType"]))
             if ld.get("Character2dId"):
                 char2d_ids.add(int(ld["Character2dId"]))
 

@@ -196,10 +196,25 @@ public partial class StoryViewer
         return actor;
     }
 
+    private static string NormalizeCostumeKey(string costumeType)
+    {
+        if (string.IsNullOrEmpty(costumeType)) return "";
+        string s = costumeType.Trim();
+        if (s.StartsWith("v2_v2_", StringComparison.OrdinalIgnoreCase))
+            s = "v2_" + s.Substring(6);
+        else if (string.Equals(s, "miku_normal", StringComparison.OrdinalIgnoreCase))
+            s = "21miku_normal";
+        return s;
+    }
+
     private AssetBundle ResolveModelBundle(string costumeType)
     {
+        if (string.IsNullOrEmpty(costumeType)) return null;
+        string norm = NormalizeCostumeKey(costumeType);
         if (_modelBundles.TryGetValue(costumeType, out var exact)) return exact;
-        string lower = costumeType.ToLowerInvariant();
+        if (!string.Equals(norm, costumeType, StringComparison.OrdinalIgnoreCase) &&
+            _modelBundles.TryGetValue(norm, out var exactNorm)) return exactNorm;
+        string lower = norm.ToLowerInvariant();
         foreach (var kv in _modelBundles)
         {
             if (kv.Key.ToLowerInvariant().EndsWith(lower))
