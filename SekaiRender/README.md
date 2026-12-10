@@ -47,7 +47,7 @@ Standalone Windows desktop application (`SekaiRender.exe`) for offline **Project
 
 ### For Developers Building from Source
 1. **Unity Editor 2022.3 LTS** (verified with `2022.3.62f2`, StandaloneWindows64 / Mono2x).
-2. **.NET 10 SDK** (for `Recover3DMV` and `SyncBundles`).
+2. **.NET 10 SDK** (for `Recover3DMV`).
 3. **Python 3.11+** managed via [`uv`](https://github.com/astral-sh/uv), **FFmpeg**, and **`vgmstream-cli`** (`tools/vgmstream/vgmstream-cli.exe`).
 4. **Your own Project SEKAI JP APK** (`v7.1.1`) and a local clone of **[ReSekai](https://github.com/ReSekai/ReSekai)**.
 
@@ -89,4 +89,4 @@ uv pip install -r requirements.txt
 - `backend/` — Modular Python backend (`config`, `abcache_index`, `bulk_downloader`, `bundle_retarget`, `costume_catalog`, `costume_viewer`, `mv_catalog`, `story_catalog`, `story_launcher`, `vl_catalog`, `vl_launcher`, `master_db`, `downloader`, `audio_decoder`, `gacha_audio`, `presets`, `preflight`, `thumbnails`, `runner`, `updater`, `bridge`, `http_preview`).
 - `ui/` — Daylight / Stage Night ProSeka-themed frontend (`index.html`, `css/`, `js/`).
 - `unity/Assets/` — Unity C# viewers (`MvViewer*.cs`, `GachaViewer.cs`, `StoryViewer*.cs`, `CostumeViewer.cs`, `VirtualLiveViewer*.cs`, `SekaiShaderRegistry.cs`) and player build hooks (`Editor/BuildMvScene.cs`).
-- `tools/` — `Recover3DMV`, `SyncBundles`, `patch_project.py`, `build_standalone.py`, `build_installer.py`, and script recovery lists (`extra_*.txt`).
+- `tools/` — `Recover3DMV`, `patch_project.py`, `build_standalone.py`, `build_installer.py`, `build_release.py`, `sync_to_repo.py`, and script recovery list (`recovery_extra_types.txt`).

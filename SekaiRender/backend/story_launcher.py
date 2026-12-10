@@ -1,4 +1,4 @@
-"""Launch Standalone SekaiMvPlayer.exe (or Unity Editor) in Story Reader Live / Render MP4 mode."""
+"""Launch Standalone SekaiMvPlayer.exe in Story Reader Live / Render MP4 mode."""
 
 from __future__ import annotations
 
@@ -16,12 +16,10 @@ from typing import Any, Callable
 from .bundle_retarget import WIN64_BUNDLES_DIR, ensure_win64_bundles
 from .config import (
     DATA_DIR,
-    DEFAULT_UNITY_EXE,
     OUTPUT_DIR,
     ensure_dirs,
     find_ffmpeg_exe,
     find_standalone_player,
-    UNITY_PROJECT_DIR,
 )
 from .downloader import download_bundles
 from .story_audio import decode_story_audio_bundles
@@ -242,35 +240,25 @@ def run_story_session(
         env["SEKAI_VIDEO_ENCODER"] = video_enc
     log_path = DATA_DIR / ("story_render.log" if mode == "render" else "story_live.log")
 
-    if player_exe:
-        if mode == "render":
-            cmd = [
-                str(player_exe),
-                "-batchmode",
-                "-force-glcore",
-                "-screen-fullscreen", "0",
-                "-screen-width", str(width),
-                "-screen-height", str(height),
-                "-logFile", str(log_path),
-            ]
-        else:
-            cmd = [
-                str(player_exe),
-                "-force-glcore",
-                "-screen-fullscreen", "0",
-                "-screen-width", "1280",
-                "-screen-height", "720",
-                "-logFile", str(log_path),
-            ]
-    else:
-        unity_exe = DEFAULT_UNITY_EXE if DEFAULT_UNITY_EXE.is_file() else None
-        if not unity_exe:
-            return {"ok": False, "error": "Neither SekaiMvPlayer.exe nor Unity Editor was found."}
+    if not player_exe:
+        return {"ok": False, "error": "Standalone SekaiMvPlayer.exe was not found."}
+    if mode == "render":
         cmd = [
-            str(unity_exe),
+            str(player_exe),
+            "-batchmode",
             "-force-glcore",
-            "-projectPath", str(UNITY_PROJECT_DIR),
-            "-executeMethod", "BuildMvScene.LaunchLive",
+            "-screen-fullscreen", "0",
+            "-screen-width", str(width),
+            "-screen-height", str(height),
+            "-logFile", str(log_path),
+        ]
+    else:
+        cmd = [
+            str(player_exe),
+            "-force-glcore",
+            "-screen-fullscreen", "0",
+            "-screen-width", "1280",
+            "-screen-height", "720",
             "-logFile", str(log_path),
         ]
 

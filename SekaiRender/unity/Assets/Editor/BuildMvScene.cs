@@ -22,34 +22,6 @@ public static class BuildMvScene
         Debug.Log($"[BuildMvScene] Saved {ScenePath}");
     }
 
-    [MenuItem("Sekai 3DMV/Launch Live 3DMV")]
-    public static void LaunchLive()
-    {
-        BuildAndSave();
-        try
-        {
-            var gameViewType = Type.GetType("UnityEditor.GameView,UnityEditor");
-            if (gameViewType != null)
-            {
-                var gv = EditorWindow.GetWindow(gameViewType);
-                if (gv != null)
-                {
-                    gv.Focus();
-                    gv.maximized = true;
-                }
-            }
-        }
-        catch { }
-        EditorApplication.isPlaying = true;
-    }
-
-    [MenuItem("Sekai 3DMV/Render 3DMV MP4")]
-    public static void RenderMp4()
-    {
-        BuildAndSave();
-        EditorApplication.isPlaying = true;
-    }
-
     [MenuItem("Sekai 3DMV/Build Shader Registry")]
     public static void BuildShaderRegistry()
     {

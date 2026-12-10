@@ -15,9 +15,7 @@ from .audio_decoder import decode_vocal_bundle_to_wav
 from .config import (
     CONFIG_PATH,
     DATA_DIR,
-    DEFAULT_UNITY_EXE,
     OUTPUT_DIR,
-    UNITY_PROJECT_DIR,
     ensure_dirs,
     find_ffmpeg_exe,
     find_standalone_player,
@@ -196,43 +194,28 @@ class UnityRunner:
         return False
 
     def launch_live(self, on_progress: ProgressCallback | None = None, label: str = "3DMV") -> dict[str, Any]:
-        """Launch standalone SekaiMvPlayer.exe (preferred) or Unity Editor in Live mode."""
+        """Launch standalone SekaiMvPlayer.exe in Live mode."""
         player_exe = find_standalone_player()
         if player_exe is None:
-            if not DEFAULT_UNITY_EXE.is_file():
-                raise FileNotFoundError(f"Neither standalone SekaiMvPlayer.exe nor Unity Editor ({DEFAULT_UNITY_EXE}) found.")
-            if not (UNITY_PROJECT_DIR / "Assets").is_dir():
-                raise FileNotFoundError(f"Unity project not initialized at {UNITY_PROJECT_DIR}")
+            raise FileNotFoundError("Standalone SekaiMvPlayer.exe not found. Build the standalone player or reinstall SekaiRender.")
 
         self.stop()
         log_path = DATA_DIR / "unity_live.log"
         env = os.environ.copy()
         env["SEKAI_MV_CONFIG"] = str(CONFIG_PATH.resolve())
 
-        if player_exe is not None:
-            cmd = [
-                str(player_exe),
-                "-force-glcore",
-                "-screen-width",
-                "1280",
-                "-screen-height",
-                "720",
-                "-screen-fullscreen",
-                "0",
-                "-logFile",
-                str(log_path),
-            ]
-        else:
-            cmd = [
-                str(DEFAULT_UNITY_EXE),
-                "-projectPath",
-                str(UNITY_PROJECT_DIR),
-                "-force-glcore",
-                "-executeMethod",
-                "BuildMvScene.LaunchLive",
-                "-logFile",
-                str(log_path),
-            ]
+        cmd = [
+            str(player_exe),
+            "-force-glcore",
+            "-screen-width",
+            "1280",
+            "-screen-height",
+            "720",
+            "-screen-fullscreen",
+            "0",
+            "-logFile",
+            str(log_path),
+        ]
         if on_progress:
             on_progress({"stage": "live", "percent": 50, "message": f"Launching {label} live window..."})
 
@@ -241,7 +224,7 @@ class UnityRunner:
             self._proc = proc
         if on_progress:
             on_progress({"stage": "live", "percent": 100, "message": f"{label} live viewer started (PID {proc.pid})."})
-        return {"ok": True, "pid": proc.pid, "logPath": str(log_path), "standalone": player_exe is not None}
+        return {"ok": True, "pid": proc.pid, "logPath": str(log_path), "standalone": True}
 
     def render_mp4(
         self,
@@ -250,13 +233,10 @@ class UnityRunner:
         label: str = "3DMV",
         video_encoder: str | None = None,
     ) -> dict[str, Any]:
-        """Run deterministic MP4 export via standalone Player (preferred) or Unity Editor + FFmpeg."""
+        """Run deterministic MP4 export via standalone SekaiMvPlayer.exe + FFmpeg."""
         player_exe = find_standalone_player()
         if player_exe is None:
-            if not DEFAULT_UNITY_EXE.is_file():
-                raise FileNotFoundError(f"Neither standalone SekaiMvPlayer.exe nor Unity Editor ({DEFAULT_UNITY_EXE}) found.")
-            if not (UNITY_PROJECT_DIR / "Assets").is_dir():
-                raise FileNotFoundError(f"Unity project not initialized at {UNITY_PROJECT_DIR}")
+            raise FileNotFoundError("Standalone SekaiMvPlayer.exe not found. Build the standalone player or reinstall SekaiRender.")
 
         self.stop()
         Path(output_mp4).parent.mkdir(parents=True, exist_ok=True)
@@ -272,27 +252,15 @@ class UnityRunner:
         if video_encoder:
             env["SEKAI_VIDEO_ENCODER"] = str(video_encoder)
 
-        if player_exe is not None:
-            # Headless GPU OpenGLCore (-batchmode without -nographics) skips DWM SwapBuffers VSync pacing
-            # while running 1 full Unity tick per video frame so particles & timelines stay 100% smooth.
-            cmd = [
-                str(player_exe),
-                "-batchmode",
-                "-force-glcore",
-                "-logFile",
-                str(log_path),
-            ]
-        else:
-            cmd = [
-                str(DEFAULT_UNITY_EXE),
-                "-projectPath",
-                str(UNITY_PROJECT_DIR),
-                "-force-glcore",
-                "-executeMethod",
-                "BuildMvScene.RenderMp4",
-                "-logFile",
-                str(log_path),
-            ]
+        # Headless GPU OpenGLCore (-batchmode without -nographics) skips DWM SwapBuffers VSync pacing
+        # while running 1 full Unity tick per video frame so particles & timelines stay 100% smooth.
+        cmd = [
+            str(player_exe),
+            "-batchmode",
+            "-force-glcore",
+            "-logFile",
+            str(log_path),
+        ]
 
         if on_progress:
             on_progress({"stage": "render", "percent": 2, "message": f"Starting {label} renderer..."})

@@ -14,7 +14,7 @@ from pathlib import Path
 DEFAULT_SRC = Path(__file__).resolve().parents[1]
 DEFAULT_REPO = DEFAULT_SRC.parent / "temp" / "resekai_build" / "SekaiMisc"
 
-SYNC_ROOT_FILES = ("app.py", "requirements.txt", "run.bat")
+SYNC_ROOT_FILES = ("app.py", "README.md", "requirements.txt", "run.bat")
 SYNC_SUBDIRS = ("backend", "ui", "unity", "tools")
 SKIP_DIR_NAMES = {"__pycache__", "bin", "obj", "vgmstream", "ffmpeg", ".git"}
 SKIP_SUFFIXES = {".pyc", ".pyo", ".exe", ".dll", ".pdb", ".zip", ".mp4", ".log", ".tmp"}

@@ -59,8 +59,6 @@ VGMSTREAM_CLI_EXE = TOOLS_DIR / "vgmstream" / "vgmstream-cli.exe"
 
 def find_standalone_player() -> Path | None:
     """Locate the compiled standalone Windows Unity Player (SekaiMvPlayer.exe)."""
-    if os.environ.get("SEKAI_FORCE_UNITY_EDITOR") == "1":
-        return None
     candidates: list[Path] = []
     env_p = os.environ.get("SEKAI_PLAYER_EXE")
     if env_p:

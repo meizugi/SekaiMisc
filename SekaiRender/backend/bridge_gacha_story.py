@@ -9,7 +9,6 @@ from .downloader import download_bundles
 from .gacha_audio import GACHA_AUDIO_BUNDLES, ensure_gacha_audio_wav
 from .mv_catalog import BASE_SHADER_BUNDLES
 from .presets import compute_disk_stats, list_renders
-from .project_sync import get_unsynced_bundles, sync_bundles_to_unity
 from .runner import write_gacha_config
 from .story_launcher import run_story_session
 from .thumbnails import thumbnail_store
@@ -60,17 +59,16 @@ class BridgeGachaStoryMixin:
         total_bytes = sum(int(self.catalog.bundle_sizes.get(b, 0)) for b in all_bundles)
         missing_bytes = sum(int(self.catalog.bundle_sizes.get(b, 0)) for b in missing)
         standalone = use_standalone_player()
-        unsynced = [] if standalone else get_unsynced_bundles(unity_bundles)
         disk = compute_disk_stats()
         return {
             "ok": True,
             "totalCount": len(all_bundles),
             "missingCount": len(missing),
-            "unsyncedCount": len(unsynced),
+            "unsyncedCount": 0,
             "totalBytes": total_bytes,
             "missingBytes": missing_bytes,
             "missing": missing,
-            "readyToPlay": len(missing) == 0 and len(unsynced) == 0,
+            "readyToPlay": len(missing) == 0,
             "standalone": standalone,
             "downloadedBundleCount": disk["downloadedBundleCount"],
             "downloadedBytes": disk["downloadedBytes"],
@@ -84,11 +82,7 @@ class BridgeGachaStoryMixin:
             dl = download_bundles(all_bundles, on_progress=self._emit_progress, workers=8, cancel_event=self._cancel_event)
             if dl.get("cancelled"):
                 raise RuntimeError("Download cancelled by user.")
-        if use_standalone_player():
-            bundle_files = self._resolve_runtime_bundle_files(unity_bundles, on_progress=self._emit_progress)
-        else:
-            sync_bundles_to_unity(unity_bundles, unity_bundles, on_progress=self._emit_progress)
-            bundle_files = []
+        bundle_files = self._resolve_runtime_bundle_files(unity_bundles, on_progress=self._emit_progress)
         self._emit_progress({"stage": "audio", "percent": 92, "message": "Preparing gacha BGM & SE audio..."})
         wav_normal = str(ensure_gacha_audio_wav("normal").resolve())
         wav_rainbow = str(ensure_gacha_audio_wav("rainbow").resolve())

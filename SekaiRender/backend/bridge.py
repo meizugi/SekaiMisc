@@ -21,7 +21,6 @@ from .config import (
     BUNDLES_DIR,
     OUTPUT_DIR,
     THUMBS_DIR,
-    UNITY_PROJECT_DIR,
     ensure_dirs,
     load_app_settings,
     load_cdn_config,
@@ -53,7 +52,6 @@ from .presets import (
     save_preset,
 )
 from .preflight import run_preflight
-from .project_sync import get_unsynced_bundles, sync_bundles_to_unity
 from .runner import UnityRunner, write_mv_config
 from .story_catalog import StoryCatalog
 from .thumbnails import thumbnail_store
@@ -143,7 +141,7 @@ class DesktopApi(BridgeGachaStoryMixin, BridgeViewersMixin):
             "characters": chars_out,
             "settings": load_app_settings(),
             "thumbsBaseUrl": THUMBS_DIR.as_uri(),
-            "unityReady": use_standalone_player() or (UNITY_PROJECT_DIR / "Assets" / "MvViewer.cs").is_file(),
+            "unityReady": use_standalone_player(),
             "abcacheReady": ABCACHE_PATH.is_file(),
             "cdnVersion": f"{cfg['app_region'].upper()} {cfg['app_version']} ({cfg['asset_version']})",
             "totalCatalogBundles": self.catalog.abcache.total_count,
@@ -276,17 +274,16 @@ class DesktopApi(BridgeGachaStoryMixin, BridgeViewersMixin):
         vocal_bundle = f"music/long/{vocal_ab}" if vocal_ab else None
         req = self.catalog.collect_mv_bundles(mv_id, slots, vocal_bundle, enable_cutin=bool(enable_cutin))
         standalone = use_standalone_player()
-        unsynced = [] if standalone else get_unsynced_bundles(req["all"])
         disk = compute_disk_stats()
         return {
             "ok": True,
             "totalCount": req["totalCount"],
             "missingCount": req["missingCount"],
-            "unsyncedCount": len(unsynced),
+            "unsyncedCount": 0,
             "totalBytes": req["totalBytes"],
             "missingBytes": req["missingBytes"],
             "missing": req["missing"][:40],
-            "readyToPlay": req["missingCount"] == 0 and len(unsynced) == 0,
+            "readyToPlay": req["missingCount"] == 0,
             "standalone": standalone,
             "downloadedBundleCount": disk["downloadedBundleCount"],
             "downloadedBytes": disk["downloadedBytes"],
@@ -306,13 +303,9 @@ class DesktopApi(BridgeGachaStoryMixin, BridgeViewersMixin):
             if dl_res.get("cancelled"):
                 self._emit_progress({"stage": "idle", "percent": 0, "message": "Download cancelled."})
                 return {"ok": False, "cancelled": True, "error": "Download cancelled by user."}
-            if use_standalone_player():
-                self._resolve_runtime_bundle_files(req["all"], on_progress=self._emit_progress)
-                sync_res = {"ok": True, "syncedCount": 0, "retargetedStandalone": True}
-                self._emit_progress({"stage": "done", "percent": 100, "message": "Assets downloaded and ready."})
-            else:
-                sync_res = sync_bundles_to_unity(req["all"], req["all"], on_progress=self._emit_progress)
-                self._emit_progress({"stage": "done", "percent": 100, "message": "Assets downloaded and synced."})
+            self._resolve_runtime_bundle_files(req["all"], on_progress=self._emit_progress)
+            sync_res = {"ok": True, "syncedCount": 0, "retargetedStandalone": True}
+            self._emit_progress({"stage": "done", "percent": 100, "message": "Assets downloaded and ready."})
             return {"ok": True, "download": dl_res, "sync": sync_res}
         except Exception as exc:
             self._emit_progress({"stage": "error", "percent": 0, "message": str(exc)})
@@ -400,7 +393,7 @@ class DesktopApi(BridgeGachaStoryMixin, BridgeViewersMixin):
         self.catalog.load()
         vocal_bundle = f"music/long/{vocal_ab}" if vocal_ab else None
         req = self.catalog.collect_mv_bundles(mv_id, slots, vocal_bundle, enable_cutin=enable_cutin)
-        bundle_files = self._resolve_runtime_bundle_files(req["all"], on_progress=self._emit_progress) if use_standalone_player() else []
+        bundle_files = self._resolve_runtime_bundle_files(req["all"], on_progress=self._emit_progress)
 
         cutin_opts = self._resolve_cutin_run_opts(mv_id, enable_cutin)
         cfg = write_mv_config(
@@ -442,10 +435,7 @@ class DesktopApi(BridgeGachaStoryMixin, BridgeViewersMixin):
                 if dl.get("cancelled"):
                     self._emit_progress({"stage": "idle", "percent": 0, "message": "Export cancelled."})
                     return {"ok": False, "cancelled": True, "error": "Export cancelled during download."}
-            if not use_standalone_player():
-                sync_bundles_to_unity(req["all"], req["all"], on_progress=self._emit_progress)
-
-            bundle_files = self._resolve_runtime_bundle_files(req["all"], on_progress=self._emit_progress) if use_standalone_player() else []
+            bundle_files = self._resolve_runtime_bundle_files(req["all"], on_progress=self._emit_progress)
             cutin_opts = self._resolve_cutin_run_opts(mv_id, enable_cutin)
             cfg = write_mv_config(
                 mv_id=mv_id,
