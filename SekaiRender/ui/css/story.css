@@ -1,15 +1,5 @@
 /* SekaiRender 3-Tab Story Hub Studio — inherits tokens from tokens.css & layout.css */
 
-.mode-picker-grid {
-  grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
-}
-
-@media (max-width: 720px) {
-  .mode-picker-grid {
-    grid-template-columns: 1fr !important;
-  }
-}
-
 .mode-card-costume .mode-card-badge {
   background: rgba(236, 72, 153, 0.14);
   color: #db2777;

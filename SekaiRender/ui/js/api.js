@@ -161,6 +161,72 @@ window.Studio = (() => {
     return `${thumbsBase()}/area_bg/${safe}.webp`;
   }
 
+  function mysekaiFixtureThumbUrl(key) {
+    return key ? `${thumbsBase()}/mysekai_fixture/${key}.webp` : "";
+  }
+
+  function groupCostumeItems(rawItems, localOnly = false, query = "") {
+    const q = (query || "").trim().toLowerCase();
+    const groups = [];
+    const byKey = new Map();
+    for (const it of rawItems || []) {
+      if (localOnly && !it.downloaded) continue;
+      if (q) {
+        const hay = `${it.name || ""} ${it.assetName || ""} ${it.colorName || ""}`.toLowerCase();
+        if (!hay.includes(q)) continue;
+      }
+      const key = it.groupKey || it.assetName || "__none__";
+      let g = byKey.get(key);
+      if (!g) {
+        g = { key, assetName: it.assetName || "", baseName: it.name || it.assetName || "None", variants: [] };
+        byKey.set(key, g);
+        groups.push(g);
+      }
+      g.variants.push(it);
+    }
+    for (const g of groups) {
+      if (g.variants.length > 1) g.variants.sort((a, b) => (a.colorId || 1) - (b.colorId || 1));
+    }
+    return groups;
+  }
+
+  function pickColorPreferred(items, prefColorId) {
+    if (!items || items.length === 0) return null;
+    return (
+      items.find((x) => (x.colorId || 1) === (prefColorId || 1)) ||
+      items.find((x) => (x.colorId || 1) === 1) ||
+      items[0]
+    );
+  }
+
+  function collectMatchingSetParts(src, groupId, prefColorId) {
+    if (!src || !groupId) return [];
+    const parts = [];
+    const bodies = (src.body || []).filter((x) => Number(x.groupId || 0) === groupId);
+    const bodyPick = pickColorPreferred(bodies, prefColorId);
+    if (bodyPick) parts.push({ tab: "body", label: "Body", item: bodyPick });
+
+    const headsByKey = new Map();
+    for (const h of src.head || []) {
+      if (Number(h.groupId || 0) !== groupId || !h.assetName) continue;
+      const gkey = h.groupKey || h.assetName;
+      if (!headsByKey.has(gkey)) headsByKey.set(gkey, []);
+      headsByKey.get(gkey).push(h);
+    }
+    let accIdx = 0;
+    for (const list of headsByKey.values()) {
+      const pick = pickColorPreferred(list, prefColorId);
+      if (pick) {
+        accIdx++;
+        parts.push({ tab: "head", label: headsByKey.size > 1 ? `Acc ${accIdx}` : "Accessory", item: pick });
+      }
+    }
+
+    const hairs = (src.hair || []).filter((x) => Number(x.groupId || 0) === groupId);
+    if (hairs.length > 0) parts.push({ tab: "hair", label: "Hairstyle", item: hairs[0] });
+    return parts;
+  }
+
   return {
     state,
     $,
@@ -174,5 +240,9 @@ window.Studio = (() => {
     eventBannerThumbUrl,
     cardArtThumbUrl,
     areaBgThumbUrl,
+    mysekaiFixtureThumbUrl,
+    groupCostumeItems,
+    pickColorPreferred,
+    collectMatchingSetParts,
   };
 })();

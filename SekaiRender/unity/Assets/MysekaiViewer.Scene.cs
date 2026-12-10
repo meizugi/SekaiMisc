@@ -11,33 +11,7 @@ public partial class MysekaiViewer
     // =========================================================================
     private void LoadDesktopShaders()
     {
-        _desktopShaders.Clear();
-        var reg = Resources.Load<SekaiShaderRegistry>("SekaiShaderRegistry");
-        if (reg != null && reg.shaders != null)
-        {
-            foreach (var sh in reg.shaders)
-            {
-                if (sh != null && sh.isSupported && !string.IsNullOrEmpty(sh.name))
-                    _desktopShaders[sh.name] = sh;
-            }
-        }
-        string[] fallbacks =
-        {
-            "Universal Render Pipeline/Unlit",
-            "Universal Render Pipeline/Simple Lit",
-            "Universal Render Pipeline/Lit",
-            "Unlit/Texture",
-            "Unlit/Transparent",
-            "Sprites/Default",
-        };
-        foreach (string name in fallbacks)
-        {
-            if (_desktopShaders.ContainsKey(name)) continue;
-            var sh = Shader.Find(name);
-            if (sh != null && sh.isSupported)
-                _desktopShaders[name] = sh;
-        }
-        Debug.Log($"[MysekaiViewer] Ready with {_desktopShaders.Count} desktop shaders.");
+        SekaiViewerUtils.LoadDesktopShaders(_desktopShaders, "MysekaiViewer");
     }
 
     private Shader FindDesktopShader(params string[] candidates)
@@ -109,7 +83,7 @@ public partial class MysekaiViewer
         _floorDisc.transform.rotation = Quaternion.Euler(90f, 0f, 0f);
         _floorDisc.transform.localScale = new Vector3(0.95f, 0.95f, 1f);
 
-        var discTex = BuildSoftDiscTexture(128);
+        var discTex = SekaiViewerUtils.BuildSoftDiscTexture(128);
         Shader discShader = FindDesktopShader("Sprites/Default", "Unlit/Transparent");
         _floorMat = new Material(discShader)
         {
@@ -126,28 +100,6 @@ public partial class MysekaiViewer
     {
         if (_floorDisc != null)
             _floorDisc.transform.localScale = new Vector3(diameter, diameter, 1f);
-    }
-
-    private static Texture2D BuildSoftDiscTexture(int size)
-    {
-        var tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
-        tex.wrapMode = TextureWrapMode.Clamp;
-        float half = size * 0.5f;
-        var pixels = new Color32[size * size];
-        for (int y = 0; y < size; y++)
-        {
-            float dy = (y + 0.5f - half) / half;
-            for (int x = 0; x < size; x++)
-            {
-                float dx = (x + 0.5f - half) / half;
-                float r = Mathf.Sqrt(dx * dx + dy * dy);
-                float a = Mathf.Clamp01(1f - Mathf.SmoothStep(0.18f, 0.98f, r));
-                pixels[y * size + x] = new Color32(255, 255, 255, (byte)Mathf.RoundToInt(a * a * 255f));
-            }
-        }
-        tex.SetPixels32(pixels);
-        tex.Apply(false, true);
-        return tex;
     }
 
     private void ApplyBackdrop(string name)
@@ -249,7 +201,9 @@ public partial class MysekaiViewer
     private void RebindFixtureMaterials(GameObject root)
     {
         Shader litSh = FindDesktopShader("Universal Render Pipeline/Simple Lit", "Universal Render Pipeline/Unlit", "Unlit/Texture");
+        Shader cutoutSh = FindDesktopShader("Sekai/Desktop/FixtureCutout", "Unlit/Transparent Cutout", "Universal Render Pipeline/Simple Lit");
         Shader unlitSh = FindDesktopShader("Universal Render Pipeline/Unlit", "Unlit/Transparent", "Sprites/Default");
+        Shader particleSh = FindDesktopShader("Universal Render Pipeline/Particles/Unlit", "Particles/Standard Unlit", "Universal Render Pipeline/Unlit");
         var seen = new Dictionary<Material, Material>();
 
         foreach (var rend in root.GetComponentsInChildren<Renderer>(true))
@@ -263,36 +217,85 @@ public partial class MysekaiViewer
                 continue;
             }
 
+            bool isParticle = rend is ParticleSystemRenderer;
             var mats = rend.sharedMaterials;
             bool changed = false;
+            bool disableRenderer = false;
             for (int i = 0; i < mats.Length; i++)
             {
                 var orig = mats[i];
-                if (orig == null) continue;
+                if (orig == null)
+                {
+                    if (isParticle) disableRenderer = true;
+                    continue;
+                }
                 string mn = (orig.name ?? "").ToLowerInvariant();
                 if (mn.Contains("_shadow"))
                 {
-                    rend.enabled = false;
+                    disableRenderer = true;
+                    break;
+                }
+
+                // Untextured custom mobile particle shaders (e.g. bath steam / water ripple billboards) render as solid white squares on desktop URP
+                Texture mainTex = ExtractMainTexture(orig);
+                if (isParticle && mainTex == null)
+                {
+                    disableRenderer = true;
                     break;
                 }
 
                 if (!seen.TryGetValue(orig, out var fresh))
                 {
-                    Texture mainTex = ExtractMainTexture(orig);
                     Color baseCol = ExtractBaseColor(orig);
-                    bool isTransparent = IsTransparentMaterial(orig, mn);
+                    bool isTransparent = isParticle || IsTransparentMaterial(orig, mn);
+                    bool isCutout = !isTransparent && IsCutoutMaterial(orig, mn);
 
-                    fresh = new Material(isTransparent ? unlitSh : litSh);
+                    // Use dedicated unstripped Sekai/Desktop/FixtureCutout (ZWrite On + clip()) for _USE_ALPHA_CLIP
+                    // materials so shared solid+cutout _base atlases (Pompompurin ground bushes, birthday cake flowers,
+                    // flowerbeds, tree canopies, reeds) render with exact depth sorting and zero black cutout quads.
+                    Shader chosenSh = isParticle ? particleSh : (isTransparent ? unlitSh : (isCutout ? cutoutSh : litSh));
+                    fresh = new Material(chosenSh);
                     fresh.name = orig.name + "_Desktop";
+                    Vector2 texScale = Vector2.one;
+                    Vector2 texOffset = Vector2.zero;
+                    try
+                    {
+                        if (orig.HasProperty("_MainTex"))
+                        {
+                            texScale = orig.GetTextureScale("_MainTex");
+                            texOffset = orig.GetTextureOffset("_MainTex");
+                        }
+                        else if (orig.HasProperty("_BaseMap"))
+                        {
+                            texScale = orig.GetTextureScale("_BaseMap");
+                            texOffset = orig.GetTextureOffset("_BaseMap");
+                        }
+                    }
+                    catch { }
+                    if (texScale.sqrMagnitude < 0.0001f) texScale = Vector2.one;
+
                     if (mainTex != null)
                     {
-                        if (fresh.HasProperty("_BaseMap")) fresh.SetTexture("_BaseMap", mainTex);
-                        if (fresh.HasProperty("_MainTex")) fresh.SetTexture("_MainTex", mainTex);
+                        if (fresh.HasProperty("_BaseMap"))
+                        {
+                            fresh.SetTexture("_BaseMap", mainTex);
+                            fresh.SetTextureScale("_BaseMap", texScale);
+                            fresh.SetTextureOffset("_BaseMap", texOffset);
+                        }
+                        if (fresh.HasProperty("_MainTex"))
+                        {
+                            fresh.SetTexture("_MainTex", mainTex);
+                            fresh.SetTextureScale("_MainTex", texScale);
+                            fresh.SetTextureOffset("_MainTex", texOffset);
+                        }
                     }
                     if (fresh.HasProperty("_BaseColor")) fresh.SetColor("_BaseColor", baseCol);
                     if (fresh.HasProperty("_Color")) fresh.SetColor("_Color", baseCol);
                     if (fresh.HasProperty("_Smoothness")) fresh.SetFloat("_Smoothness", 0.12f);
                     if (fresh.HasProperty("_SpecColor")) fresh.SetColor("_SpecColor", new Color(0.12f, 0.12f, 0.12f, 1f));
+
+                    if (orig.HasProperty("_Cull") && fresh.HasProperty("_Cull"))
+                        fresh.SetFloat("_Cull", orig.GetFloat("_Cull"));
 
                     if (isTransparent)
                     {
@@ -303,6 +306,18 @@ public partial class MysekaiViewer
                         if (fresh.HasProperty("_ZWrite")) fresh.SetFloat("_ZWrite", 0f);
                         fresh.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
                         fresh.renderQueue = (int)RenderQueue.Transparent;
+                    }
+                    else if (isCutout)
+                    {
+                        float cutoff = 0.45f;
+                        if (orig.HasProperty("_Cutoff"))
+                        {
+                            float c = orig.GetFloat("_Cutoff");
+                            if (c > 0.05f && c < 0.95f) cutoff = c;
+                        }
+                        if (fresh.HasProperty("_Cutoff")) fresh.SetFloat("_Cutoff", cutoff);
+                        if (fresh.HasProperty("_Cull")) fresh.SetFloat("_Cull", 0f);
+                        fresh.renderQueue = (int)RenderQueue.AlphaTest;
                     }
                     else
                     {
@@ -315,7 +330,11 @@ public partial class MysekaiViewer
                 mats[i] = fresh;
                 changed = true;
             }
-            if (changed)
+            if (disableRenderer)
+            {
+                rend.enabled = false;
+            }
+            else if (changed)
             {
                 rend.sharedMaterials = mats;
                 rend.shadowCastingMode = ShadowCastingMode.Off;
@@ -362,6 +381,29 @@ public partial class MysekaiViewer
         if (m.HasProperty("_Surface") && m.GetFloat("_Surface") >= 0.5f) return true;
         if (m.HasProperty("_Mode") && m.GetFloat("_Mode") >= 2.0f) return true;
         if (m.renderQueue >= 2900) return true;
+        return false;
+    }
+
+    private static bool IsCutoutMaterial(Material m, string lowerName)
+    {
+        if (m.IsKeywordEnabled("_USE_ALPHA_CLIP") || m.IsKeywordEnabled("_ALPHATEST_ON"))
+            return true;
+        // Serialized mobile shader keywords stay in shaderKeywords even when the mobile shader falls back to Hidden/InternalErrorShader
+        string[] kws = m.shaderKeywords;
+        if (kws != null)
+        {
+            for (int i = 0; i < kws.Length; i++)
+            {
+                if (kws[i] == "_USE_ALPHA_CLIP" || kws[i] == "_ALPHATEST_ON")
+                    return true;
+            }
+        }
+        if (m.HasProperty("_UseAlphaClip") && m.GetFloat("_UseAlphaClip") >= 0.5f)
+            return true;
+        if (m.renderQueue >= 2400 && m.renderQueue < 2700)
+            return true;
+        if (lowerName.EndsWith("_tree") || lowerName.Contains("_leaf") || lowerName.Contains("_foliage") || lowerName.Contains("_vine"))
+            return true;
         return false;
     }
 

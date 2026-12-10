@@ -2,7 +2,7 @@
 
 (() => {
   const S = window.Studio;
-  const { state, $, apiCall, setProgress } = S;
+  const { state, $, apiCall, setProgress, charThumbUrl, mysekaiFixtureThumbUrl } = S;
 
   const UNIT_SHORT = {
     light_sound: "L/n",
@@ -84,7 +84,7 @@
       btn.title = `${ch.name} · ${ch.unitLabel} (${ch.officialFurnitureCount || 0} official furniture)`;
       const showDot = ch.characterId >= 21 && ch.unit !== "piapro";
       const dotHtml = showDot ? `<span class="ms-char-unit-dot">${UNIT_SHORT[ch.unit] || ""}</span>` : "";
-      btn.innerHTML = `<img src="${ch.charThumbUrl}" loading="lazy" alt="" />${dotHtml}`;
+      btn.innerHTML = `<img src="${charThumbUrl(ch.characterId)}" loading="lazy" alt="" />${dotHtml}`;
       btn.addEventListener("click", () => selectChibi(ch.unitId));
       frag.appendChild(btn);
     }
@@ -135,9 +135,10 @@
         const bust = Date.now();
         for (const b of batch) {
           if (!ready.has(b.key)) continue;
+          const baseUrl = mysekaiFixtureThumbUrl(b.key);
           for (const img of b.imgs) {
             img.classList.remove("is-placeholder");
-            img.src = `/thumbs/mysekai_fixture/${b.key}.webp?v=${bust}`;
+            img.src = `${baseUrl}?v=${bust}`;
           }
         }
       }
@@ -209,10 +210,20 @@
         img.className = "ms-fixture-thumb" + (it.iconCached ? "" : " is-placeholder");
         img.loading = "lazy";
         img.alt = "";
-        if (it.iconUrl && it.iconCached) {
-          img.src = it.iconUrl;
-        } else if (it.iconKey && it.iconBundle) {
-          scheduleFixtureThumbHydration(it.iconKey, it.iconBundle, img);
+        if (it.iconKey && it.iconCached) {
+          img.src = mysekaiFixtureThumbUrl(it.iconKey);
+          img.addEventListener("error", () => {
+            if (img.dataset.retried === "1") return;
+            img.dataset.retried = "1";
+            img.classList.add("is-placeholder");
+            img.src = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E";
+            if (it.iconBundle) scheduleFixtureThumbHydration(it.iconKey, it.iconBundle, img);
+          });
+        } else {
+          img.src = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E";
+          if (it.iconKey && it.iconBundle) {
+            scheduleFixtureThumbHydration(it.iconKey, it.iconBundle, img);
+          }
         }
         thumbWrap.appendChild(img);
 
@@ -471,6 +482,14 @@
         ms.autoRotate = !ms.autoRotate;
         spinBtn.classList.toggle("active", ms.autoRotate);
         apiCall("mysekai_camera", { autoRotate: ms.autoRotate }).catch(() => {});
+      });
+    }
+
+    // Replay current furniture interaction or animation
+    const replayBtn = $("btnMsReplay");
+    if (replayBtn) {
+      replayBtn.addEventListener("click", () => {
+        apiCall("mysekai_replay").catch(() => {});
       });
     }
 

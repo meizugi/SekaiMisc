@@ -28,6 +28,7 @@ public partial class MysekaiViewer : MonoBehaviour
         public int ipcPort;
         public int unitId = 1;
         public int characterId = 1;
+        public bool isMale;
         public string name = "Hoshino Ichika";
         public string modelBundle;
         public string[] depBundles;
@@ -139,7 +140,10 @@ public partial class MysekaiViewer : MonoBehaviour
 
     // Active chibi state
     private int _currentUnitId;
+    private bool _currentIsMale;
     private string _currentIdleClip = "mov_cw_normal_idle001";
+    private MotionCommand _lastMotionCmd;
+    private TimelineAsset _syntheticTimeline;
     private GameObject _chibiRoot;
     private Animator _chibiAnimator;
     private readonly List<Material> _eyeMats = new List<Material>();
@@ -170,6 +174,7 @@ public partial class MysekaiViewer : MonoBehaviour
     private PlayableDirector _fixtureDirector;
     private readonly List<string> _fixtureBundleKeys = new List<string>();
     private bool _fixtureActive;
+    private bool _fixtureHasChibiTrack;
     private bool _fixtureLooping;
     private double _fixtureDuration;
     private float _fixtureHoldTimer;
@@ -275,6 +280,7 @@ public partial class MysekaiViewer : MonoBehaviour
             _chibiRoot.transform.localPosition = Vector3.zero;
             _chibiRoot.transform.localRotation = Quaternion.identity;
         }
+        UpdateSkirtPhysics();
     }
 
     private void OnDestroy()
@@ -427,6 +433,7 @@ public partial class MysekaiViewer : MonoBehaviour
 
         if (_chibiRoot != null)
         {
+            ClearSkirtSolver();
             Destroy(_chibiRoot);
             _chibiRoot = null;
             _chibiAnimator = null;
@@ -491,15 +498,23 @@ public partial class MysekaiViewer : MonoBehaviour
         DisableProblematicChibiComponents(_chibiRoot);
         RebindChibiMaterials(_chibiRoot);
 
-        _chibiAnimator = _chibiRoot.GetComponentInChildren<Animator>(true);
-        if (_chibiAnimator != null)
+        foreach (var anim in _chibiRoot.GetComponentsInChildren<Animator>(true))
         {
-            _chibiAnimator.applyRootMotion = false;
-            _chibiAnimator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
-            _chibiAnimator.enabled = true;
+            if (anim == null) continue;
+            // Clear baked prefab AnimatorController so it never overwrites PlayableGraph motions in Update/LateUpdate
+            anim.runtimeAnimatorController = null;
+            anim.applyRootMotion = false;
+            anim.cullingMode = AnimatorCullingMode.AlwaysAnimate;
+            anim.enabled = true;
         }
+        _chibiAnimator = _chibiRoot.GetComponentInChildren<Animator>(true);
+        BuildSkirtSolver(_chibiRoot);
 
         _currentUnitId = req.unitId;
+        _currentIsMale = req.isMale ||
+                         req.characterId == 11 || req.characterId == 12 ||
+                         req.characterId == 13 || req.characterId == 16 ||
+                         req.characterId == 23 || req.characterId == 26;
         _currentIdleClip = string.IsNullOrEmpty(req.idleMotion) ? "mov_cw_normal_idle001" : req.idleMotion;
 
         // Apply authentic default facial expression for this character unit
@@ -548,9 +563,12 @@ public partial class MysekaiViewer : MonoBehaviour
     private void PlayMotionFromCommand(MotionCommand cmd)
     {
         if (_chibiAnimator == null) return;
+        _lastMotionCmd = cmd;
 
         // Switching to any chibi motion immediately despawns active furniture!
         ClearActiveFixture(returnToIdle: false);
+        _chibiAnimator.runtimeAnimatorController = null;
+        _chibiAnimator.applyRootMotion = false;
 
         if (_chibiRoot != null)
         {
@@ -675,7 +693,7 @@ public partial class MysekaiViewer : MonoBehaviour
 
     private void UpdateMotionPlayback(float dt)
     {
-        if (_fixtureActive || !_motionGraph.IsValid() || _activeClip == null) return;
+        if ((_fixtureActive && _fixtureHasChibiTrack) || !_motionGraph.IsValid() || _activeClip == null) return;
 
         _clipElapsed += dt;
         if (_blendDuration > 0f)
@@ -688,6 +706,7 @@ public partial class MysekaiViewer : MonoBehaviour
         }
 
         float len = Mathf.Max(0.05f, _activeClip.length);
+        bool wrapped = false;
         if (_clipElapsed >= len - 0.04f)
         {
             if (_clipQueue.Count > 0)
@@ -699,407 +718,9 @@ public partial class MysekaiViewer : MonoBehaviour
             {
                 _clipElapsed %= len;
                 _curClipPlayable.SetTime(_clipElapsed);
+                wrapped = true;
             }
         }
-        _motionGraph.Evaluate(dt);
-    }
-
-    // =========================================================================
-    // Interactive Furniture Spawning, Timeline Sync & Automatic Despawning
-    // =========================================================================
-    private void PlayFixtureFromCommand(FixtureCommand cmd)
-    {
-        if (_chibiRoot == null || _chibiAnimator == null)
-            throw new Exception("No chibi loaded yet.");
-
-        ClearActiveFixture(returnToIdle: false);
-        DestroyMotionGraph();
-
-        // Load dependencies first (shared fixture textures / models)
-        if (cmd.depBundles != null)
-        {
-            foreach (string dep in cmd.depBundles)
-            {
-                if (string.IsNullOrEmpty(dep) || !File.Exists(dep)) continue;
-                string full = Path.GetFullPath(dep);
-                if (!_loadedBundles.ContainsKey(full))
-                {
-                    if (GetOrLoadBundle(full) != null)
-                        _fixtureBundleKeys.Add(full);
-                }
-            }
-        }
-
-        AssetBundle fixAb = GetOrLoadBundle(cmd.fixtureBundle);
-        AssetBundle tlAb = GetOrLoadBundle(cmd.timelineBundle);
-        if (fixAb == null) throw new Exception($"Failed to load fixture bundle: {cmd.fixtureBundle}");
-        if (tlAb == null) throw new Exception($"Failed to load timeline bundle: {cmd.timelineBundle}");
-
-        string fixKey = Path.GetFullPath(cmd.fixtureBundle);
-        string tlKey = Path.GetFullPath(cmd.timelineBundle);
-        if (!_fixtureBundleKeys.Contains(fixKey)) _fixtureBundleKeys.Add(fixKey);
-        if (!_fixtureBundleKeys.Contains(tlKey)) _fixtureBundleKeys.Add(tlKey);
-
-        // Load the actual Unity .prefab (which contains loc_startXXX anchors & Animator), NOT the raw .fbx mesh!
-        string fixPrefabPath = fixAb.GetAllAssetNames()
-            .FirstOrDefault(n => n.EndsWith(".prefab", StringComparison.OrdinalIgnoreCase));
-        GameObject fixPrefab = !string.IsNullOrEmpty(fixPrefabPath)
-            ? fixAb.LoadAsset<GameObject>(fixPrefabPath)
-            : null;
-        if (fixPrefab == null)
-        {
-            var fixPrefabs = fixAb.LoadAllAssets<GameObject>();
-            fixPrefab = fixPrefabs.FirstOrDefault(p => p != null && p.GetComponentInChildren<Renderer>(true) != null)
-                        ?? fixPrefabs.FirstOrDefault(p => p != null);
-        }
-        if (fixPrefab == null)
-            throw new Exception($"No prefab found in fixture bundle: {cmd.fixtureBundle}");
-
-        _fixtureRoot = Instantiate(fixPrefab, _stageRoot);
-        _fixtureRoot.name = $"Fixture_{cmd.fixtureName}";
-        _fixtureRoot.transform.localPosition = Vector3.zero;
-        _fixtureRoot.transform.localRotation = Quaternion.identity;
-        _fixtureRoot.transform.localScale = Vector3.one;
-
-        DisableProblematicChibiComponents(_fixtureRoot);
-        RebindFixtureMaterials(_fixtureRoot);
-
-        // Compute fixture bounds so camera & floor disc frame both furniture + chibi nicely
-        Bounds b = ComputeCombinedBounds(_fixtureRoot);
-        _fixtureAnchorRadius = Mathf.Clamp(Mathf.Max(b.extents.x, b.extents.z) + 0.45f, 0.75f, 2.8f);
-        UpdateFloorScale(_fixtureAnchorRadius * 1.9f);
-
-        // Locate the requested TimelineAsset (exact match, else best real TimelineAsset with non-null character clips)
-        var timelines = tlAb.LoadAllAssets<TimelineAsset>();
-        TimelineAsset chosen = null;
-        if (!string.IsNullOrEmpty(cmd.timelineName))
-        {
-            chosen = timelines.FirstOrDefault(t => t != null && string.Equals(t.name, cmd.timelineName, StringComparison.OrdinalIgnoreCase));
-        }
-        if (chosen == null && timelines.Length > 0)
-        {
-            chosen = PickBestFixtureTimeline(timelines);
-        }
-
-        // Reset chibi to fixture origin before resolving exact loc_startXXX action point
-        _chibiRoot.transform.localPosition = Vector3.zero;
-        _chibiRoot.transform.localRotation = Quaternion.identity;
-        _chibiAnimator.applyRootMotion = true;
-
-        if (chosen != null)
-        {
-            _fixtureDirector = _fixtureRoot.GetComponent<PlayableDirector>() ?? _fixtureRoot.AddComponent<PlayableDirector>();
-            _fixtureDirector.playableAsset = chosen;
-            _fixtureDirector.timeUpdateMode = DirectorUpdateMode.GameTime;
-            _fixtureDirector.extrapolationMode = DirectorWrapMode.Hold;
-
-            Animator fixAnim = _fixtureRoot.GetComponentInChildren<Animator>(true);
-            if (fixAnim != null) fixAnim.cullingMode = AnimatorCullingMode.AlwaysAnimate;
-
-            int boundChibiTracks = 0;
-            bool hasLoopTrack = false;
-            double maxAnimEnd = 0.0;
-            AnimationTrack primaryChibiTrack = null;
-            string detectedActionCode = null;
-
-            foreach (var track in chosen.GetOutputTracks())
-            {
-                if (track == null) continue;
-                string tn = track.name ?? "";
-                string typeName = track.GetType().Name;
-
-                if (typeName.IndexOf("LoopFlag", StringComparison.OrdinalIgnoreCase) >= 0)
-                    hasLoopTrack = true;
-
-                if (track is AnimationTrack animTrack)
-                {
-                    foreach (var clip in track.GetClips())
-                    {
-                        if (clip == null) continue;
-                        if (clip.end > maxAnimEnd) maxAnimEnd = clip.end;
-                        if (detectedActionCode == null && clip.asset is AnimationPlayableAsset apa && apa.clip != null)
-                        {
-                            string code = ExtractActionPointCode(apa.clip.name);
-                            if (!string.IsNullOrEmpty(code))
-                                detectedActionCode = code;
-                        }
-                    }
-                    if (tn.IndexOf("Fixture", StringComparison.OrdinalIgnoreCase) >= 0)
-                    {
-                        if (fixAnim != null) _fixtureDirector.SetGenericBinding(track, fixAnim);
-                    }
-                    else if (boundChibiTracks == 0 ||
-                             tn.IndexOf("Character", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                             tn == _currentUnitId.ToString())
-                    {
-                        if (boundChibiTracks == 0 || tn == _currentUnitId.ToString())
-                        {
-                            _fixtureDirector.SetGenericBinding(track, _chibiAnimator);
-                            primaryChibiTrack = animTrack;
-                            boundChibiTracks++;
-                        }
-                    }
-                }
-                else
-                {
-                    // Mute non-Animation custom tracks (Emoticon/SE/Camera) so stubbed tracks stay silent
-                    try { track.muted = true; } catch { }
-                }
-            }
-
-            // Place chibi & CharacterAnimator AnimationTrack at the fixture's exact loc_startXXX anchor point!
-            Transform startLoc = FindFixtureStartLoc(_fixtureRoot, detectedActionCode);
-            Vector3 anchorPos = startLoc != null ? startLoc.position : Vector3.zero;
-            Quaternion anchorRot = startLoc != null ? startLoc.rotation : Quaternion.identity;
-            _chibiRoot.transform.SetPositionAndRotation(anchorPos, anchorRot);
-            if (primaryChibiTrack != null)
-            {
-                primaryChibiTrack.trackOffset = TrackOffset.ApplyTransformOffsets;
-                primaryChibiTrack.position = anchorPos;
-                primaryChibiTrack.rotation = anchorRot;
-            }
-
-            double tlDur = 0.0;
-            try { tlDur = chosen.duration; } catch { }
-            _fixtureDuration = Math.Max(1.0, Math.Max(maxAnimEnd, tlDur));
-            _fixtureLooping = cmd.loop;
-            _fixtureHoldTimer = 0f;
-            _fixtureActive = true;
-
-            _fixtureDirector.time = 0.0;
-            _fixtureDirector.Play();
-            _fixtureDirector.Evaluate();
-
-            // Sample mid-clip pose briefly to discover which way the chibi faces on this fixture, then rewind cleanly to 0
-            double probeT = Math.Min(_fixtureDuration * 0.50, 3.6);
-            _fixtureDirector.time = probeT;
-            _fixtureDirector.Evaluate();
-            float faceYaw = DetectChibiFacingYaw();
-            _fixtureDirector.time = 0.0;
-            _fixtureDirector.Evaluate();
-
-            bool snapCam = !string.IsNullOrEmpty(_cfg?.capturePath);
-            FrameFixtureBounds(b, faceYaw, snapCam);
-
-            Debug.Log($"[MysekaiViewer] Playing fixture '{cmd.fixtureName}' timeline='{chosen.name}' dur={_fixtureDuration:F2}s chibiTracks={boundChibiTracks} startLoc={(startLoc != null ? startLoc.name : "origin")} pos={anchorPos} faceYaw={faceYaw:F1}");
-        }
-        else
-        {
-            // Fallback: some fixtures store act_*_S / act_*_L clips without a TimelineAsset
-            var actClips = tlAb.LoadAllAssets<AnimationClip>();
-            if (actClips.Length > 0)
-            {
-                _chibiAnimator.applyRootMotion = false;
-                _clipQueue.Clear();
-                foreach (var c in actClips.OrderBy(x => x.name))
-                    if (c != null) _clipQueue.Enqueue(c);
-                _loopActiveClip = false;
-                _fixtureActive = false;
-                PlayNextQueuedClip(0.12f);
-                Debug.Log($"[MysekaiViewer] Fixture '{cmd.fixtureName}' using {actClips.Length} AnimationClip fallback(s).");
-            }
-            FrameFixtureBounds(b, 180f, !string.IsNullOrEmpty(_cfg?.capturePath));
-        }
-    }
-
-    private static TimelineAsset PickBestFixtureTimeline(TimelineAsset[] timelines)
-    {
-        TimelineAsset best = null;
-        int bestScore = -1;
-        double bestDur = -1.0;
-
-        foreach (var tl in timelines)
-        {
-            if (tl == null) continue;
-            int realClipCount = 0;
-            double maxEnd = 0.0;
-            foreach (var track in tl.GetOutputTracks())
-            {
-                if (!(track is AnimationTrack)) continue;
-                string tn = track.name ?? "";
-                if (tn.IndexOf("Fixture", StringComparison.OrdinalIgnoreCase) >= 0) continue;
-                foreach (var clip in track.GetClips())
-                {
-                    if (clip == null) continue;
-                    if (clip.end > maxEnd) maxEnd = clip.end;
-                    if (clip.asset is AnimationPlayableAsset apa && apa.clip != null && !string.IsNullOrEmpty(apa.clip.name))
-                        realClipCount++;
-                }
-            }
-            int score = (realClipCount > 0 ? 100 : 0)
-                        + (tl.name.StartsWith("tl_", StringComparison.OrdinalIgnoreCase) ? 20 : 0)
-                        + (tl.name.IndexOf("loop", StringComparison.OrdinalIgnoreCase) >= 0 ? 10 : 0)
-                        + Math.Min(realClipCount, 10);
-            if (score > bestScore || (score == bestScore && maxEnd > bestDur))
-            {
-                bestScore = score;
-                bestDur = maxEnd;
-                best = tl;
-            }
-        }
-        return best ?? timelines[0];
-    }
-
-    private static string ExtractActionPointCode(string clipName)
-    {
-        if (string.IsNullOrEmpty(clipName)) return null;
-        // Match "..._013_S" / "..._011_L" / "..._013_E" -> "013" / "011"
-        string[] parts = clipName.Split('_');
-        for (int i = parts.Length - 1; i >= 0; i--)
-        {
-            string p = parts[i];
-            if (p.Length == 3 && char.IsDigit(p[0]) && char.IsDigit(p[1]) && char.IsDigit(p[2]))
-                return p;
-        }
-        return null;
-    }
-
-    private static Transform FindFixtureStartLoc(GameObject fixtureRoot, string actionCode)
-    {
-        if (fixtureRoot == null) return null;
-        var all = fixtureRoot.GetComponentsInChildren<Transform>(true);
-        if (!string.IsNullOrEmpty(actionCode))
-        {
-            string exact = "loc_start" + actionCode;
-            foreach (var t in all)
-            {
-                if (t != null && string.Equals(t.name, exact, StringComparison.OrdinalIgnoreCase))
-                    return t;
-            }
-            foreach (var t in all)
-            {
-                if (t != null && t.name.StartsWith(exact, StringComparison.OrdinalIgnoreCase))
-                    return t;
-            }
-        }
-        // Fallback priority: loc_start013 (front center) -> loc_start011 -> any loc_start*
-        foreach (string pref in new[] { "loc_start013", "loc_start011", "loc_start012", "loc_start014" })
-        {
-            foreach (var t in all)
-            {
-                if (t != null && string.Equals(t.name, pref, StringComparison.OrdinalIgnoreCase))
-                    return t;
-            }
-        }
-        foreach (var t in all)
-        {
-            if (t != null && t.name.StartsWith("loc_start", StringComparison.OrdinalIgnoreCase))
-                return t;
-        }
-        return null;
-    }
-
-    private float DetectChibiFacingYaw()
-    {
-        if (_chibiRoot == null) return 180f;
-        Vector3 fwd = _chibiAnimator != null ? _chibiAnimator.transform.forward : _chibiRoot.transform.forward;
-        // If root stayed unrotated, check head/neck/chest child orientation
-        if (fwd.sqrMagnitude < 0.01f) fwd = Vector3.forward;
-        if (Vector3.Dot(fwd, Vector3.forward) > 0.999f && _chibiAnimator != null)
-        {
-            var head = _chibiAnimator.GetBoneTransform(HumanBodyBones.Head) ?? _chibiAnimator.GetBoneTransform(HumanBodyBones.Chest);
-            if (head != null)
-            {
-                Vector3 hf = head.forward;
-                hf.y = 0f;
-                if (hf.sqrMagnitude > 0.01f) fwd = hf.normalized;
-            }
-        }
-        fwd.y = 0f;
-        if (fwd.sqrMagnitude < 0.001f) return 180f;
-        fwd.Normalize();
-        return Mathf.Atan2(fwd.x, fwd.z) * Mathf.Rad2Deg + 180f;
-    }
-
-    private void UpdateFixturePlayback(float dt)
-    {
-        if (!_fixtureActive || _fixtureDirector == null) return;
-
-        if (_fixtureDirector.time >= _fixtureDuration - 0.02)
-        {
-            if (_fixtureLooping)
-            {
-                _fixtureDirector.time = 0.0;
-                _fixtureDirector.Evaluate();
-                return;
-            }
-            _fixtureHoldTimer += dt;
-            if (_fixtureHoldTimer >= 0.45f)
-            {
-                Debug.Log("[MysekaiViewer] Fixture interaction finished — automatically despawning furniture and returning to Idle.");
-                ClearActiveFixture(returnToIdle: true);
-            }
-        }
-    }
-
-    private void ClearActiveFixture(bool returnToIdle)
-    {
-        bool hadFixture = _fixtureRoot != null || _fixtureActive;
-        _fixtureActive = false;
-        _fixtureHoldTimer = 0f;
-
-        if (_fixtureDirector != null)
-        {
-            try { _fixtureDirector.Stop(); } catch { }
-            _fixtureDirector = null;
-        }
-        if (_fixtureRoot != null)
-        {
-            Destroy(_fixtureRoot);
-            _fixtureRoot = null;
-        }
-        foreach (string key in _fixtureBundleKeys)
-        {
-            if (_loadedBundles.TryGetValue(key, out var ab) && ab != null)
-            {
-                try { ab.Unload(true); } catch { }
-            }
-            _loadedBundles.Remove(key);
-        }
-        _fixtureBundleKeys.Clear();
-
-        if (_chibiAnimator != null)
-            _chibiAnimator.applyRootMotion = false;
-        if (_chibiRoot != null)
-        {
-            _chibiRoot.transform.localPosition = Vector3.zero;
-            _chibiRoot.transform.localRotation = Quaternion.identity;
-        }
-        UpdateFloorScale(0.95f);
-
-        if (hadFixture && returnToIdle && _chibiAnimator != null)
-        {
-            string defEye = "normal";
-            string defMouth = "smile01";
-            if (_defaultFacialByUnit.TryGetValue(_currentUnitId, out var df))
-            {
-                defEye = df.eye;
-                defMouth = df.mouth;
-            }
-            PlayMotionFromCommand(new MotionCommand
-            {
-                clipBase = _currentIdleClip,
-                eyePreset = defEye,
-                mouthPreset = defMouth,
-                loop = true,
-            });
-            ApplyCameraPreset("front", immediate: false);
-        }
-    }
-
-    private static Bounds ComputeCombinedBounds(GameObject root)
-    {
-        var rends = root.GetComponentsInChildren<Renderer>(true);
-        Bounds b = new Bounds(new Vector3(0f, 0.45f, 0f), new Vector3(0.9f, 0.9f, 0.9f));
-        bool init = false;
-        foreach (var r in rends)
-        {
-            if (r == null || !r.enabled) continue;
-            string n = r.gameObject.name.ToLowerInvariant();
-            if (n.Contains("shadow") || n.Contains("collider")) continue;
-            if (!init) { b = r.bounds; init = true; }
-            else b.Encapsulate(r.bounds);
-        }
-        return b;
+        _motionGraph.Evaluate(wrapped ? 0f : dt);
     }
 }

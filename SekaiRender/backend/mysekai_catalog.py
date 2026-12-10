@@ -234,6 +234,17 @@ class MysekaiCatalog:
             if not tl_name:
                 continue
 
+            # If the master DB points to a shared timeline owned by another base fixture
+            # (e.g. mdl_ext0033_fixture_chair1 -> tl_ext0001_fixture_chair1_w_f in mdl_ext0001_fixture_chair1,
+            # or mdl_env0007_fixture_mic1 -> tl_ext0014_fixture_mic1_w in mdl_ext0014_fixture_mic1),
+            # resolve the exact timeline bundle that actually contains that .playable asset!
+            m_tl_owner = re.match(r"^tl_([a-z0-9]+_fixture_[a-z0-9]+)_", tl_name, re.IGNORECASE)
+            if m_tl_owner:
+                owner_ab = f"mdl_{m_tl_owner.group(1)}"
+                owner_tl_bundle = f"mysekai/fixture_timeline/{owner_ab}"
+                if owner_ab.lower() != ab.lower() and owner_tl_bundle in sizes:
+                    tl_bundle = owner_tl_bundle
+
             icon_key, icon_bundle = _resolve_fixture_icon(ab)
             item_key = (fid, tl_name)
             if item_key not in seen_all:
@@ -328,16 +339,33 @@ class MysekaiCatalog:
         if alone_p.is_file():
             try:
                 env = UnityPy.load(str(alone_p))
+                # First pass: parse defines.lua Motions table (e.g. w_other_utouto_01 -> mov_cw_normal_dozing001)
+                lua_motion_map: dict[str, str] = {}
+                raw_scripts: list[tuple[int, str]] = []
                 for obj in env.objects:
                     if obj.type.name != "TextAsset":
                         continue
                     ta = obj.read()
-                    m = re.match(r"^character_alone_action_(\d+)", ta.m_Name or "")
-                    if not m:
-                        continue
-                    uid = int(m.group(1))
+                    name = str(ta.m_Name or "")
                     txt = ta.m_Script if isinstance(ta.m_Script, str) else ta.m_Script.decode("utf-8", errors="ignore")
-                    self._solo_lua_by_unit[uid] = _extract_lua_solo_actions(txt)
+                    if name == "defines.lua":
+                        m_blk = re.search(r"Motions\s*=\s*\{(.*?)\}", txt, re.S)
+                        if m_blk:
+                            for k, v in re.findall(r'([A-Za-z0-9_]+)\s*=\s*"([^"]+)"', m_blk.group(1)):
+                                lua_motion_map[k] = v
+                    else:
+                        m = re.match(r"^character_alone_action_(\d+)", name)
+                        if m:
+                            raw_scripts.append((int(m.group(1)), txt))
+
+                for uid, txt in raw_scripts:
+                    actions = _extract_lua_solo_actions(txt)
+                    for act in actions:
+                        raw_key = act["clipBase"]
+                        resolved = lua_motion_map.get(raw_key, raw_key)
+                        act["clipBase"] = resolved
+                        act["label"] = _pretty_motion_label(resolved)
+                    self._solo_lua_by_unit[uid] = actions
             except Exception:
                 pass
 
@@ -439,12 +467,23 @@ class MysekaiCatalog:
             },
         ]
 
-        # 2. Per-character Solo Actions (from Lua) + Common Emotes
+        # 2. Per-character Solo Actions (from Lua, resolved via defines.lua) + gender-matched Common Emotes
+        cid = int(ch.get("characterId") or 0)
+        is_male = cid in {11, 12, 13, 16, 23, 26}
+        gender_prefix = "mov_cm_" if is_male else "mov_cw_"
+        char_exclusive_prefix = f"mov_u{100 + cid}_"
+        known_bases = {em["clipBase"] for em in self._common_emotes} if self._common_emotes else set()
+
         solo_items: list[dict[str, Any]] = []
         seen_solo: set[str] = set()
         for act in self._solo_lua_by_unit.get(ch["unitId"], []):
             cb = act["clipBase"]
             if cb in seen_solo:
+                continue
+            # Skip idle clips already in Idle & Move tab, and skip unresolvable Lua keys if motion bundle is scanned
+            if "_idle" in cb.lower():
+                continue
+            if known_bases and cb not in known_bases:
                 continue
             seen_solo.add(cb)
             solo_items.append({
@@ -457,6 +496,14 @@ class MysekaiCatalog:
                 "mouthPreset": act["mouthPreset"],
                 "isOfficial": True,
             })
+
+        filtered_emotes = [
+            em for em in self._common_emotes
+            if em["clipBase"].startswith(gender_prefix)
+            or em["clipBase"].startswith(char_exclusive_prefix)
+        ]
+        if not filtered_emotes:
+            filtered_emotes = self._common_emotes
 
         # 3. Furniture Interactions (Option A: official for this character by default, or all when show_all_furniture=True)
         official_list = self._official_furniture_by_unit.get(ch["unitId"], [])
@@ -478,7 +525,7 @@ class MysekaiCatalog:
             "chibi": ch,
             "basicMotions": basic_motions,
             "soloMotions": solo_items,
-            "emoteMotions": self._common_emotes,
+            "emoteMotions": filtered_emotes,
             "furnitureInteractions": furniture_items,
             "officialFurnitureCount": len(official_list),
             "totalFurnitureCount": len(self._all_furniture_actions),

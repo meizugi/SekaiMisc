@@ -7,11 +7,18 @@ from typing import Any, Callable
 
 from .abcache_index import AbcacheIndex, scan_local_bundles
 from .downloader import download_bundles
-from .master_db import ensure_master_db, ensure_story_master_db, ensure_vl_master_db
+from .master_db import (
+    ensure_master_db,
+    ensure_mysekai_master_db,
+    ensure_story_master_db,
+    ensure_vl_master_db,
+)
 
 _SHARED_SHADERS = ("shader/",)
 _SHARED_CHARS = (
     "live_pv/model/characterv2/",
+    "live_pv/model/character/head_optional/",
+    "live_pv/model/character/color_variation/",
     "live_pv/model/another_character/",
     "live_pv/model/character_settings/",
     "character/character_select_small",
@@ -79,16 +86,33 @@ STUDIO_SPECS: list[dict[str, Any]] = [
     {
         "key": "costume",
         "label": "3D Costume Viewer",
-        "desc": "All 26 characters' V2 bodies, accessories, hairstyles, eye presets, and wardrobe pose animations.",
+        "desc": "All 26 characters' bodies, V1 & V2 accessories, hairstyles, eye presets, and wardrobe pose animations.",
         "prefixes": (
             *_SHARED_SHADERS,
             "live_pv/model/characterv2/",
+            "live_pv/model/character/head_optional/",
+            "live_pv/model/character/color_variation/",
             "live_pv/model/character_settings/",
             "character/motion/costume_setting/",
             "character/character_select_small",
             "thumbnail/costume",
         ),
         "master": ("base",),
+    },
+    {
+        "key": "mysekai",
+        "label": "MySEKAI Chibi Viewer",
+        "desc": "All 31 SD chibi models, idle/move/emote motions, facial presets, and 204 interactive furniture models & timelines.",
+        "prefixes": (
+            "mysekai/character/",
+            "mysekai/character_motion",
+            "mysekai/character_alone_action",
+            "mysekai/character_settings",
+            "mysekai/fixture/",
+            "mysekai/fixture_timeline/",
+            "mysekai/thumbnail/fixture/",
+        ),
+        "master": ("base", "mysekai"),
     },
     {
         "key": "vl",
@@ -182,7 +206,7 @@ def compute_bulk_download_summary(abcache: AbcacheIndex) -> dict[str, Any]:
     all_entry = _entry(
         "all",
         "Everything (100% Offline)",
-        "Deduplicated union of all 5 studios + master databases. Shared costumes, stages & audio are downloaded once.",
+        "Deduplicated union of all 6 studios + master databases. Shared costumes, stages & audio are downloaded once.",
         sorted(union_set),
     )
 
@@ -204,8 +228,8 @@ def download_studio_assets(
     if key != "all" and key not in _SPEC_BY_KEY:
         return {"ok": False, "error": f"Unknown studio key: {studio_key}"}
 
-    label = "All 5 Studios" if key == "all" else _SPEC_BY_KEY[key]["label"]
-    masters = {"base", "story", "vl"} if key == "all" else set(_SPEC_BY_KEY[key].get("master") or ())
+    label = "All 6 Studios" if key == "all" else _SPEC_BY_KEY[key]["label"]
+    masters = {"base", "story", "vl", "mysekai"} if key == "all" else set(_SPEC_BY_KEY[key].get("master") or ())
 
     if on_progress:
         on_progress({"stage": "bulk", "percent": 2, "message": f"Syncing master databases for {label}..."})
@@ -215,6 +239,8 @@ def download_studio_assets(
         ensure_story_master_db(force=False)
     if "vl" in masters:
         ensure_vl_master_db(force=False)
+    if "mysekai" in masters:
+        ensure_mysekai_master_db(force=False)
 
     if cancel_event is not None and cancel_event.is_set():
         return {"ok": False, "cancelled": True, "error": "Download cancelled by user."}

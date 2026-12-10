@@ -7,7 +7,6 @@ import ctypes.wintypes as wt
 import json
 import os
 import re
-import socket
 import subprocess
 import threading
 import time
@@ -24,108 +23,37 @@ from .config import (
 )
 from .downloader import download_bundles
 from .mv_catalog import BASE_SHADER_BUNDLES
+from .win32_dock import (
+    GWL_EXSTYLE as _GWL_EXSTYLE,
+    GWL_STYLE as _GWL_STYLE,
+    GWLP_HWNDPARENT as _GWLP_HWNDPARENT,
+    HWND_TOP as _HWND_TOP,
+    SW_HIDE as _SW_HIDE,
+    SW_RESTORE as _SW_RESTORE,
+    SW_SHOW as _SW_SHOW,
+    SWP_FRAMECHANGED as _SWP_FRAMECHANGED,
+    SWP_HIDEWINDOW as _SWP_HIDEWINDOW,
+    SWP_NOACTIVATE as _SWP_NOACTIVATE,
+    SWP_NOZORDER as _SWP_NOZORDER,
+    SWP_SHOWWINDOW as _SWP_SHOWWINDOW,
+    USER32 as _USER32,
+    WS_CAPTION as _WS_CAPTION,
+    WS_EX_APPWINDOW as _WS_EX_APPWINDOW,
+    WS_EX_TOOLWINDOW as _WS_EX_TOOLWINDOW,
+    WS_MAXIMIZEBOX as _WS_MAXIMIZEBOX,
+    WS_MINIMIZEBOX as _WS_MINIMIZEBOX,
+    WS_OVERLAPPEDWINDOW as _WS_OVERLAPPEDWINDOW,
+    WS_POPUP as _WS_POPUP,
+    WS_SYSMENU as _WS_SYSMENU,
+    WS_THICKFRAME as _WS_THICKFRAME,
+    find_window_by_pid as _find_window_by_pid,
+    get_pywebview_hwnd as _get_pywebview_hwnd,
+    pick_free_port as _pick_free_port,
+    start_dock_sync_thread,
+)
 
 ProgressCallback = Callable[[dict[str, Any]], None]
 COSTUME_CONFIG_PATH = DATA_DIR / "costume_config.json"
-
-# Win32 window styling constants for pixel-exact docked borderless viewport
-_GWL_STYLE = -16
-_GWL_EXSTYLE = -20
-_GWLP_HWNDPARENT = -8
-_WS_CAPTION = 0x00C00000
-_WS_THICKFRAME = 0x00040000
-_WS_MINIMIZEBOX = 0x00020000
-_WS_MAXIMIZEBOX = 0x00010000
-_WS_SYSMENU = 0x00080000
-_WS_POPUP = 0x80000000
-_WS_OVERLAPPEDWINDOW = 0x00CF0000
-_WS_EX_APPWINDOW = 0x00040000
-_WS_EX_TOOLWINDOW = 0x00000080
-_SWP_NOACTIVATE = 0x0010
-_SWP_FRAMECHANGED = 0x0020
-_SWP_SHOWWINDOW = 0x0040
-_SWP_HIDEWINDOW = 0x0080
-_SWP_NOZORDER = 0x0004
-_SWP_NOMOVE = 0x0002
-_SWP_NOSIZE = 0x0001
-_HWND_TOP = 0
-_SW_HIDE = 0
-_SW_SHOW = 5
-_SW_RESTORE = 9
-
-if os.name == "nt":
-    _LRESULT = ctypes.c_ssize_t
-    _USER32 = ctypes.WinDLL("user32", use_last_error=True)
-    _USER32.GetWindowLongPtrW.argtypes = [wt.HWND, ctypes.c_int]
-    _USER32.GetWindowLongPtrW.restype = _LRESULT
-    _USER32.SetWindowLongPtrW.argtypes = [wt.HWND, ctypes.c_int, _LRESULT]
-    _USER32.SetWindowLongPtrW.restype = _LRESULT
-    _USER32.SetWindowPos.argtypes = [wt.HWND, wt.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.UINT]
-    _USER32.SetWindowPos.restype = wt.BOOL
-    _USER32.ShowWindow.argtypes = [wt.HWND, ctypes.c_int]
-    _USER32.ShowWindow.restype = wt.BOOL
-    _USER32.SetForegroundWindow.argtypes = [wt.HWND]
-    _USER32.SetForegroundWindow.restype = wt.BOOL
-    _USER32.IsIconic.argtypes = [wt.HWND]
-    _USER32.IsIconic.restype = wt.BOOL
-    _USER32.IsWindow.argtypes = [wt.HWND]
-    _USER32.IsWindow.restype = wt.BOOL
-    _USER32.ClientToScreen.argtypes = [wt.HWND, ctypes.POINTER(wt.POINT)]
-    _USER32.ClientToScreen.restype = wt.BOOL
-    _USER32.GetWindowRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
-    _USER32.GetWindowRect.restype = wt.BOOL
-    _USER32.SetWindowTextW.argtypes = [wt.HWND, wt.LPCWSTR]
-    _USER32.SetWindowTextW.restype = wt.BOOL
-    _USER32.FindWindowW.argtypes = [wt.LPCWSTR, wt.LPCWSTR]
-    _USER32.FindWindowW.restype = wt.HWND
-    _USER32.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
-    _USER32.GetWindowThreadProcessId.restype = wt.DWORD
-    _USER32.GetClassNameW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
-    _USER32.GetClassNameW.restype = ctypes.c_int
-else:
-    _USER32 = None
-
-
-def _pick_free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return int(s.getsockname()[1])
-
-
-def _find_window_by_pid(pid: int) -> int:
-    if os.name != "nt" or _USER32 is None or pid <= 0:
-        return 0
-    found: list[int] = []
-
-    @ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
-    def _cb(hwnd: int, _lparam: int) -> bool:
-        proc_id = wt.DWORD(0)
-        _USER32.GetWindowThreadProcessId(hwnd, ctypes.byref(proc_id))
-        if proc_id.value == pid and _USER32.IsWindow(hwnd):
-            cls_buf = ctypes.create_unicode_buffer(128)
-            _USER32.GetClassNameW(hwnd, cls_buf, 128)
-            if cls_buf.value == "UnityWndClass":
-                found.append(int(hwnd))
-                return False
-        return True
-
-    _USER32.EnumWindows(_cb, 0)
-    return found[0] if found else 0
-
-
-def _get_pywebview_hwnd(window: Any) -> int:
-    if os.name != "nt" or _USER32 is None or window is None:
-        return 0
-    try:
-        native = getattr(window, "native", None)
-        if native is not None and hasattr(native, "Handle"):
-            return int(native.Handle.ToInt64())
-    except Exception:
-        pass
-    try:
-        return int(_USER32.FindWindowW(None, "SekaiRender") or 0)
-    except Exception:
-        return 0
 
 
 def _safe_filename(text: str) -> str:
@@ -549,33 +477,17 @@ class CostumeViewerController:
     def _start_sync_watcher_unlocked(self) -> None:
         if self._sync_thread is not None and self._sync_thread.is_alive():
             return
-        self._sync_stop.clear()
-
-        def _loop() -> None:
-            last_iconic = False
-            while not self._sync_stop.wait(0.06):
-                with self._lock:
-                    if not self.is_running():
-                        break
-                    if _USER32 is None:
-                        continue
-                    parent_hwnd = _get_pywebview_hwnd(self._window_ref)
-                    if self._window_ref is not None and (not parent_hwnd or not _USER32.IsWindow(parent_hwnd)):
-                        # Host window was destroyed — terminate child Unity player immediately so it never stays stuck
-                        self._terminate_unlocked()
-                        break
-                    if not self._docked or not parent_hwnd:
-                        continue
-                    iconic = bool(_USER32.IsIconic(parent_hwnd))
-                    pt = wt.POINT(0, 0)
-                    _USER32.ClientToScreen(parent_hwnd, ctypes.byref(pt))
-                    origin = (int(pt.x), int(pt.y))
-                    if iconic != last_iconic or origin != self._last_parent_origin:
-                        last_iconic = iconic
-                        self._apply_window_placement_unlocked()
-
-        self._sync_thread = threading.Thread(target=_loop, name="costume-dock-sync", daemon=True)
-        self._sync_thread.start()
+        self._sync_thread = start_dock_sync_thread(
+            name="costume-dock-sync",
+            lock=self._lock,
+            stop_event=self._sync_stop,
+            is_running=self.is_running,
+            get_window_ref=lambda: self._window_ref,
+            is_docked=lambda: self._docked,
+            get_last_origin=lambda: self._last_parent_origin,
+            on_reposition=self._apply_window_placement_unlocked,
+            on_parent_closed=self._terminate_unlocked,
+        )
 
     def _terminate_unlocked(self) -> None:
         self._sync_stop.set()

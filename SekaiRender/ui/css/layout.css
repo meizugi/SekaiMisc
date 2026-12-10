@@ -10,10 +10,10 @@
   height: 58px;
   flex-shrink: 0;
   display: grid;
-  grid-template-columns: auto 1fr auto;
+  grid-template-columns: auto minmax(120px, 1fr) auto;
   align-items: center;
-  gap: 16px;
-  padding: 0 16px;
+  gap: 12px;
+  padding: 0 14px;
   background: var(--surface);
   border-bottom: 1px solid var(--line);
 }
@@ -21,8 +21,9 @@
 .brand {
   display: flex;
   align-items: center;
-  gap: 11px;
+  gap: 10px;
   min-width: 0;
+  flex-shrink: 0;
 }
 
 .sekai-prism {
@@ -46,12 +47,14 @@
   font-size: 14px;
   letter-spacing: 0.06em;
   line-height: 1.1;
+  white-space: nowrap;
 }
 
 .brand-meta {
   display: flex;
   align-items: center;
   gap: 6px;
+  white-space: nowrap;
 }
 
 .meta-chip {
@@ -72,8 +75,10 @@
   flex-direction: column;
   gap: 5px;
   max-width: 460px;
+  min-width: 0;
   width: 100%;
   justify-self: center;
+  overflow: hidden;
 }
 
 .status-row {
@@ -116,6 +121,13 @@
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-shrink: 0;
+}
+
+@media (max-width: 1320px) {
+  .brand-copy {
+    display: none;
+  }
 }
 
 /* Main 2-Pane Cast & Export Cockpit (after selecting a song) */

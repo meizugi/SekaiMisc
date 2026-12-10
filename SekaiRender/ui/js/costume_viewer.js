@@ -2,7 +2,7 @@
 
 (() => {
   const S = window.Studio;
-  const { state, $, apiCall, setProgress, charThumbUrl, costumeThumbUrl } = S;
+  const { state, $, apiCall, setProgress, charThumbUrl, costumeThumbUrl, groupCostumeItems, collectMatchingSetParts } = S;
 
   const cv = {
     initialized: false,
@@ -41,7 +41,7 @@
   };
 
   function isAnyBlockingModalOpen() {
-    for (const id of ["modePickerModal", "settingsModal", "updateModal", "downloadModal", "presetModal", "costumeModal"]) {
+    for (const id of ["modePickerModal", "settingsModal", "updateModal", "downloadModal", "presetModal", "costumeModal", "bulkDownloadModal"]) {
       const el = $(id);
       if (el && !el.classList.contains("hidden")) return true;
     }
@@ -109,30 +109,7 @@
   }
 
   function groupItems(rawItems, localOnly, query) {
-    const q = (query || "").trim().toLowerCase();
-    const groups = [];
-    const byKey = new Map();
-    for (const it of rawItems || []) {
-      if (localOnly && !it.downloaded) continue;
-      if (q) {
-        const hay = `${it.name || ""} ${it.assetName || ""} ${it.colorName || ""}`.toLowerCase();
-        if (!hay.includes(q)) continue;
-      }
-      const key = it.groupKey || it.assetName || "__none__";
-      let g = byKey.get(key);
-      if (!g) {
-        g = { key, assetName: it.assetName || "", baseName: it.name || it.assetName || "None", variants: [] };
-        byKey.set(key, g);
-        groups.push(g);
-      }
-      g.variants.push(it);
-    }
-    for (const g of groups) {
-      if (g.variants.length > 1) {
-        g.variants.sort((a, b) => (a.colorId || 1) - (b.colorId || 1));
-      }
-    }
-    return groups;
+    return groupCostumeItems(rawItems, localOnly, query);
   }
 
   function scheduleThumbHydration(thumbName, imgEl) {
@@ -208,47 +185,8 @@
     return false;
   }
 
-  function pickColorPreferred(items, prefColorId) {
-    if (!items || items.length === 0) return null;
-    return (
-      items.find((x) => (x.colorId || 1) === (prefColorId || 1)) ||
-      items.find((x) => (x.colorId || 1) === 1) ||
-      items[0]
-    );
-  }
-
   function collectCvMatchingSet(groupId, prefColorId) {
-    const src = cv.catalog;
-    if (!src || !groupId) return [];
-    const parts = [];
-
-    const bodies = (src.body || []).filter((x) => Number(x.groupId || 0) === groupId);
-    const bodyPick = pickColorPreferred(bodies, prefColorId);
-    if (bodyPick) parts.push({ tab: "body", label: "Body", item: bodyPick });
-
-    const headsByKey = new Map();
-    for (const h of src.head || []) {
-      if (Number(h.groupId || 0) !== groupId || !h.assetName) continue;
-      const gkey = h.groupKey || h.assetName;
-      if (!headsByKey.has(gkey)) headsByKey.set(gkey, []);
-      headsByKey.get(gkey).push(h);
-    }
-    let accIdx = 0;
-    for (const list of headsByKey.values()) {
-      const pick = pickColorPreferred(list, prefColorId);
-      if (pick) {
-        accIdx++;
-        parts.push({
-          tab: "head",
-          label: headsByKey.size > 1 ? `Acc ${accIdx}` : "Accessory",
-          item: pick,
-        });
-      }
-    }
-
-    const hairs = (src.hair || []).filter((x) => Number(x.groupId || 0) === groupId);
-    if (hairs.length > 0) parts.push({ tab: "hair", label: "Hairstyle", item: hairs[0] });
-    return parts;
+    return collectMatchingSetParts(cv.catalog, groupId, prefColorId);
   }
 
   function resolveInitialCvSetAnchor() {
@@ -791,7 +729,7 @@
     const modalObs = new MutationObserver(() => {
       if (state.appMode === "costume") syncViewportVisibility(false);
     });
-    for (const id of ["modePickerModal", "settingsModal", "updateModal", "downloadModal", "presetModal", "costumeModal"]) {
+    for (const id of ["modePickerModal", "settingsModal", "updateModal", "downloadModal", "presetModal", "costumeModal", "bulkDownloadModal"]) {
       const el = $(id);
       if (el) modalObs.observe(el, { attributes: true, attributeFilter: ["class"] });
     }
@@ -800,6 +738,5 @@
   S.wireCostumeViewer = wireCostumeViewer;
   S.enterCostumeMode = enterCostumeMode;
   S.leaveCostumeMode = leaveCostumeMode;
-  S.syncCostumeViewport = syncViewportVisibility;
   S.launchCostumeLive = () => pushOutfitToUnity(true);
 })();

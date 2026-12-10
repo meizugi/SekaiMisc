@@ -363,17 +363,18 @@ def _install_viewer_scripts(unity_src: Path, assets: Path, dry_run: bool) -> Non
     if not unity_src.is_dir():
         return
     expected_rels: set[str] = set()
-    for src in sorted(unity_src.rglob("*.cs")):
-        rel = src.relative_to(unity_src)
-        expected_rels.add(rel.as_posix().lower())
-        dst = assets / rel
-        print(f"  [copy] {rel.as_posix()} -> {dst}")
-        if not dry_run:
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src, dst)
+    for ext in ("*.cs", "*.shader"):
+        for src in sorted(unity_src.rglob(ext)):
+            rel = src.relative_to(unity_src)
+            expected_rels.add(rel.as_posix().lower())
+            dst = assets / rel
+            print(f"  [copy] {rel.as_posix()} -> {dst}")
+            if not dry_run:
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dst)
 
     # Remove stale top-level viewer partials (e.g. after splitting a god file)
-    viewer_prefixes = ("CostumeViewer", "VirtualLiveViewer", "MvViewer", "GachaViewer", "StoryViewer")
+    viewer_prefixes = ("CostumeViewer", "VirtualLiveViewer", "MvViewer", "GachaViewer", "StoryViewer", "MysekaiViewer")
     for existing in sorted(assets.glob("*.cs")):
         if existing.name.startswith(viewer_prefixes) and existing.name.lower() not in expected_rels:
             print(f"  [remove] stale viewer script: {existing.name}")

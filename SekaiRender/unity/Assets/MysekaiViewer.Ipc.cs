@@ -169,6 +169,7 @@ public partial class MysekaiViewer
                 _cam.backgroundColor = new Color(0f, 0f, 0f, 0f);
                 if (_floorDisc != null) _floorDisc.SetActive(false);
             }
+            UpdateSkirtPhysics();
             _cam.targetTexture = rt;
             _cam.Render();
 
@@ -291,6 +292,10 @@ public partial class MysekaiViewer
                 if (cmd != null)
                     _mainQueue.Enqueue(() => ApplyBackdrop(cmd.backdrop));
             }
+            else if (path == "/replay")
+            {
+                RunSyncOnMain(() => ReplayCurrentAction(), ref status, ref respJson);
+            }
             else if (path == "/screenshot")
             {
                 var cmd = JsonUtility.FromJson<SnapshotCommand>(body);
@@ -347,9 +352,5 @@ public partial class MysekaiViewer
         }
     }
 
-    private static string EscapeJson(string s)
-    {
-        if (string.IsNullOrEmpty(s)) return "";
-        return s.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", "").Replace("\n", " ");
-    }
+    private static string EscapeJson(string s) => SekaiViewerUtils.EscapeJson(s);
 }

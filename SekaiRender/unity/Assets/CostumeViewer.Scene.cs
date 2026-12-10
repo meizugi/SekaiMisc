@@ -129,7 +129,7 @@ public partial class CostumeViewer
         _floorDisc.transform.localScale = new Vector3(0.92f, 0.92f, 1f);
         _floorDisc.layer = LayerID.LiveMV;
 
-        var discTex = BuildSoftDiscTexture(128);
+        var discTex = SekaiViewerUtils.BuildSoftDiscTexture(128);
         Shader discShader = Shader.Find("Sprites/Default") ?? Shader.Find("Unlit/Transparent");
         _floorMat = new Material(discShader)
         {
@@ -140,28 +140,6 @@ public partial class CostumeViewer
         floorMr.sharedMaterial = _floorMat;
         floorMr.shadowCastingMode = ShadowCastingMode.Off;
         floorMr.receiveShadows = false;
-    }
-
-    private static Texture2D BuildSoftDiscTexture(int size)
-    {
-        var tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
-        tex.wrapMode = TextureWrapMode.Clamp;
-        float half = size * 0.5f;
-        var pixels = new Color32[size * size];
-        for (int y = 0; y < size; y++)
-        {
-            float dy = (y + 0.5f - half) / half;
-            for (int x = 0; x < size; x++)
-            {
-                float dx = (x + 0.5f - half) / half;
-                float r = Mathf.Sqrt(dx * dx + dy * dy);
-                float a = Mathf.Clamp01(1f - Mathf.SmoothStep(0.18f, 0.98f, r));
-                pixels[y * size + x] = new Color32(255, 255, 255, (byte)Mathf.RoundToInt(a * a * 255f));
-            }
-        }
-        tex.SetPixels32(pixels);
-        tex.Apply(false, true);
-        return tex;
     }
 
     private void ApplyBackdrop(string name)

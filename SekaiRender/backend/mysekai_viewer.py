@@ -14,29 +14,31 @@ from typing import Any, Callable
 
 from .bundle_retarget import WIN64_BUNDLES_DIR, ensure_win64_bundles
 from .config import BUNDLES_DIR, DATA_DIR, ensure_dirs, find_standalone_player
-from .costume_viewer import (
-    _GWL_EXSTYLE,
-    _GWL_STYLE,
-    _GWLP_HWNDPARENT,
-    _HWND_TOP,
-    _SW_HIDE,
-    _SW_SHOW,
-    _SWP_FRAMECHANGED,
-    _SWP_HIDEWINDOW,
-    _SWP_NOACTIVATE,
-    _SWP_SHOWWINDOW,
-    _USER32,
-    _WS_CAPTION,
-    _WS_EX_APPWINDOW,
-    _WS_EX_TOOLWINDOW,
-    _WS_MAXIMIZEBOX,
-    _WS_MINIMIZEBOX,
-    _WS_POPUP,
-    _WS_SYSMENU,
-    _WS_THICKFRAME,
-    _find_window_by_pid,
-    _get_pywebview_hwnd,
-    _pick_free_port,
+from .win32_dock import (
+    GWL_EXSTYLE as _GWL_EXSTYLE,
+    GWL_STYLE as _GWL_STYLE,
+    GWLP_HWNDPARENT as _GWLP_HWNDPARENT,
+    HWND_TOP as _HWND_TOP,
+    SW_HIDE as _SW_HIDE,
+    SW_SHOW as _SW_SHOW,
+    SWP_FRAMECHANGED as _SWP_FRAMECHANGED,
+    SWP_HIDEWINDOW as _SWP_HIDEWINDOW,
+    SWP_NOACTIVATE as _SWP_NOACTIVATE,
+    SWP_SHOWWINDOW as _SWP_SHOWWINDOW,
+    USER32 as _USER32,
+    WS_CAPTION as _WS_CAPTION,
+    WS_EX_APPWINDOW as _WS_EX_APPWINDOW,
+    WS_EX_TOOLWINDOW as _WS_EX_TOOLWINDOW,
+    WS_MAXIMIZEBOX as _WS_MAXIMIZEBOX,
+    WS_MINIMIZEBOX as _WS_MINIMIZEBOX,
+    WS_POPUP as _WS_POPUP,
+    WS_SYSMENU as _WS_SYSMENU,
+    WS_THICKFRAME as _WS_THICKFRAME,
+    find_window_by_pid as _find_window_by_pid,
+    get_client_origin,
+    get_pywebview_hwnd as _get_pywebview_hwnd,
+    pick_free_port as _pick_free_port,
+    start_dock_sync_thread,
 )
 from .downloader import download_bundles
 from .mysekai_catalog import MysekaiCatalog
@@ -57,6 +59,9 @@ class MysekaiViewerController:
         self._window_ref: Any = None
         self._visible: bool = False
         self._last_rect: tuple[int, int, int, int] = (0, 0, 640, 720)
+        self._last_parent_origin: tuple[int, int] | None = None
+        self._sync_stop = threading.Event()
+        self._sync_thread: threading.Thread | None = None
         self._shared_ready: bool = False
         self._active_unit_id: int = 0
 
@@ -148,6 +153,7 @@ class MysekaiViewerController:
                 "ipcPort": int(self._ipc_port),
                 "unitId": unit_id,
                 "characterId": int(ch["characterId"]),
+                "isMale": int(ch["characterId"]) in {11, 12, 13, 16, 23, 26},
                 "name": ch["name"],
                 "modelBundle": self._win64(ch["modelBundle"]),
                 "depBundles": char_deps,
@@ -231,6 +237,7 @@ class MysekaiViewerController:
 
             if os.name == "nt" and can_dock:
                 self._apply_dock_geometry_unlocked()
+                self._start_sync_watcher_unlocked()
 
             if on_progress:
                 on_progress({"stage": "mysekai", "percent": 100, "message": f"{ch['name']} ready."})
@@ -306,6 +313,16 @@ class MysekaiViewerController:
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
 
+    def replay(self) -> dict[str, Any]:
+        """Replay the currently active furniture interaction or chibi motion from t=0."""
+        with self._lock:
+            if not self.is_running():
+                return {"ok": False, "error": "MySEKAI viewport is not running."}
+            try:
+                return self._http_call("/replay", {}, timeout=10.0)
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
     def set_viewport_bounds(self, x: int, y: int, width: int, height: int, visible: bool = True) -> dict[str, Any]:
         with self._lock:
             self._last_rect = (int(x), int(y), max(120, int(width)), max(120, int(height)))
@@ -340,6 +357,7 @@ class MysekaiViewerController:
             _USER32.SetWindowLongPtrW(hwnd, _GWL_EXSTYLE, new_ex)
         _USER32.SetWindowLongPtrW(hwnd, _GWLP_HWNDPARENT, parent_hwnd)
 
+        self._last_parent_origin = get_client_origin(parent_hwnd)
         cx, cy, cw, ch = self._last_rect
         pt = wt.POINT(cx, cy)
         _USER32.ClientToScreen(parent_hwnd, ctypes.byref(pt))
@@ -348,7 +366,23 @@ class MysekaiViewerController:
         if self._visible:
             _USER32.ShowWindow(hwnd, _SW_SHOW)
 
+    def _start_sync_watcher_unlocked(self) -> None:
+        if self._sync_thread is not None and self._sync_thread.is_alive():
+            return
+        self._sync_thread = start_dock_sync_thread(
+            name="mysekai-dock-sync",
+            lock=self._lock,
+            stop_event=self._sync_stop,
+            is_running=self.is_running,
+            get_window_ref=lambda: self._window_ref,
+            is_docked=lambda: True,
+            get_last_origin=lambda: self._last_parent_origin,
+            on_reposition=self._apply_dock_geometry_unlocked,
+            on_parent_closed=self._terminate_unlocked,
+        )
+
     def _terminate_unlocked(self) -> None:
+        self._sync_stop.set()
         if self._proc is not None:
             try:
                 if self._proc.poll() is None and self._ipc_port:

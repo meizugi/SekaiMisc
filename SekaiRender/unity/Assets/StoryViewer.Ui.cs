@@ -687,21 +687,6 @@ public partial class StoryViewer
         return null;
     }
 
-    private Text CreateDrawerPill(Transform parent, string label, float width, Action onClick)
-    {
-        var img = CreateUiPanel("Pill_" + label, parent, new Color(0.266f, 0.266f, 0.40f, 0.86f));
-        img.rectTransform.sizeDelta = new Vector2(width, 48f);
-        if (onClick != null)
-        {
-            var btn = img.gameObject.AddComponent<Button>();
-            btn.targetGraphic = img;
-            btn.onClick.AddListener(() => onClick());
-        }
-        var txt = CreateUiText("Label", img.transform, label, _fontBold, 20, TextAnchor.MiddleCenter, Color.white);
-        StretchFull(txt.rectTransform);
-        return txt;
-    }
-
     private Image CreateUiPanel(string name, Transform parent, Color color)
     {
         var go = new GameObject(name);
