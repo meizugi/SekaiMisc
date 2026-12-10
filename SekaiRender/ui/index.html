@@ -79,7 +79,6 @@
             <button class="filter-pill active" type="button" data-mv-filter="all">All</button>
             <button class="filter-pill" type="button" data-mv-filter="local">Local</button>
             <button class="filter-pill" type="button" data-mv-filter="featured">Featured</button>
-            <button class="filter-pill" type="button" data-mv-filter="solovl">Solo VL</button>
           </div>
           <button id="btnResumeSong" class="btn btn-sm btn-ghost hidden" type="button">Back to Cast →</button>
         </div>
@@ -113,10 +112,6 @@
                 <label id="cutInWrap" class="check-chip hidden" title="Play Another 3DMV Cut-In scenes during this 3DMV">
                   <input id="cutInToggle" type="checkbox" />
                   <span>Cut-In</span>
-                </label>
-                <label id="soloVlWrap" class="check-chip hidden" title="Switch to the Solo Virtual Live 3DMV version of this song">
-                  <input id="soloVlToggle" type="checkbox" />
-                  <span>Solo VL</span>
                 </label>
               </div>
             </div>
@@ -511,6 +506,7 @@
             </label>
             <button id="btnCvSnapshot" class="btn btn-sm btn-ghost" type="button" title="Save 1920x1080 PNG to output/">Snap PNG</button>
             <button id="btnCvDockToggle" class="btn btn-sm btn-ghost" type="button" title="Pop the 3D viewport out into a separate resizable window or dock it back">Pop Out</button>
+            <button id="btnCvOpenOut" class="btn btn-sm btn-ghost" type="button" title="Open output folder for saved PNG snapshots">Open Folder</button>
           </div>
         </div>
 
@@ -864,6 +860,13 @@
                 <option value="22">22 / Compact</option>
               </select>
             </label>
+            <label class="form-cell" title="x264 (Exact Quality) matches the live game pixels most closely with compact files; Auto GPU offloads encoding to NVENC / AMF / QSV for faster export on slower CPUs">
+              <span>Video Encoder</span>
+              <select id="expEncoder" class="select-field">
+                <option value="libx264" selected>x264 (Exact Quality)</option>
+                <option value="auto">Auto GPU (NVENC / AMF / QSV)</option>
+              </select>
+            </label>
             <label class="form-cell">
               <span>Start Sec (0 = beginning)</span>
               <input id="expStart" class="input-field" type="number" min="0" step="1" value="0" />
@@ -871,13 +874,6 @@
             <label class="form-cell">
               <span>Max Duration Sec (0 = full)</span>
               <input id="expDur" class="input-field" type="number" min="0" step="1" value="0" />
-            </label>
-            <label class="form-cell" title="x264 (Exact Quality) matches the live game pixels most closely with compact files; Auto GPU offloads encoding to NVENC / AMF / QSV for faster export on slower CPUs">
-              <span>Video Encoder</span>
-              <select id="expEncoder" class="select-field">
-                <option value="libx264" selected>x264 (Exact Quality)</option>
-                <option value="auto">Auto GPU (NVENC / AMF / QSV)</option>
-              </select>
             </label>
           </div>
           <div class="settings-check-grid">
@@ -901,16 +897,20 @@
         </section>
 
         <section class="settings-group">
-          <div class="eyebrow">LIVE 3D WINDOW HOTKEYS</div>
+          <div class="eyebrow">WINDOW HOTKEYS</div>
           <div class="hotkey-table">
-            <div class="hotkey-row"><kbd>Space</kbd><span>Play / Pause playback (3DMV &amp; Gacha)</span></div>
-            <div class="hotkey-row"><kbd>←</kbd> / <kbd>→</kbd><span>Seek backward / forward 5 seconds (3DMV)</span></div>
-            <div class="hotkey-row"><kbd>Enter</kbd><span>Trigger gacha pull animation (Gacha)</span></div>
-            <div class="hotkey-row"><kbd>1</kbd>–<kbd>4</kbd><span>Switch Blue / Gold / Rainbow / Flip rarity (Gacha)</span></div>
-            <div class="hotkey-row"><kbd>M</kbd><span>Mute / Unmute audio (3DMV &amp; Gacha)</span></div>
+            <div class="hotkey-row"><kbd>Space</kbd><span>Play / Pause playback</span></div>
+            <div class="hotkey-row"><kbd>←</kbd> / <kbd>→</kbd><span>Seek backward / forward 5 seconds</span></div>
+            <div class="hotkey-row"><kbd>Enter</kbd><span>Trigger gacha pull animation</span></div>
+            <div class="hotkey-row"><kbd>1</kbd>–<kbd>5</kbd><span>Switch rarity or camera preset</span></div>
+            <div class="hotkey-row"><kbd>M</kbd><span>Mute / Unmute audio</span></div>
             <div class="hotkey-row"><kbd>H</kbd><span>Toggle on-screen HUD overlay</span></div>
-            <div class="hotkey-row"><kbd>R</kbd><span>Restart playback from 0:00</span></div>
-            <div class="hotkey-row"><kbd>Esc</kbd><span>Close studio dialogs</span></div>
+            <div class="hotkey-row"><kbd>R</kbd><span>Restart playback or reset camera</span></div>
+            <div class="hotkey-row"><kbd>T</kbd><span>Toggle subtitles or 10-pull</span></div>
+            <div class="hotkey-row"><kbd>WASD</kbd> / <kbd>Q</kbd><kbd>E</kbd><span>Free-roam camera movement</span></div>
+            <div class="hotkey-row"><kbd>C</kbd><span>Toggle stage / free-roam camera</span></div>
+            <div class="hotkey-row"><kbd>PgUp</kbd> / <kbd>PgDn</kbd><span>Previous / Next chapter</span></div>
+            <div class="hotkey-row"><kbd>Esc</kbd><span>Close window or dialog</span></div>
           </div>
         </section>
 

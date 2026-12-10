@@ -698,6 +698,10 @@
       await syncViewportVisibility(false);
     });
 
+    $("btnCvOpenOut")?.addEventListener("click", async () => {
+      await apiCall("open_output_folder");
+    });
+
     $("btnCvSnapshot")?.addEventListener("click", async () => {
       const transparent = Boolean($("cvSnapTransparent")?.checked);
       const res = await apiCall("costume_viewer_snapshot", transparent);

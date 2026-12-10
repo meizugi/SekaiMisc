@@ -76,11 +76,11 @@
     listEl.innerHTML = "";
 
     const filtered = state.mvs.filter((m) => {
+      if (m.isSoloVl) return false;
       if (state.mvFilter === "local" && !m.timelinesDownloaded) return false;
       if (state.mvFilter === "featured" && !m.featured) return false;
-      if (state.mvFilter === "solovl" && !m.isSoloVl && !m.soloVlMvId) return false;
       if (!q) return true;
-      return `${m.mvId} ${m.soloVlMvId || ""} ${m.isSoloVl ? "solo vl" : ""} ${m.title} ${m.composer}`.toLowerCase().includes(q);
+      return `${m.mvId} ${m.title} ${m.composer}`.toLowerCase().includes(q);
     });
 
     $("mvCountBadge").textContent = `${filtered.length}/${state.mvs.length}`;
@@ -93,7 +93,7 @@
     const activeId = state.currentMv ? state.currentMv.mvId : null;
     const frag = document.createDocumentFragment();
     for (const m of filtered) {
-      const isSelected = m.mvId === activeId || Boolean(m.soloVlMvId && m.soloVlMvId === activeId);
+      const isSelected = m.mvId === activeId;
       const card = document.createElement("div");
       card.className = "mv-card" + (isSelected ? " active" : "");
       card.dataset.mvId = m.mvId;
@@ -102,11 +102,9 @@
       card.setAttribute("aria-selected", isSelected ? "true" : "false");
 
       const pCount = Math.max(1, Number(m.dancerCount || 1));
-      const leftPill = m.isSoloVl
-        ? `<span class="mv-card-pill is-solo">1P · VL</span>`
-        : m.featured
-          ? `<span class="mv-card-pill">${pCount}P ★</span>`
-          : `<span class="mv-card-pill">${pCount}P</span>`;
+      const leftPill = m.featured
+        ? `<span class="mv-card-pill">${pCount}P ★</span>`
+        : `<span class="mv-card-pill">${pCount}P</span>`;
 
       const rightPill = m.timelinesDownloaded
         ? `<span class="mv-card-pill is-local">LOCAL</span>`
@@ -190,12 +188,6 @@
       if (cutInToggle) cutInToggle.checked = false;
       if (cutInWrap) cutInWrap.classList.toggle("hidden", !res.hasCutIn);
 
-      const soloVlWrap = $("soloVlWrap");
-      const soloVlToggle = $("soloVlToggle");
-      const hasSoloAlt = Boolean(res.soloVlMvId && res.baseMvId && res.soloVlMvId !== res.baseMvId);
-      if (soloVlToggle) soloVlToggle.checked = Boolean(res.isSoloVl);
-      if (soloVlWrap) soloVlWrap.classList.toggle("hidden", !hasSoloAlt);
-
       const vsel = $("vocalSelect");
       vsel.innerHTML = "";
       if (!res.vocals || res.vocals.length === 0) {
@@ -230,13 +222,6 @@
     });
     $("btnResumeSong").addEventListener("click", () => {
       if (!state.busy && state.currentMv) showMvStage();
-    });
-    $("soloVlToggle").addEventListener("change", () => {
-      if (!state.currentMv || state.busy) return;
-      const target = $("soloVlToggle").checked ? state.currentMv.soloVlMvId : state.currentMv.baseMvId;
-      if (target && target !== state.currentMv.mvId) {
-        selectMv(target);
-      }
     });
     document.querySelectorAll("#mvFilterGroup .filter-pill").forEach((btn) => {
       btn.addEventListener("click", () => {

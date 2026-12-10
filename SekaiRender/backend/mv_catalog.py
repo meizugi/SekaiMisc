@@ -217,8 +217,6 @@ class MvCatalog:
                     or f"live_pv/mv_data/2{mv_id}0" in sizes
                 )
             )
-            solo_vl_cand = f"3{mv_id}0"
-            solo_vl_mv_id = solo_vl_cand if f"live_pv/mv_data/{solo_vl_cand}" in sizes else ""
             featured = mv_id in ("0730", "0585")
             if featured:
                 dancer_cnt = 26
@@ -230,7 +228,7 @@ class MvCatalog:
                     "mvId": mv_id,
                     "musicId": music_id,
                     "baseMvId": mv_id,
-                    "soloVlMvId": solo_vl_mv_id,
+                    "soloVlMvId": "",
                     "isSoloVl": False,
                     "title": m.get("title") or f"MV {mv_id}",
                     "composer": m.get("composer") or "",
@@ -247,51 +245,12 @@ class MvCatalog:
                 }
             )
 
-        # Include Solo Virtual Live 3DMVs (30xxxx) that do not have a 4-digit base 3DMV
-        for b in mv_bundles:
-            mv_id = b.split("/")[-1]
-            if len(mv_id) != 6 or not mv_id.startswith("3") or not mv_id.isdigit():
-                continue
-            base_id = mv_id[1:5]
-            if base_id in base_mv_ids:
-                continue
-            music_id = int(base_id)
-            m = self.musics.get(music_id)
-            if not m:
-                continue
-            tl_bundles = [
-                f"live_pv/timeline/{mv_id}/{t}"
-                for t in ("character", "camera", "stage", "effect", "light", "penlight")
-                if f"live_pv/timeline/{mv_id}/{t}" in sizes
-            ]
-            mvs.append(
-                {
-                    "mvId": mv_id,
-                    "musicId": music_id,
-                    "baseMvId": mv_id,
-                    "soloVlMvId": mv_id,
-                    "isSoloVl": True,
-                    "title": m.get("title") or f"MV {mv_id}",
-                    "composer": m.get("composer") or "",
-                    "fillerSec": float(m.get("fillerSec", 0.0) or 0.0),
-                    "durationEst": float(m.get("secForMusicScoreMaker", 120.0) or 120.0),
-                    "dancerCount": 1,
-                    "jacketAsset": m.get("assetbundleName") or "",
-                    "timelineBytes": sum(sizes.get(tb, 0) for tb in tl_bundles),
-                    "mvDataDownloaded": b in local,
-                    "timelinesDownloaded": bool(tl_bundles) and all(tb in local for tb in tl_bundles),
-                    "hasCutIn": False,
-                    "vocals": self.vocals_by_music.get(music_id, []),
-                    "featured": False,
-                }
-            )
-
         def sort_key(item: dict[str, Any]) -> tuple[int, str, int]:
             if item["mvId"] == "0730":
                 return (0, "0", 0)
             if item["mvId"] == "0585":
                 return (1, "0", 0)
-            return (2, f"{item['musicId']:04d}", 1 if item.get("isSoloVl") else 0)
+            return (2, f"{item['musicId']:04d}", 0)
 
         mvs.sort(key=sort_key)
         self.mv_list = mvs

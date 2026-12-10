@@ -123,6 +123,63 @@ def _infer_emote_facial(clip_base: str) -> tuple[str, str]:
     return "normal", "normal01"
 
 
+# Verified JP 7.1.1 MySEKAI fixtures whose fixture_timeline bundle contains ONLY Player Avatar (u000)
+# clips (or zero chibi clips, e.g. gate_lon1). Hidden from the character chibi Show All Furniture list
+# so users never hit broken 29/32-unmatched-bone animations (like Hello Kitty Piano on character chibis).
+_PLAYER_ONLY_FIXTURE_ASSETS: frozenset[str] = frozenset({
+    "mdl_clb1104_fixture_hellokitty1",
+    "mdl_con0001_fixture_flyingcar1",
+    "mdl_con0002_fixture_stuffedwhale1",
+    "mdl_con0004_fixture_bed1",
+    "mdl_con0005_fixture_cushion1",
+    "mdl_con0006_fixture_table1",
+    "mdl_con0007_fixture_cauldron1",
+    "mdl_con0008_fixture_bed1",
+    "mdl_env0002_fixture_futon1",
+    "mdl_env0002_fixture_zaisu1",
+    "mdl_env0008_fixture_rockingsheep1",
+    "mdl_env0009_fixture_bed1",
+    "mdl_ext0001_fixture_bed1",
+    "mdl_ext0011_fixture_bed1",
+    "mdl_ext0019_fixture_deckchair1",
+    "mdl_ext0019_pierce_pool1",
+    "mdl_ext0021_fixture_pumpkin2",
+    "mdl_ext0022_fixture_barrelbath1",
+    "mdl_ext0022_fixture_onsentamago1",
+    "mdl_ext0022_pierce_outbath1",
+    "mdl_ext0032_fixture_bed1",
+    "mdl_non0006_gate_lon1",
+})
+
+
+def _cached_timeline_is_player_only(tl_bundle: str) -> bool:
+    """If a non-official timeline bundle is already cached locally, verify it has at least one chibi clip/timeline."""
+    p = BUNDLES_DIR / tl_bundle
+    if not p.is_file():
+        return False
+    try:
+        env = UnityPy.load(str(p))
+        has_u0 = False
+        for obj in env.objects:
+            if obj.type.name == "AnimationClip":
+                nm = str(getattr(obj.read(), "m_Name", "") or "")
+                if any(k in nm for k in ("_cw_", "_cm_", "_ca_", "_u1", "_all")):
+                    return False
+                if "_u000_" in nm:
+                    has_u0 = True
+            elif obj.type.name == "MonoBehaviour":
+                try:
+                    d = obj.read_typetree()
+                    nm = str(d.get("m_Name", "") or "")
+                    if nm.startswith("tl_") and not nm.endswith("_000") and "_000_" not in nm:
+                        return False
+                except Exception:
+                    pass
+        return has_u0
+    except Exception:
+        return False
+
+
 def _extract_lua_solo_actions(lua_text: str) -> list[dict[str, str]]:
     """Parse Motions + active (expressive) EyePresets / LipSyncPresets pairs from character_alone_action_*.lua."""
     lines = lua_text.splitlines()
@@ -330,16 +387,21 @@ class MysekaiCatalog:
                 u_seen.add(item_key)
                 self._official_furniture_by_unit.setdefault(uid, []).append(seen_all[item_key])
 
-        # Also include every other fixture that has both a 3D fixture bundle AND a fixture_timeline bundle
-        # (e.g., playground slide, natural bed, synthesizer, treadmill, bear ride, etc.) so Show All covers all interactive furniture.
+        # Also include every other fixture that has both a 3D fixture bundle AND a chibi-compatible
+        # fixture_timeline bundle (e.g., playground slide, synthesizer, treadmill, ping pong, birthday cakes).
+        # Skip strictly u000 Player-Avatar-only fixtures whose clips do not match the 31 character chibi rigs.
         covered_fids = {fid for (fid, _) in seen_all}
         for fid, f in self._fixtures_by_id.items():
             if fid in covered_fids:
                 continue
             ab = str(f.get("assetbundleName") or "")
+            if not ab or ab in _PLAYER_ONLY_FIXTURE_ASSETS:
+                continue
             fix_bundle = f"mysekai/fixture/{ab}"
             tl_bundle = f"mysekai/fixture_timeline/{ab}"
-            if not ab or fix_bundle not in sizes or tl_bundle not in sizes:
+            if fix_bundle not in sizes or tl_bundle not in sizes:
+                continue
+            if _cached_timeline_is_player_only(tl_bundle):
                 continue
             icon_key, icon_bundle = _resolve_fixture_icon(ab)
             item_key = (fid, "")
