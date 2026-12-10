@@ -102,6 +102,18 @@ public partial class MysekaiViewer : MonoBehaviour
         public int openIdx;
     }
 
+    private struct EyeCue
+    {
+        public double time;
+        public EyePreset preset;
+    }
+
+    private struct MouthCue
+    {
+        public double time;
+        public MouthPreset preset;
+    }
+
     private MysekaiConfig _cfg;
     private readonly ConcurrentQueue<Action> _mainQueue = new ConcurrentQueue<Action>();
     private HttpListener _http;
@@ -179,6 +191,10 @@ public partial class MysekaiViewer : MonoBehaviour
     private double _fixtureDuration;
     private float _fixtureHoldTimer;
     private float _fixtureAnchorRadius = 0.65f;
+    private readonly List<EyeCue> _fixtureEyeCues = new List<EyeCue>();
+    private readonly List<MouthCue> _fixtureMouthCues = new List<MouthCue>();
+    private int _lastEyeCueIdx = -1;
+    private int _lastMouthCueIdx = -1;
 
     // Automated verification capture state
     private float _captureElapsed;

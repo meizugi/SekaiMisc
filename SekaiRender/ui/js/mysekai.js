@@ -29,6 +29,8 @@
     autoRotate: false,
     loadingGen: 0,
     thumbTimer: 0,
+    thumbFlushing: false,
+    thumbRetries: new Map(), // iconKey -> retry count
     pendingThumbItems: new Map(), // iconKey -> { key, bundle, imgs: Set<HTMLImageElement> }
     resizeObs: null,
     syncTimer: 0,
@@ -117,36 +119,76 @@
       ms.pendingThumbItems.set(key, entry);
     }
     entry.imgs.add(imgEl);
-    clearTimeout(ms.thumbTimer);
-    ms.thumbTimer = setTimeout(flushFixtureThumbs, 60);
+    if (!ms.thumbFlushing) {
+      clearTimeout(ms.thumbTimer);
+      ms.thumbTimer = setTimeout(flushFixtureThumbs, 50);
+    }
   }
 
   async function flushFixtureThumbs() {
-    if (ms.pendingThumbItems.size === 0) return;
-    const batch = Array.from(ms.pendingThumbItems.values()).slice(0, 24);
+    if (ms.thumbFlushing || ms.pendingThumbItems.size === 0) return;
+    ms.thumbFlushing = true;
+    const batch = Array.from(ms.pendingThumbItems.values()).slice(0, 48);
     for (const b of batch) ms.pendingThumbItems.delete(b.key);
+    let anyRetryQueued = false;
     try {
       const res = await apiCall(
         "ensure_mysekai_fixture_thumbs",
         batch.map((b) => ({ key: b.key, bundle: b.bundle }))
       );
-      if (res && res.ok && Array.isArray(res.readyKeys)) {
-        const ready = new Set(res.readyKeys);
-        const bust = Date.now();
-        for (const b of batch) {
-          if (!ready.has(b.key)) continue;
+      const ready = new Set((res && res.ok && Array.isArray(res.readyKeys)) ? res.readyKeys : []);
+      const bust = Date.now();
+      for (const b of batch) {
+        if (ready.has(b.key)) {
+          ms.thumbRetries.delete(b.key);
           const baseUrl = mysekaiFixtureThumbUrl(b.key);
           for (const img of b.imgs) {
+            if (!img.isConnected) continue;
             img.classList.remove("is-placeholder");
             img.src = `${baseUrl}?v=${bust}`;
+          }
+          if (ms.interactions && Array.isArray(ms.interactions.furnitureInteractions)) {
+            for (const fi of ms.interactions.furnitureInteractions) {
+              if (fi.iconKey === b.key) fi.iconCached = true;
+            }
+          }
+        } else {
+          // Re-queue transient CDN failures (up to 3 retries) so icons never stay blank permanently
+          const tries = (ms.thumbRetries.get(b.key) || 0) + 1;
+          if (tries <= 3) {
+            ms.thumbRetries.set(b.key, tries);
+            const liveImgs = new Set(Array.from(b.imgs).filter((im) => im.isConnected));
+            if (liveImgs.size > 0) {
+              const existing = ms.pendingThumbItems.get(b.key);
+              if (existing) {
+                for (const im of liveImgs) existing.imgs.add(im);
+              } else {
+                ms.pendingThumbItems.set(b.key, { key: b.key, bundle: b.bundle, imgs: liveImgs });
+              }
+              anyRetryQueued = true;
+            }
           }
         }
       }
     } catch {
-      // ignore thumbnail hydration errors
+      // Re-queue entire batch on unexpected IPC/network error (up to 3 retries)
+      for (const b of batch) {
+        const tries = (ms.thumbRetries.get(b.key) || 0) + 1;
+        if (tries <= 3) {
+          ms.thumbRetries.set(b.key, tries);
+          const liveImgs = new Set(Array.from(b.imgs).filter((im) => im.isConnected));
+          if (liveImgs.size > 0) {
+            ms.pendingThumbItems.set(b.key, { key: b.key, bundle: b.bundle, imgs: liveImgs });
+            anyRetryQueued = true;
+          }
+        }
+      }
+    } finally {
+      ms.thumbFlushing = false;
     }
     if (ms.pendingThumbItems.size > 0) {
-      ms.thumbTimer = setTimeout(flushFixtureThumbs, 90);
+      clearTimeout(ms.thumbTimer);
+      ms.thumbTimer = setTimeout(flushFixtureThumbs, anyRetryQueued ? 450 : 60);
     }
   }
 
@@ -154,6 +196,7 @@
     const scroll = $("msGridScroll");
     const subbar = $("msFurnitureSubbar");
     if (!scroll) return;
+    ms.pendingThumbItems.clear();
     scroll.innerHTML = "";
 
     const data = ms.interactions;

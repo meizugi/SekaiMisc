@@ -111,6 +111,7 @@ public partial class MysekaiViewer
             int boundFixIdx = 0;
             double maxAnimEnd = 0.0;
             AnimationTrack primaryChibiTrack = null;
+            string boundCharTrackName = null;
             string detectedActionCode = null;
 
             foreach (var track in chosen.GetOutputTracks())
@@ -140,6 +141,7 @@ public partial class MysekaiViewer
                         {
                             _fixtureDirector.SetGenericBinding(track, _chibiAnimator);
                             primaryChibiTrack = animTrack;
+                            boundCharTrackName = tn;
                             boundChibiTracks++;
                         }
                     }
@@ -210,6 +212,10 @@ public partial class MysekaiViewer
             _fixtureDirector.time = 0.0;
             _fixtureDirector.Play();
             _fixtureDirector.Evaluate();
+
+            // Extract authentic in-game ChangeEyePresetTrack / ChangeLipSyncPresetTrack cues from this Timeline
+            ExtractFixtureFacialCues(chosen, boundCharTrackName);
+            UpdateFixtureFacialCues(0.0);
 
             float faceYaw;
             Bounds frameBounds = b;
@@ -336,9 +342,12 @@ public partial class MysekaiViewer
         if (_fixtureActive && _fixtureDirector != null)
         {
             _fixtureHoldTimer = 0f;
+            _lastEyeCueIdx = -1;
+            _lastMouthCueIdx = -1;
             _fixtureDirector.time = 0.0;
             _fixtureDirector.Play();
             _fixtureDirector.Evaluate();
+            UpdateFixtureFacialCues(0.0);
             UpdateSkirtPhysics();
             Debug.Log("[MysekaiViewer] Replaying active furniture interaction from t=0.");
             return;
@@ -542,6 +551,141 @@ public partial class MysekaiViewer
         PlayNextQueuedClip(crossfadeSec: 0.05f);
     }
 
+    private void ExtractFixtureFacialCues(TimelineAsset timeline, string boundCharTrackName)
+    {
+        _fixtureEyeCues.Clear();
+        _fixtureMouthCues.Clear();
+        _lastEyeCueIdx = -1;
+        _lastMouthCueIdx = -1;
+        if (timeline == null) return;
+
+        string unitStr = _currentUnitId.ToString();
+        TrackAsset bestEyeTrack = null;
+        int bestEyeScore = int.MinValue;
+        TrackAsset bestMouthTrack = null;
+        int bestMouthScore = int.MinValue;
+
+        foreach (var track in timeline.GetOutputTracks())
+        {
+            if (track == null) continue;
+            string typeName = track.GetType().Name;
+            bool isEye = typeName == "ChangeEyePresetTrack";
+            bool isMouth = typeName == "ChangeLipSyncPresetTrack";
+            if (!isEye && !isMouth) continue;
+
+            int clipCount = 0;
+            foreach (var c in track.GetClips())
+            {
+                if (c != null && c.asset != null) clipCount++;
+            }
+            if (clipCount == 0) continue;
+
+            string tn = (track.name ?? "").Trim();
+            int score = clipCount;
+            if (tn == unitStr) score += 1000;
+            else if (!string.IsNullOrEmpty(boundCharTrackName) && tn == boundCharTrackName) score += 600;
+            else if (!int.TryParse(tn, out _)) score += 300; // generic single-character track
+
+            if (isEye && score > bestEyeScore)
+            {
+                bestEyeScore = score;
+                bestEyeTrack = track;
+            }
+            else if (isMouth && score > bestMouthScore)
+            {
+                bestMouthScore = score;
+                bestMouthTrack = track;
+            }
+        }
+
+        if (bestEyeTrack != null)
+        {
+            foreach (var clip in bestEyeTrack.GetClips())
+            {
+                if (clip == null || clip.asset == null) continue;
+                int selIdx = ConvertToInt(GetFieldOrPropValue(clip.asset, "SelectIndex"), -1);
+                var listObj = GetFieldOrPropValue(clip.asset, "EyeDataList") as System.Collections.IList;
+                if (listObj == null || selIdx < 0 || selIdx >= listObj.Count) continue;
+                object item = listObj[selIdx];
+                if (item == null) continue;
+                int openIdx = ConvertToInt(GetFieldOrPropValue(item, "OpenEyeIndex"), 1);
+                int closeIdx = ConvertToInt(GetFieldOrPropValue(item, "CloseEyeIndex"), -1);
+                bool blink = ConvertToInt(GetFieldOrPropValue(item, "BlinkEnabled"), 0) != 0;
+                _fixtureEyeCues.Add(new EyeCue
+                {
+                    time = clip.start,
+                    preset = new EyePreset { openIdx = openIdx, closeIdx = closeIdx, blinkEnabled = blink },
+                });
+            }
+            _fixtureEyeCues.Sort((a, b) => a.time.CompareTo(b.time));
+        }
+
+        if (bestMouthTrack != null)
+        {
+            foreach (var clip in bestMouthTrack.GetClips())
+            {
+                if (clip == null || clip.asset == null) continue;
+                int selIdx = ConvertToInt(GetFieldOrPropValue(clip.asset, "SelectIndex"), -1);
+                var listObj = GetFieldOrPropValue(clip.asset, "LipSyncDataList") as System.Collections.IList;
+                if (listObj == null || selIdx < 0 || selIdx >= listObj.Count) continue;
+                object item = listObj[selIdx];
+                if (item == null) continue;
+                int closeIdx = ConvertToInt(GetFieldOrPropValue(item, "CloseLipSyncIndex"), 1);
+                int openIdx = ConvertToInt(GetFieldOrPropValue(item, "OpenLipSyncIndex"), closeIdx);
+                _fixtureMouthCues.Add(new MouthCue
+                {
+                    time = clip.start,
+                    preset = new MouthPreset { closeIdx = closeIdx, openIdx = openIdx },
+                });
+            }
+            _fixtureMouthCues.Sort((a, b) => a.time.CompareTo(b.time));
+        }
+
+        if (_fixtureEyeCues.Count > 0 || _fixtureMouthCues.Count > 0)
+            Debug.Log($"[MysekaiViewer] Loaded fixture facial cues: eye={_fixtureEyeCues.Count}, mouth={_fixtureMouthCues.Count}");
+    }
+
+    private void UpdateFixtureFacialCues(double directorTime)
+    {
+        if (_fixtureEyeCues.Count > 0)
+        {
+            int idx = -1;
+            for (int i = 0; i < _fixtureEyeCues.Count; i++)
+            {
+                if (_fixtureEyeCues[i].time <= directorTime + 0.005)
+                    idx = i;
+                else
+                    break;
+            }
+            if (idx >= 0 && idx != _lastEyeCueIdx)
+            {
+                _lastEyeCueIdx = idx;
+                _activeEye = _fixtureEyeCues[idx].preset;
+                _isBlinking = false;
+                _blinkTimer = UnityEngine.Random.Range(2.4f, 4.6f);
+                ApplyEyeIndex(_activeEye.openIdx);
+            }
+        }
+
+        if (_fixtureMouthCues.Count > 0)
+        {
+            int idx = -1;
+            for (int i = 0; i < _fixtureMouthCues.Count; i++)
+            {
+                if (_fixtureMouthCues[i].time <= directorTime + 0.005)
+                    idx = i;
+                else
+                    break;
+            }
+            if (idx >= 0 && idx != _lastMouthCueIdx)
+            {
+                _lastMouthCueIdx = idx;
+                _activeMouth = _fixtureMouthCues[idx].preset;
+                ApplyMouthIndex(_activeMouth.closeIdx);
+            }
+        }
+    }
+
     private void UpdateFixturePlayback(float dt)
     {
         if (!_fixtureActive || _fixtureDirector == null) return;
@@ -550,14 +694,18 @@ public partial class MysekaiViewer
         {
             if (_fixtureLooping)
             {
+                _lastEyeCueIdx = -1;
+                _lastMouthCueIdx = -1;
                 _fixtureDirector.time = 0.0;
                 _fixtureDirector.Evaluate();
+                UpdateFixtureFacialCues(0.0);
                 return;
             }
             // Keep furniture intact and hold the final pose until the user clicks Replay, Clear Furniture, or another motion.
             _fixtureDirector.time = _fixtureDuration;
             _fixtureDirector.Evaluate();
         }
+        UpdateFixtureFacialCues(_fixtureDirector.time);
     }
 
     private void ClearActiveFixture(bool returnToIdle)
@@ -566,6 +714,10 @@ public partial class MysekaiViewer
         _fixtureActive = false;
         _fixtureHasChibiTrack = false;
         _fixtureHoldTimer = 0f;
+        _fixtureEyeCues.Clear();
+        _fixtureMouthCues.Clear();
+        _lastEyeCueIdx = -1;
+        _lastMouthCueIdx = -1;
 
         if (_fixtureDirector != null)
         {

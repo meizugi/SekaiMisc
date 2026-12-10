@@ -11,7 +11,7 @@ import UnityPy
 from PIL import Image, ImageOps
 
 from .config import BUNDLES_DIR, THUMBS_DIR, UNITY_FALLBACK_VERSION
-from .downloader import download_bundles
+from .downloader import download_bundles, refresh_abcache_signatures
 
 UnityPy.config.FALLBACK_UNITY_VERSION = UNITY_FALLBACK_VERSION
 
@@ -435,9 +435,16 @@ class ThumbnailStore:
         to_dl = sorted({b for _, b in missing if not (BUNDLES_DIR / b).is_file()})
         if to_dl:
             try:
-                download_bundles(to_dl, workers=24)
+                download_bundles(to_dl, workers=12)
             except Exception:
                 pass
+            still_missing = [b for b in to_dl if not (BUNDLES_DIR / b).is_file()]
+            if still_missing:
+                try:
+                    refresh_abcache_signatures()
+                    download_bundles(still_missing, workers=8)
+                except Exception:
+                    pass
 
         def _extract_one(pair: tuple[str, str]) -> int:
             key, bundle = pair
@@ -499,9 +506,16 @@ class ThumbnailStore:
         to_dl = sorted({b for _, b in missing if not (BUNDLES_DIR / b).is_file()})
         if to_dl:
             try:
-                download_bundles(to_dl, workers=24)
+                download_bundles(to_dl, workers=12)
             except Exception:
                 pass
+            still_missing = [b for b in to_dl if not (BUNDLES_DIR / b).is_file()]
+            if still_missing:
+                try:
+                    refresh_abcache_signatures()
+                    download_bundles(still_missing, workers=8)
+                except Exception:
+                    pass
 
         def _extract_one(pair: tuple[str, str]) -> int:
             key, bundle = pair

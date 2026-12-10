@@ -87,30 +87,88 @@ def _pretty_motion_label(raw_key: str) -> str:
     return label
 
 
+def _infer_emote_facial(clip_base: str) -> tuple[str, str]:
+    """Map an emote/solo clip name to its authentic MySEKAI (eyePreset, mouthPreset) pair."""
+    b = (clip_base or "").lower()
+    if "angry" in b:
+        return "angry", "lip11"
+    if "sad" in b:
+        return "sad", "lip10"
+    if "surprise" in b:
+        return "surprise", "lip12"
+    if "joy" in b:
+        return "smile", "lip08"
+    if "fun" in b or "happy" in b:
+        return "sparkling", "lip07"
+    if "clap" in b:
+        return "smile", "lip07"
+    if "notice" in b:
+        return "round_eyes", "lip12"
+    if "shrug" in b:
+        return "trouble", "lip10"
+    if "shakehead" in b:
+        return "close_sad", "lip10"
+    if "dozing" in b or "utouto" in b or "sleep" in b:
+        return "close_normal", "smile01"
+    if "yawn" in b or "akubi" in b:
+        return "close_normal", "lip11"
+    if "talk" in b:
+        return "hohoemi", "lip07"
+    if "lookaway" in b:
+        return "normal_r", "normal01"
+    if "tilthead" in b or "lookup" in b:
+        return "normal_l", "smile01"
+    if "fistbump" in b or "shakehand" in b or "nod" in b or "bow" in b:
+        return "hohoemi", "smile02"
+    return "normal", "normal01"
+
+
 def _extract_lua_solo_actions(lua_text: str) -> list[dict[str, str]]:
-    """Parse change_animation / EyePresets / LipSyncPresets pairs from character_alone_action_*.lua."""
+    """Parse Motions + active (expressive) EyePresets / LipSyncPresets pairs from character_alone_action_*.lua."""
+    lines = lua_text.splitlines()
     actions: list[dict[str, str]] = []
     seen: set[str] = set()
-    cur_eye = "normal"
-    cur_mouth = "normal01"
-    for line in lua_text.splitlines():
-        em = re.search(r"EyePresets\.([A-Za-z0-9_]+)", line)
-        if em:
-            cur_eye = em.group(1)
-        mm = re.search(r"LipSyncPresets\.([A-Za-z0-9_]+)", line)
-        if mm:
-            cur_mouth = mm.group(1)
+    n = len(lines)
+    for idx, line in enumerate(lines):
         am = re.search(r"Motions\.([A-Za-z0-9_]+)", line)
-        if am:
-            mkey = am.group(1)
-            if mkey not in seen:
-                seen.add(mkey)
-                actions.append({
-                    "clipBase": mkey,
-                    "label": _pretty_motion_label(mkey),
-                    "eyePreset": cur_eye,
-                    "mouthPreset": cur_mouth,
-                })
+        if not am:
+            continue
+        mkey = am.group(1)
+        if mkey in seen:
+            continue
+        seen.add(mkey)
+
+        # Look ahead within the same action block (before exit ',E)' or next elseif/end/Motions)
+        # to capture the actual expressive eye/mouth presets rather than the pre-action normal reset.
+        eye_cands: list[str] = []
+        mouth_cands: list[str] = []
+        for j in range(max(0, idx - 3), min(n, idx + 14)):
+            lj = lines[j]
+            if j > idx:
+                stripped = lj.strip()
+                if stripped.startswith(("elseif ", "else", "end")):
+                    break
+                if re.search(r",\s*E\s*\)", lj):
+                    break
+                om = re.search(r"Motions\.([A-Za-z0-9_]+)", lj)
+                if om and om.group(1) != mkey:
+                    break
+            em = re.search(r"EyePresets\.([A-Za-z0-9_]+)", lj)
+            if em:
+                eye_cands.append(em.group(1))
+            mm = re.search(r"LipSyncPresets\.([A-Za-z0-9_]+)", lj)
+            if mm:
+                mouth_cands.append(mm.group(1))
+
+        # Prefer the first non-default expressive eye/mouth used during the action
+        cur_eye = next((e for e in eye_cands if e != "normal"), eye_cands[-1] if eye_cands else "normal")
+        cur_mouth = next((m for m in mouth_cands if m not in ("normal01", "smile01")), mouth_cands[-1] if mouth_cands else "normal01")
+        actions.append({
+            "clipBase": mkey,
+            "label": _pretty_motion_label(mkey),
+            "eyePreset": cur_eye,
+            "mouthPreset": cur_mouth,
+        })
     return actions
 
 
@@ -365,6 +423,11 @@ class MysekaiCatalog:
                         resolved = lua_motion_map.get(raw_key, raw_key)
                         act["clipBase"] = resolved
                         act["label"] = _pretty_motion_label(resolved)
+                        if act["eyePreset"] == "normal" and act["mouthPreset"] in ("normal01", "smile01"):
+                            inf_e, inf_m = _infer_emote_facial(resolved)
+                            if inf_e != "normal":
+                                act["eyePreset"] = inf_e
+                                act["mouthPreset"] = inf_m
                     self._solo_lua_by_unit[uid] = actions
             except Exception:
                 pass
@@ -401,14 +464,15 @@ class MysekaiCatalog:
                 if any(w in bl for w in ("_idle", "_walk", "_run", "_trotting")):
                     continue
                 parts = bases[base]
+                eye_p, mouth_p = _infer_emote_facial(base)
                 emotes.append({
                     "id": f"mot_{base}",
                     "kind": "motion",
                     "clipBase": base,
                     "label": _pretty_motion_label(base),
                     "hasChain": ("S" in parts or "L" in parts),
-                    "eyePreset": "normal",
-                    "mouthPreset": "normal01",
+                    "eyePreset": eye_p,
+                    "mouthPreset": mouth_p,
                 })
             self._common_emotes = emotes
         except Exception:
