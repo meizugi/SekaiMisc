@@ -191,6 +191,7 @@ public partial class VirtualLiveViewer : MonoBehaviour
     private bool _muted;
     private float _volume = 0.85f;
     private bool _showHud = true;
+    private bool _showSubtitles = true;
     private bool _showChapterDrawer;
     private Vector2 _drawerScroll;
     private bool _waterEyeLoaded;
@@ -219,6 +220,7 @@ public partial class VirtualLiveViewer : MonoBehaviour
     private GUIStyle _btnStyle;
     private GUIStyle _btnActiveStyle;
     private GUIStyle _subNameStyle;
+    private GUIStyle _subNameShadowStyle;
     private GUIStyle _subTextStyle;
     private GUIStyle _subTextShadowStyle;
     private Texture2D _solidTex;
@@ -520,6 +522,8 @@ public partial class VirtualLiveViewer : MonoBehaviour
         }
         if (Input.GetKeyDown(KeyCode.H))
             _showHud = !_showHud;
+        if (Input.GetKeyDown(KeyCode.T))
+            _showSubtitles = !_showSubtitles;
         if (Input.GetKeyDown(KeyCode.M))
         {
             _muted = !_muted;

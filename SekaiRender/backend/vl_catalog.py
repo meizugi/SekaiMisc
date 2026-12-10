@@ -486,21 +486,27 @@ class VirtualLiveCatalog:
                 if mv_data_id:
                     mv_keys.append(str(mv_data_id))
                     mv_keys.append(f"{mv_data_id:04d}")
-                if s_ab:
-                    p0 = s_ab.split("_")[0]
-                    if p0 and p0 not in mv_keys:
-                        mv_keys.append(p0)
+                # Always prefer authoritative musicId BEFORE legacy s_ab prefix (early 2020-2021 VLs used
+                # sequential performance_data prefixes like '0026_umiyuri' for musicId=75, which otherwise
+                # collided with unrelated 3DMVs like 0026 Bring It On and left the 5th member T-posing!).
                 if music_id:
                     k4 = f"{music_id:04d}"
                     if k4 not in mv_keys:
                         mv_keys.append(k4)
+                if s_ab:
+                    p0 = s_ab.split("_")[0]
+                    if p0 and p0 not in mv_keys:
+                        mv_keys.append(p0)
 
                 vl_tl_override = ""
                 if s_ab:
-                    prefix = s_ab.split("_")[0]
-                    cand = f"live_pv/virtual_live/timeline/{prefix}/{s_ab}"
-                    if cand in sizes:
-                        vl_tl_override = cand
+                    for folder in ([f"{music_id:04d}"] if music_id else []) + [s_ab.split("_")[0]]:
+                        if not folder:
+                            continue
+                        cand = f"live_pv/virtual_live/timeline/{folder}/{s_ab}"
+                        if cand in sizes:
+                            vl_tl_override = cand
+                            break
                 if not vl_tl_override and mv_data_id:
                     for mk_c in (str(mv_data_id), f"{mv_data_id:04d}"):
                         cand = f"live_pv/virtual_live/timeline/{mk_c}/{mk_c}_001"

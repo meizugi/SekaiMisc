@@ -370,37 +370,51 @@ class ThumbnailStore:
 
     @staticmethod
     def _crop_vl_ticket_banner(img: Image.Image) -> Image.Image:
-        """Trim the blank right-hand ticket tear-off stub and 3px black top/bottom bars from VL ticket banners."""
+        """Trim the blank right-hand ticket tear-off stub and transparent/black outer frame from VL ticket banners."""
         w, h = img.size
         if h <= 0 or w <= 0:
             return img
         ar = w / float(h)
-        # Ticket-shaped VL banners have aspect ratio ~3.29 (e.g. 520x158) with circular tear notches at ~83.1% width
-        # and a 3px black horizontal border; square/2:1 special banners (~2.02) have no stub.
+        # Ticket-shaped VL banners (~792x240, AR ~3.29) have ~8px transparent/rounded border padding on
+        # left/top/bottom plus a blank tear-off stub past ~82.2% width; 2:1 full-art banners (~2.02) have none.
         if ar >= 2.6:
-            x1 = max(1, int(round(w * 0.822)))
-            y_pad = max(1, int(round(h * 0.025)))
-            y0 = min(y_pad, h // 8)
-            y1 = max(y0 + 1, h - y_pad)
-            img = img.crop((0, y0, x1, y1))
+            x0_min = max(1, int(round(w * 0.026)))
+            y_min = max(1, int(round(h * 0.055)))
+            x0 = x0_min
+            y0 = y_min
+            y1 = max(y0 + 1, h - y_min)
+            if img.mode in ("RGBA", "LA") or "transparency" in img.info:
+                rgba = img.convert("RGBA")
+                alpha = rgba.getchannel("A")
+                mid_y = h // 2
+                mid_x = min(w - 1, int(w * 0.45))
+                lx = next((x for x in range(min(w // 6, 40)) if alpha.getpixel((x, mid_y)) >= 245), 0)
+                ty = next((y for y in range(min(h // 4, 40)) if alpha.getpixel((mid_x, y)) >= 245), 0)
+                by = next((h - 1 - y for y in range(h - 1, max(h - 40, h * 3 // 4), -1) if alpha.getpixel((mid_x, y)) >= 245), 0)
+                x0 = max(x0_min, lx + 12)
+                y0 = max(y_min, ty + 6)
+                y1 = min(y1, h - max(y_min, by + 6))
+            x1 = max(x0 + 1, int(round(w * 0.822)))
+            y1 = max(y0 + 1, y1)
+            img = img.crop((x0, y0, x1, y1))
         return img
 
     def ensure_vl_banners(self, items: list[dict[str, str]]) -> int:
         """Download and extract Virtual Live banner textures into data/thumbs/vl_banner/{key}.webp."""
         VL_BANNER_THUMBS_DIR.mkdir(parents=True, exist_ok=True)
-        # One-time migration: re-crop older uncropped ticket banners automatically
-        crop_marker = VL_BANNER_THUMBS_DIR / ".crop_v2"
+        # One-time migration: re-crop older ticket banners that still had left/top/bottom black frame padding
+        crop_marker = VL_BANNER_THUMBS_DIR / ".crop_v3"
         if not crop_marker.is_file():
             for old_webp in VL_BANNER_THUMBS_DIR.glob("virtual_live_select_banner_*.webp"):
                 try:
                     with Image.open(old_webp) as im:
                         ow, oh = im.size
-                    if oh > 0 and (ow / float(oh)) >= 2.95:
+                    if oh > 0 and (ow / float(oh)) >= 2.35:
                         old_webp.unlink(missing_ok=True)
                 except Exception:
                     pass
             try:
-                crop_marker.write_text("v2", encoding="utf-8")
+                crop_marker.write_text("v3", encoding="utf-8")
             except Exception:
                 pass
 

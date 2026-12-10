@@ -189,7 +189,8 @@ public partial class VirtualLiveViewer
         }
         if (_titleStyle == null)
         {
-            _titleStyle = new GUIStyle(GUI.skin.label) { fontSize = 14, fontStyle = FontStyle.Bold, font = _jpFontBold };
+            // fot-rodinntlgpro-db / -eb are already bold weights; avoid FontStyle.Bold synthetic double-bolding on kanji!
+            _titleStyle = new GUIStyle(GUI.skin.label) { fontSize = 14, fontStyle = FontStyle.Normal, font = _jpFontBold };
             _titleStyle.normal.textColor = new Color(0.95f, 0.98f, 1f);
         }
         if (_labelStyle == null)
@@ -203,13 +204,18 @@ public partial class VirtualLiveViewer
         }
         if (_btnActiveStyle == null)
         {
-            _btnActiveStyle = new GUIStyle(GUI.skin.button) { fontSize = 12, fontStyle = FontStyle.Bold, font = _jpFontBold };
+            _btnActiveStyle = new GUIStyle(GUI.skin.button) { fontSize = 12, fontStyle = FontStyle.Normal, font = _jpFontBold };
             _btnActiveStyle.normal.textColor = new Color(0.28f, 0.95f, 0.86f);
         }
         if (_subNameStyle == null)
         {
-            _subNameStyle = new GUIStyle(GUI.skin.label) { fontSize = 17, fontStyle = FontStyle.Bold, font = _jpFontBold };
-            _subNameStyle.normal.textColor = new Color(0.32f, 0.95f, 0.86f);
+            _subNameStyle = new GUIStyle(GUI.skin.label) { fontSize = 18, fontStyle = FontStyle.Normal, font = _jpFontRegular };
+            _subNameStyle.normal.textColor = new Color(0.42f, 0.96f, 0.89f);
+        }
+        if (_subNameShadowStyle == null)
+        {
+            _subNameShadowStyle = new GUIStyle(_subNameStyle);
+            _subNameShadowStyle.normal.textColor = new Color(0f, 0f, 0f, 0.85f);
         }
         if (_subTextStyle == null)
         {
@@ -252,7 +258,7 @@ public partial class VirtualLiveViewer
         }
 
         // Sleek Sekai-styled talk subtitle box with dynamic height so 2-4 line dialogue is 100% visible
-        if (!string.IsNullOrEmpty(_activeSerif))
+        if (_showSubtitles && !string.IsNullOrEmpty(_activeSerif))
         {
             bool hasSpeaker = !string.IsNullOrEmpty(_activeSpeaker);
             float sw = Mathf.Min(880f, Screen.width - 72f);
@@ -279,7 +285,11 @@ public partial class VirtualLiveViewer
             GUI.color = prevC;
 
             if (hasSpeaker)
-                GUI.Label(new Rect(sx + 18f, sy + 8f, textW, 26f), _activeSpeaker, _subNameStyle);
+            {
+                Rect nameRect = new Rect(sx + 18f, sy + 7f, textW, 28f);
+                GUI.Label(new Rect(nameRect.x + 1.2f, nameRect.y + 1.2f, nameRect.width, nameRect.height), _activeSpeaker, _subNameShadowStyle);
+                GUI.Label(nameRect, _activeSpeaker, _subNameStyle);
+            }
 
             Rect txtRect = new Rect(sx + 18f, sy + headerH, textW, textH);
             GUI.Label(new Rect(txtRect.x + 1.5f, txtRect.y + 1.5f, txtRect.width, txtRect.height), _activeSerif, _subTextShadowStyle);
@@ -289,7 +299,7 @@ public partial class VirtualLiveViewer
         if (!_showHud || _chapter == null) return;
 
         // Top-left control bar
-        float topW = Mathf.Min(850f, Screen.width - 24f);
+        float topW = Mathf.Min(880f, Screen.width - 24f);
         Rect topRect = new Rect(12f, 12f, topW, 94f);
         _hudRects.Add(topRect);
         GUI.Box(topRect, GUIContent.none, _boxStyle);
@@ -333,6 +343,9 @@ public partial class VirtualLiveViewer
         }
         if (GUI.Button(new Rect(x, y, 108, 24), "Hide HUD [H]", _btnStyle))
             _showHud = false;
+        x += 112;
+        if (GUI.Button(new Rect(x, y, 96, 24), _showSubtitles ? "Sub: On [T]" : "Sub: Off [T]", _showSubtitles ? _btnActiveStyle : _btnStyle))
+            _showSubtitles = !_showSubtitles;
 
         float px = 22f;
         float py = 74f;
