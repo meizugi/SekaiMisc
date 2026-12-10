@@ -58,10 +58,11 @@ public partial class VirtualLiveViewer : MonoBehaviour
     [Serializable]
     public class VlMcEvent
     {
-        public string kind; // spawn, unspawn, move, rotate, motion, talk, bgm, se, fade
+        public string kind; // spawn, unspawn, move, rotate, motion, talk, bgm, se, fade, stage_object, lookat, light
         public float time;
         public float duration;
         public int char3dId;
+        public int charId;
         public float x;
         public float y;
         public float z;
@@ -82,6 +83,20 @@ public partial class VirtualLiveViewer : MonoBehaviour
         public string bgmKey;
         public string seKey;
         public string wavPath;
+        public string objectKey;
+        public string objectBundle;
+        public float objectScale = 1f;
+        public int lookAtType; // 0=Position, 1=Angle, 2=Character, 3=Player, -1=Stop
+        public int targetChar3dId;
+        public float angleX;
+        public float angleY;
+        public float speedRate = 1f;
+        public bool continuous;
+        public int lightTarget; // 0=Stage, 1=Character
+        public float intensity = 1f;
+        public float rimR = 0.5f;
+        public float rimG = 0.5f;
+        public float rimB = 0.5f;
         public bool useFade;
         public bool stop;
         public bool fadeIn;

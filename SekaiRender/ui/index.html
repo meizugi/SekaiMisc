@@ -788,6 +788,13 @@
               <span>Max Duration Sec (0 = full)</span>
               <input id="expDur" class="input-field" type="number" min="0" step="1" value="0" />
             </label>
+            <label class="form-cell" title="x264 (Exact Quality) matches the live game pixels most closely with compact files; Auto GPU offloads encoding to NVENC / AMF / QSV for faster export on slower CPUs">
+              <span>Video Encoder</span>
+              <select id="expEncoder" class="select-field">
+                <option value="libx264" selected>x264 (Exact Quality)</option>
+                <option value="auto">Auto GPU (NVENC / AMF / QSV)</option>
+              </select>
+            </label>
           </div>
           <div class="settings-check-grid">
             <label class="form-cell check-cell">

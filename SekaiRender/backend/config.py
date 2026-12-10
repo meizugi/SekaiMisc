@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 IS_FROZEN = bool(getattr(sys, "frozen", False))
-APP_VERSION = "1.4.3"
+APP_VERSION = "1.4.4"
 GITHUB_RELEASES_API = "https://api.github.com/repos/meizugi/SekaiMisc/releases/latest"
 APP_ROOT = Path(sys.executable).resolve().parent if IS_FROZEN else Path(__file__).resolve().parents[1]
 WORKSPACE_ROOT = APP_ROOT.parent
@@ -191,6 +191,7 @@ DEFAULT_EXPORT_SETTINGS = {
     "resolution": "1920x1080",
     "fps": 60,
     "crf": 18,
+    "videoEncoder": "libx264",
     "startSec": 0.0,
     "maxDurationSec": 0.0,
     "enableSpringBones": True,

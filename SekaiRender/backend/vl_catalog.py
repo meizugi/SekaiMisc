@@ -463,6 +463,7 @@ class VirtualLiveCatalog:
                     "mcBundle": mc_bundle,
                     "voiceBundle": voice_bundle,
                     "stageId": stage_id,
+                    "musicId": int(s.get("musicId") or 0),
                     "characterIds": summary["characterIds"],
                 })
             elif stype == "music":

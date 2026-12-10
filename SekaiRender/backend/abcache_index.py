@@ -12,7 +12,7 @@ from .config import ABCACHE_PATH, BUNDLES_DIR, DATA_DIR
 
 CACHE_MAGIC = b"SSSKCACHE"
 SLIM_CACHE_PATH = DATA_DIR / "abcache_slim.msgpack"
-SLIM_CACHE_VERSION = 11
+SLIM_CACHE_VERSION = 12
 
 # Root prefixes needed by 3DMV, Gacha, Story Reader, Costume Viewer, and Virtual Live Viewer (plus any transitive deps)
 RELEVANT_PREFIXES = (
@@ -41,6 +41,7 @@ RELEVANT_PREFIXES = (
     "virtual_live/",
     "paid_virtual_live/",
     "streaming_live/",
+    "model3d/model/stage_object/",
 )
 
 

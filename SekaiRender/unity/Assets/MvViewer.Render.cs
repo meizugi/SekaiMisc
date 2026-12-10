@@ -38,8 +38,15 @@ public partial class MvViewer
 
         _recorder = new FfmpegPipeRecorder();
         _recorder.AllocateTargets(w, h, fps);
-        if (_activePlayer != null && _activePlayer.cam != null)
-            _activePlayer.cam.targetTexture = _recorder.RenderTarget;
+        for (int i = 0; i < _players.Count; i++)
+        {
+            if (_players[i]?.cam != null)
+            {
+                _players[i].cam.targetTexture = _recorder.RenderTarget;
+                // Manual cam.Render() runs in RenderEndHook; disabling automatic render avoids 2x GPU work per frame!
+                _players[i].cam.enabled = false;
+            }
+        }
 
         string outPath = _cfg.outputMp4Path;
         Directory.CreateDirectory(Path.GetDirectoryName(outPath));
@@ -48,9 +55,9 @@ public partial class MvViewer
             ? _cfg.audioWavPath
             : null;
         double audioStart = Math.Max(0.0, _renderStartSec + _audioOffsetSec);
-        string args = FfmpegPipeRecorder.BuildArgs(w, h, fps, crf, outPath, audioWav, audioStart, padAudio: true);
+        string args = FfmpegPipeRecorder.BuildArgs(w, h, fps, crf, outPath, audioWav, audioStart, padAudio: true, ffmpegExe: _cfg.ffmpegPath);
 
-        Debug.Log($"[MvViewer] SETUP Starting FFmpeg ({w}x{h} @ {fps}fps, {_totalRenderFrames} frames, audio={audioWav != null}): {outPath}");
+        Debug.Log($"[MvViewer] SETUP Starting FFmpeg ({w}x{h} @ {fps}fps, {_totalRenderFrames} frames, encoder={_recorder.ActiveEncoder}, async={_recorder.UsingAsyncReadback}, audio={audioWav != null}): {outPath}");
         _recorder.StartProcess(_cfg.ffmpegPath, args, "MvFfmpegWriter");
 
         EvaluateAll(_renderStartSec);
@@ -94,6 +101,7 @@ public partial class MvViewer
         if (activeCam == null || _recorder == null || _recorder.RenderTarget == null) return false;
 
         var prevTarget = activeCam.targetTexture;
+        if (activeCam.enabled) activeCam.enabled = false;
         activeCam.targetTexture = _recorder.RenderTarget;
         activeCam.Render();
         if (_cutInTransAlpha > 0.001f)
@@ -177,8 +185,12 @@ public partial class MvViewer
             for (int i = 0; i < _players.Count; i++)
             {
                 var cam = _players[i]?.cam;
-                if (cam != null && cam.targetTexture == _recorder.RenderTarget)
-                    cam.targetTexture = null;
+                if (cam != null)
+                {
+                    if (cam.targetTexture == _recorder.RenderTarget)
+                        cam.targetTexture = null;
+                    cam.enabled = (_players[i] == _activePlayer);
+                }
             }
             int code = _recorder.StopAndDispose("MvViewer");
             _recorder = null;

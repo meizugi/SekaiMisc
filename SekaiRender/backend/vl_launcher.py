@@ -93,11 +93,28 @@ def launch_virtual_live(
     if on_progress:
         on_progress({"stage": "vl_meta", "percent": 10, "message": "Inspecting Virtual Live chapters & scripts..."})
 
+    # Build musicId -> mvKey lookup across the full VL setlist so single-chapter MCs inherit exact mv_data/override_texture/decorations
+    music_id_to_mv_key: dict[int, str] = {}
+    for ch in chapters:
+        if ch.get("kind") == "music" and ch.get("musicId") and ch.get("mvKey"):
+            music_id_to_mv_key[int(ch["musicId"])] = str(ch["mvKey"])
+
+    def _mc_mv_key(ch: dict[str, Any]) -> str:
+        mid = int(ch.get("musicId") or 0)
+        if mid <= 0:
+            return ""
+        return music_id_to_mv_key.get(mid) or f"{mid:04d}"
+
     meta_bundles: list[str] = []
     for ch in selected_chapters:
-        if ch["kind"] in ("mc_scenario", "mc_timeline") and ch.get("mcBundle"):
-            if not (BUNDLES_DIR / ch["mcBundle"]).is_file():
+        if ch["kind"] in ("mc_scenario", "mc_timeline"):
+            if ch.get("mcBundle") and not (BUNDLES_DIR / ch["mcBundle"]).is_file():
                 meta_bundles.append(ch["mcBundle"])
+            mk_mc = _mc_mv_key(ch)
+            if mk_mc:
+                mvd = f"live_pv/mv_data/{mk_mc}"
+                if mvd in sizes and not (BUNDLES_DIR / mvd).is_file():
+                    meta_bundles.append(mvd)
         elif ch["kind"] == "music" and ch.get("mvDataBundle"):
             if not (BUNDLES_DIR / ch["mvDataBundle"]).is_file():
                 meta_bundles.append(ch["mvDataBundle"])
@@ -146,6 +163,26 @@ def launch_virtual_live(
             ):
                 if cand in sizes:
                     root_bundles.add(cand)
+
+            # Inherit musicId-linked stage override textures & decorations (matches Sekai StageManager.SpawnStage)
+            mk_mc = _mc_mv_key(ch)
+            if mk_mc:
+                mvd_rel = f"live_pv/mv_data/{mk_mc}" if f"live_pv/mv_data/{mk_mc}" in sizes else ""
+                mv_meta_mc = _parse_mv_data_for_vl(mvd_rel) if mvd_rel else {"decoIds": [], "overrideTexture": False, "charSlots": []}
+                parsed_mvs[ci] = mv_meta_mc
+                for did in mv_meta_mc["decoIds"]:
+                    db = f"live_pv/model/stage_decoration/{did:04d}"
+                    if db in sizes:
+                        root_bundles.add(db)
+                ov_b = f"live_pv/model/stage_override_texture/{mk_mc}"
+                if ov_b in sizes and (mv_meta_mc["overrideTexture"] or not mvd_rel):
+                    root_bundles.add(ov_b)
+
+            # MC stage props (instruments on stands, drums, keyboards, pianos)
+            for okey in parsed.get("stageObjectKeys") or []:
+                ob = f"model3d/model/stage_object/{okey}"
+                if ob in sizes:
+                    root_bundles.add(ob)
 
             for mk in parsed["motionKeys"]:
                 mb = f"virtual_live/performer/motion/{mk}"
@@ -310,6 +347,21 @@ def launch_virtual_live(
                 elif ev["kind"] == "se":
                     sk = ev.get("seKey") or ""
                     ev_copy["wavPath"] = se_cue_map.get(sk) or se_cue_map.get(sk.lower()) or ""
+                elif ev["kind"] == "stage_object":
+                    okey = ev.get("objectKey") or ""
+                    ev_copy["objectBundle"] = _win64(f"model3d/model/stage_object/{okey}") if okey else ""
+                    # Matches Sekai StageObjectBehaviour: scale = MasterGameCharacter.height * 0.01f when CharacterId > 0, else 1f
+                    obj_scale = 1.0
+                    cid_prop = int(ev.get("charId") or 0)
+                    if cid_prop > 0:
+                        ch_row = vl_catalog._mv.characters.get(cid_prop)
+                        if ch_row and ch_row.get("height"):
+                            obj_scale = float(ch_row["height"]) * 0.01
+                    elif int(ev.get("char3dId") or 0) > 0:
+                        c3_cfg = char3d_configs.get(int(ev["char3dId"]))
+                        if c3_cfg and c3_cfg.get("heightCm"):
+                            obj_scale = float(c3_cfg["heightCm"]) * 0.01
+                    ev_copy["objectScale"] = obj_scale
 
                 # Resolve motion/facial Win64 bundle paths directly
                 if ev.get("motionKey"):
@@ -330,7 +382,25 @@ def launch_virtual_live(
 
             stage_id = int(ch.get("stageId") or 1)
             stage_rel = f"live_pv/model/stage/{stage_id:04d}"
-            stage_bundles = [_win64(b) for b in _expand_deps([stage_rel], deps, sizes) if _win64(b)]
+            mk_mc = _mc_mv_key(ch)
+            mv_meta_mc = parsed_mvs.get(ci) or {"decoIds": [], "overrideTexture": False, "charSlots": []}
+            mc_deco_rels = [
+                f"live_pv/model/stage_decoration/{did:04d}"
+                for did in mv_meta_mc["decoIds"]
+                if f"live_pv/model/stage_decoration/{did:04d}" in sizes
+            ]
+            mc_override_rel = (
+                f"live_pv/model/stage_override_texture/{mk_mc}"
+                if mk_mc and f"live_pv/model/stage_override_texture/{mk_mc}" in sizes and (mv_meta_mc["overrideTexture"] or f"live_pv/mv_data/{mk_mc}" not in sizes)
+                else ""
+            )
+            mc_prop_rels = [
+                f"model3d/model/stage_object/{okey}"
+                for okey in (parsed.get("stageObjectKeys") or [])
+                if f"model3d/model/stage_object/{okey}" in sizes
+            ]
+            stage_roots = [r for r in [stage_rel, *mc_deco_rels, mc_override_rel, *mc_prop_rels] if r]
+            stage_bundles = [_win64(b) for b in _expand_deps(stage_roots, deps, sizes) if _win64(b)]
 
             unity_chapters.append({
                 "kind": "mc",
@@ -339,6 +409,9 @@ def launch_virtual_live(
                 "duration": real_dur,
                 "stageId": stage_id,
                 "stageBundle": _win64(stage_rel),
+                "decorationBundles": [_win64(r) for r in mc_deco_rels if _win64(r)],
+                "stageOverrideTextureBundle": _win64(mc_override_rel) if mc_override_rel else "",
+                "stageOverrideTextureFolder": mc_override_rel,
                 "stageDeps": stage_bundles,
                 "characters": [char3d_configs[c3d] for c3d in parsed["char3dIds"] if c3d in char3d_configs],
                 "events": norm_events,

@@ -135,6 +135,7 @@
       height: h || 1080,
       fps: state.settings.fps || 60,
       crf: state.settings.crf || 18,
+      videoEncoder: state.settings.videoEncoder || "libx264",
       enableSpringBones: false,
       enableDof: Boolean(state.settings.enableDof),
     };

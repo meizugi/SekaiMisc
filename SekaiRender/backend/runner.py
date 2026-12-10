@@ -248,6 +248,7 @@ class UnityRunner:
         output_mp4: str,
         on_progress: ProgressCallback | None = None,
         label: str = "3DMV",
+        video_encoder: str | None = None,
     ) -> dict[str, Any]:
         """Run deterministic MP4 export via standalone Player (preferred) or Unity Editor + FFmpeg."""
         player_exe = find_standalone_player()
@@ -268,6 +269,8 @@ class UnityRunner:
 
         env = os.environ.copy()
         env["SEKAI_MV_CONFIG"] = str(CONFIG_PATH.resolve())
+        if video_encoder:
+            env["SEKAI_VIDEO_ENCODER"] = str(video_encoder)
 
         if player_exe is not None:
             # Headless GPU OpenGLCore (-batchmode without -nographics) skips DWM SwapBuffers VSync pacing

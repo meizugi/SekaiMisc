@@ -237,6 +237,9 @@ def run_story_session(
     player_exe = find_standalone_player()
     env = os.environ.copy()
     env["SEKAI_MV_CONFIG"] = str(STORY_CONFIG_PATH.resolve())
+    video_enc = str(payload.get("videoEncoder") or "").strip()
+    if video_enc:
+        env["SEKAI_VIDEO_ENCODER"] = video_enc
     log_path = DATA_DIR / ("story_render.log" if mode == "render" else "story_live.log")
 
     if player_exe:

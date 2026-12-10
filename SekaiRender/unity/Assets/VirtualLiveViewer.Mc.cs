@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using Sekai;
+using Sekai.Constants;
 using Sekai.Core;
 using Sekai.Core.Graphics;
 using Sekai.Core.Live;
@@ -22,10 +23,16 @@ public partial class VirtualLiveViewer
     private sealed class McActorState
     {
         public int char3dId;
+        public int characterId;
+        public int formationId;
         public string displayName;
         public Transform moverRoot;
         public CharacterModel model;
         public Animator animator;
+        public Transform headBone;
+        public Transform neckBone;
+        public float curLookYaw;
+        public float curLookPitch;
         public PlayableGraph graph;
         public AnimationLayerMixerPlayable layerMixer;
         public AnimationMixerPlayable motionMixer;
@@ -49,7 +56,14 @@ public partial class VirtualLiveViewer
         public bool spawned;
     }
 
+    private sealed class McStagePropState
+    {
+        public GameObject go;
+        public float spawnTime;
+    }
+
     private readonly Dictionary<int, McActorState> _mcActors = new Dictionary<int, McActorState>();
+    private readonly List<McStagePropState> _mcStageProps = new List<McStagePropState>();
     private readonly List<PlayableDirector> _directors = new List<PlayableDirector>();
     private readonly List<TrackAsset> _mutedDuplicateTracks = new List<TrackAsset>();
     private readonly List<Sekai.LivePerformance.EffectTrack> _activeEffectTracks = new List<Sekai.LivePerformance.EffectTrack>();
@@ -118,6 +132,7 @@ public partial class VirtualLiveViewer
             }
         }
         _mcActors.Clear();
+        _mcStageProps.Clear();
 
         for (int i = 0; i < _musicChars.Count; i++)
         {
@@ -242,11 +257,42 @@ public partial class VirtualLiveViewer
                 }
                 if (!string.IsNullOrEmpty(ev.direction) && _standingPositions.TryGetValue(ev.direction, out var dp))
                 {
-                    ev.hasDirectionPos = true;
-                    ev.dirX = dp.x;
-                    ev.dirZ = dp.z;
+                    if (ev.kind == "lookat")
+                    {
+                        ev.x = dp.x;
+                        ev.y = dp.y > 0.01f ? dp.y : 1.35f;
+                        ev.z = dp.z;
+                    }
+                    else
+                    {
+                        ev.hasDirectionPos = true;
+                        ev.dirX = dp.x;
+                        ev.dirZ = dp.z;
+                    }
                 }
             }
+        }
+
+        // Pre-instantiate MC stage props (instruments on stands, drums, keyboards, pianos) under _stageRoot (rotated 180 deg, matching Sekai StageManager.SpawnStageObject)
+        if (ch.events != null && _stageRoot != null)
+        {
+            for (int i = 0; i < ch.events.Length; i++)
+            {
+                var ev = ch.events[i];
+                if (ev.kind != "stage_object" || string.IsNullOrEmpty(ev.objectBundle)) continue;
+                var propGo = InstantiateFirstPrefabFromBundle(ev.objectBundle, _stageRoot.transform);
+                if (propGo == null) continue;
+                propGo.name = $"McStageProp_{i}_{ev.objectKey}";
+                propGo.transform.localPosition = new Vector3(ev.x, ev.y, ev.z);
+                propGo.transform.localEulerAngles = new Vector3(0f, ev.rotY, 0f);
+                float sc = ev.objectScale > 0.01f ? ev.objectScale : 1f;
+                propGo.transform.localScale = new Vector3(sc, sc, sc);
+                propGo.SetActive(false);
+                _spawnedStageObjects.Add(propGo);
+                _mcStageProps.Add(new McStagePropState { go = propGo, spawnTime = ev.time });
+            }
+            if (_mcStageProps.Count > 0)
+                Debug.Log($"[VirtualLiveViewer] Prepared {_mcStageProps.Count} MC stage object(s).");
         }
 
         if (ch.characters != null)
@@ -265,13 +311,28 @@ public partial class VirtualLiveViewer
                 cm.transform.localPosition = Vector3.zero;
                 cm.transform.localRotation = Quaternion.identity;
 
+                var anim = cm.GetComponentInChildren<Animator>(true);
+                Transform headBone = null;
+                Transform neckBone = null;
+                if (anim != null && anim.isHuman)
+                {
+                    try { headBone = anim.GetBoneTransform(HumanBodyBones.Head); } catch { }
+                    try { neckBone = anim.GetBoneTransform(HumanBodyBones.Neck); } catch { }
+                }
+                if (headBone == null) headBone = FindTransformByName(cm.transform, "Head");
+                if (neckBone == null) neckBone = FindTransformByName(cm.transform, "Neck");
+
                 var state = new McActorState
                 {
                     char3dId = c.character3dId,
+                    characterId = c.characterId,
+                    formationId = i,
                     displayName = string.IsNullOrEmpty(c.name) ? $"Char {c.characterId}" : c.name,
                     moverRoot = moverGo.transform,
                     model = cm,
-                    animator = cm.GetComponentInChildren<Animator>(true),
+                    animator = anim,
+                    headBone = headBone,
+                    neckBone = neckBone,
                     spawned = false,
                 };
                 if (state.animator != null) state.animator.applyRootMotion = false;
@@ -281,7 +342,46 @@ public partial class VirtualLiveViewer
             }
         }
 
+        // In MC mode no music MeshTrack is animating concert spotlight cones / additive lens-flare quads,
+        // so hide idle stage beam/flare renderers (while keeping all opaque lamp housings & trusses intact).
+        HideIdleMcStageLightBeams(_mainStageObj);
+        for (int i = 0; i < _stageDecoObjs.Count; i++)
+            HideIdleMcStageLightBeams(_stageDecoObjs[i]);
+
         UpdateMcPlayback(0f, 0f, isSeek: true);
+    }
+
+    private static void HideIdleMcStageLightBeams(GameObject root)
+    {
+        if (root == null) return;
+        var rends = root.GetComponentsInChildren<Renderer>(true);
+        for (int i = 0; i < rends.Length; i++)
+        {
+            var r = rends[i];
+            if (r == null) continue;
+            var mats = r.sharedMaterials;
+            if (mats == null || mats.Length == 0) continue;
+            bool allBeams = true;
+            for (int m = 0; m < mats.Length; m++)
+            {
+                var mat = mats[m];
+                if (mat == null) { allBeams = false; break; }
+                string mn = (mat.name ?? "").ToLowerInvariant();
+                string sn = mat.shader != null ? (mat.shader.name ?? "").ToLowerInvariant() : "";
+                bool isBeamMat =
+                    mn.StartsWith("spotlight_m", StringComparison.Ordinal) ||
+                    mn.StartsWith("flarelight_m", StringComparison.Ordinal) ||
+                    mn.Contains("flare_color_add") ||
+                    sn.Contains("meshflarepara");
+                if (!isBeamMat)
+                {
+                    allBeams = false;
+                    break;
+                }
+            }
+            if (allBeams)
+                r.enabled = false;
+        }
     }
 
     private static void FindMouthBlendShape(GameObject root, out SkinnedMeshRenderer faceSmr, out int idx)
@@ -552,7 +652,7 @@ public partial class VirtualLiveViewer
                     case "spawn":
                         visible = true;
                         pos = new Vector3(ev.x, ev.y, ev.z);
-                        rotY = ev.hasDirectionPos
+                        rotY = (ev.hasDirectionPos && (Mathf.Abs(ev.dirX - pos.x) > 1e-3f || Mathf.Abs(ev.dirZ - pos.z) > 1e-3f))
                             ? Mathf.Rad2Deg * Mathf.Atan2(ev.dirX - pos.x, ev.dirZ - pos.z)
                             : ev.rotY;
                         if (!string.IsNullOrEmpty(ev.motionBundle)) { motionBundle = ev.motionBundle; motionStartT = ev.time; }
@@ -577,7 +677,7 @@ public partial class VirtualLiveViewer
                         float walkRot = distSq > 0.0025f
                             ? Mathf.Rad2Deg * Mathf.Atan2(delta.x, delta.z)
                             : rotY;
-                        float targetRot = ev.hasDirectionPos
+                        float targetRot = (ev.hasDirectionPos && (Mathf.Abs(ev.dirX - dst.x) > 1e-3f || Mathf.Abs(ev.dirZ - dst.z) > 1e-3f))
                             ? Mathf.Rad2Deg * Mathf.Atan2(ev.dirX - dst.x, ev.dirZ - dst.z)
                             : ev.rotY;
 
@@ -609,7 +709,7 @@ public partial class VirtualLiveViewer
                     {
                         float dur = Mathf.Max(0.05f, ev.duration);
                         float u = Mathf.Clamp01((t - ev.time) / dur);
-                        float targetRot = ev.hasDirectionPos
+                        float targetRot = (ev.hasDirectionPos && (Mathf.Abs(ev.dirX - pos.x) > 1e-3f || Mathf.Abs(ev.dirZ - pos.z) > 1e-3f))
                             ? Mathf.Rad2Deg * Mathf.Atan2(ev.dirX - pos.x, ev.dirZ - pos.z)
                             : ev.rotY;
                         rotY = Mathf.LerpAngle(rotY, targetRot, u);
@@ -651,6 +751,160 @@ public partial class VirtualLiveViewer
                 {
                     act.model.transform.localPosition = Vector3.zero;
                     act.model.transform.localRotation = Quaternion.identity;
+                }
+            }
+        }
+
+        // 1b. Toggle MC stage props deterministically (instruments on stands, drums, keyboards, pianos)
+        for (int i = 0; i < _mcStageProps.Count; i++)
+        {
+            var prop = _mcStageProps[i];
+            if (prop.go == null) continue;
+            bool shouldShow = t >= prop.spawnTime;
+            if (prop.go.activeSelf != shouldShow)
+                prop.go.SetActive(shouldShow);
+        }
+
+        // 1c. Apply smooth head/neck LookAt after all actors have updated their transforms & animations
+        foreach (var kv in _mcActors)
+        {
+            var act = kv.Value;
+            if (!act.spawned || act.moverRoot == null || (act.headBone == null && act.neckBone == null))
+                continue;
+
+            VlMcEvent activeLook = null;
+            for (int i = 0; i < events.Length; i++)
+            {
+                var ev = events[i];
+                if (ev.kind != "lookat" || ev.char3dId != act.char3dId || ev.time > t) continue;
+                if (ev.lookAtType == -1)
+                    activeLook = null;
+                else if (ev.continuous || t <= ev.time + Mathf.Max(0.05f, ev.duration))
+                    activeLook = ev;
+                else
+                    activeLook = null;
+            }
+
+            float targetYaw = 0f;
+            float targetPitch = 0f;
+            float speedRate = 1f;
+            if (activeLook != null)
+            {
+                speedRate = Mathf.Max(0.3f, activeLook.speedRate);
+                if (activeLook.lookAtType == 1)
+                {
+                    targetYaw = Mathf.Clamp(activeLook.angleY, -55f, 55f);
+                    targetPitch = Mathf.Clamp(activeLook.angleX, -25f, 25f);
+                }
+                else
+                {
+                    bool hasTargetPos = false;
+                    Vector3 worldTarget = Vector3.zero;
+                    if (activeLook.lookAtType == 0)
+                    {
+                        worldTarget = new Vector3(activeLook.x, activeLook.y > 0.01f ? activeLook.y : 1.35f, activeLook.z);
+                        hasTargetPos = true;
+                    }
+                    else if (activeLook.lookAtType == 2)
+                    {
+                        McActorState targetAct = FindMcActorById(activeLook.targetChar3dId);
+                        if (targetAct != null && targetAct != act && targetAct.spawned && targetAct.moverRoot != null)
+                        {
+                            worldTarget = targetAct.headBone != null
+                                ? targetAct.headBone.position
+                                : (targetAct.moverRoot.position + Vector3.up * 1.4f);
+                            hasTargetPos = true;
+                        }
+                    }
+                    else if (activeLook.lookAtType == 3 && _freeCam != null)
+                    {
+                        worldTarget = _freeCam.transform.position;
+                        hasTargetPos = true;
+                    }
+
+                    if (hasTargetPos)
+                    {
+                        Vector3 headPos = act.headBone != null ? act.headBone.position : (act.moverRoot.position + Vector3.up * 1.4f);
+                        Vector3 localDir = act.moverRoot.InverseTransformDirection(worldTarget - headPos);
+                        if (localDir.sqrMagnitude > 0.0025f)
+                        {
+                            targetYaw = Mathf.Clamp(Mathf.Rad2Deg * Mathf.Atan2(localDir.x, localDir.z), -55f, 55f);
+                            float horiz = Mathf.Sqrt(localDir.x * localDir.x + localDir.z * localDir.z);
+                            targetPitch = Mathf.Clamp(-Mathf.Rad2Deg * Mathf.Atan2(localDir.y, Mathf.Max(0.05f, horiz)), -25f, 25f);
+                        }
+                    }
+                }
+            }
+
+            float blend = isSeek ? 1f : (1f - Mathf.Exp(-6f * speedRate * Mathf.Max(0.001f, dt)));
+            act.curLookYaw = Mathf.Lerp(act.curLookYaw, targetYaw, blend);
+            act.curLookPitch = Mathf.Lerp(act.curLookPitch, targetPitch, blend);
+
+            if (Mathf.Abs(act.curLookYaw) > 0.1f || Mathf.Abs(act.curLookPitch) > 0.1f)
+            {
+                Vector3 upAxis = act.moverRoot.up;
+                Vector3 rightAxis = act.moverRoot.right;
+                if (act.neckBone != null)
+                {
+                    Quaternion qNeck = Quaternion.AngleAxis(act.curLookYaw * 0.30f, upAxis) * Quaternion.AngleAxis(act.curLookPitch * 0.30f, rightAxis);
+                    act.neckBone.rotation = qNeck * act.neckBone.rotation;
+                }
+                if (act.headBone != null)
+                {
+                    Quaternion qHead = Quaternion.AngleAxis(act.curLookYaw * 0.70f, upAxis) * Quaternion.AngleAxis(act.curLookPitch * 0.70f, rightAxis);
+                    act.headBone.rotation = qHead * act.headBone.rotation;
+                }
+            }
+        }
+
+        // 1d. Deterministically evaluate MC LightClip / LightEvent stage & character lighting
+        if (_ambientLight != null)
+        {
+            Color stCol = new Color(0.5f, 0.5f, 0.5f, 1f);
+            float stInt = 1f;
+            for (int i = 0; i < events.Length; i++)
+            {
+                var ev = events[i];
+                if (ev.kind != "light" || ev.lightTarget != 0 || ev.time > t) continue;
+                float u = ev.duration <= 0.001f ? 1f : Mathf.Clamp01((t - ev.time) / ev.duration);
+                Color dstCol = new Color(ev.colorR, ev.colorG, ev.colorB, ev.colorA > 0.01f ? ev.colorA : 1f);
+                stCol = Color.Lerp(stCol, dstCol, u);
+                stInt = Mathf.Lerp(stInt, ev.intensity, u);
+            }
+            _ambientLight.AmbientColor = stCol;
+            _ambientLight.Intensity = stInt;
+            _ambientLight.GlowIntensity = stInt;
+        }
+        if (_charAmbientLights.Count > 0)
+        {
+            foreach (var kv in _mcActors)
+            {
+                var act = kv.Value;
+                int slot = act.formationId;
+                if (slot < 0 || slot >= _charAmbientLights.Count) continue;
+                Color cCol = CharacterLightConstants.CHARACTER_AMBIENT_LIGHT_COLOR;
+                float cInt = 1f;
+                Color rCol = CharacterLightConstants.CHARACTER_RIM_LIGHT_COLOR;
+                bool touched = false;
+                for (int i = 0; i < events.Length; i++)
+                {
+                    var ev = events[i];
+                    if (ev.kind != "light" || ev.lightTarget != 1 || ev.time > t) continue;
+                    if (ev.char3dId != act.char3dId && (ev.char3dId <= 0 || ev.char3dId != act.characterId)) continue;
+                    touched = true;
+                    float u = ev.duration <= 0.001f ? 1f : Mathf.Clamp01((t - ev.time) / ev.duration);
+                    Color dstCol = new Color(ev.colorR, ev.colorG, ev.colorB, 1f);
+                    Color dstRim = new Color(ev.rimR, ev.rimG, ev.rimB, 1f);
+                    cCol = Color.Lerp(cCol, dstCol, u);
+                    cInt = Mathf.Lerp(cInt, ev.intensity, u);
+                    rCol = Color.Lerp(rCol, dstRim, u);
+                }
+                if (touched)
+                {
+                    _charAmbientLights[slot].Color = cCol;
+                    _charAmbientLights[slot].Intensity = cInt;
+                    if (slot < _rimLights.Count && _rimLights[slot] != null)
+                        _rimLights[slot].Color = rCol;
                 }
             }
         }
@@ -772,4 +1026,16 @@ public partial class VirtualLiveViewer
         }
     }
 
+    private McActorState FindMcActorById(int id)
+    {
+        if (id <= 0) return null;
+        if (_mcActors.TryGetValue(id, out var exact))
+            return exact;
+        foreach (var kv in _mcActors)
+        {
+            if (kv.Value.characterId == id)
+                return kv.Value;
+        }
+        return null;
+    }
 }

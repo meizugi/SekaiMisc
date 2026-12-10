@@ -27,6 +27,7 @@
     $("expRes").value = state.settings.resolution || "1920x1080";
     $("expFps").value = String(state.settings.fps || 60);
     $("expCrf").value = String(state.settings.crf || 18);
+    if ($("expEncoder")) $("expEncoder").value = state.settings.videoEncoder || "libx264";
     $("expStart").value = String(state.settings.startSec || 0);
     $("expDur").value = String(state.settings.maxDurationSec || 0);
     $("expSpring").checked = state.settings.enableSpringBones !== false;
@@ -41,6 +42,7 @@
     state.settings.resolution = $("expRes").value || "1920x1080";
     state.settings.fps = parseInt($("expFps").value, 10) || 60;
     state.settings.crf = parseInt($("expCrf").value, 10) || 18;
+    if ($("expEncoder")) state.settings.videoEncoder = $("expEncoder").value || "libx264";
     state.settings.startSec = Math.max(0, parseFloat($("expStart").value) || 0);
     state.settings.maxDurationSec = Math.max(0, parseFloat($("expDur").value) || 0);
     const prevSyncInsert = state.settings.syncInsertCharacters !== false;
@@ -58,7 +60,8 @@
 
   function updateExportSummary() {
     const [, h] = (state.settings.resolution || "1920x1080").split("x");
-    const parts = [`${h || "1080"}p`, `${state.settings.fps || 60} fps`, `CRF ${state.settings.crf || 18}`];
+    const encTag = (state.settings.videoEncoder || "libx264") === "auto" ? "GPU" : "x264";
+    const parts = [`${h || "1080"}p`, `${state.settings.fps || 60} fps`, `CRF ${state.settings.crf || 18}`, encTag];
     if (state.settings.startSec > 0 || state.settings.maxDurationSec > 0) {
       const endTag = state.settings.maxDurationSec > 0 ? `+${state.settings.maxDurationSec}s` : "end";
       parts.push(`${state.settings.startSec}s..${endTag}`);
@@ -66,11 +69,11 @@
     $("exportSpecSummary").textContent = parts.join(" · ");
     const gSpec = $("gachaExportSpecSummary");
     if (gSpec) {
-      gSpec.textContent = [`${h || "1080"}p`, `${state.settings.fps || 60} fps`, `CRF ${state.settings.crf || 18}`].join(" · ");
+      gSpec.textContent = [`${h || "1080"}p`, `${state.settings.fps || 60} fps`, `CRF ${state.settings.crf || 18}`, encTag].join(" · ");
     }
     const sSpec = $("storyExportSpecSummary");
     if (sSpec) {
-      sSpec.textContent = [`${h || "1080"}p`, `${state.settings.fps || 60} fps`, `CRF ${state.settings.crf || 18}`].join(" · ");
+      sSpec.textContent = [`${h || "1080"}p`, `${state.settings.fps || 60} fps`, `CRF ${state.settings.crf || 18}`, encTag].join(" · ");
     }
   }
 
@@ -241,7 +244,7 @@
     if ($("btnCloseBulkDownload")) $("btnCloseBulkDownload").addEventListener("click", closeBulkDownloadModal);
     if ($("bulkDownloadBackdrop")) $("bulkDownloadBackdrop").addEventListener("click", closeBulkDownloadModal);
 
-    for (const id of ["expRes", "expFps", "expCrf", "expStart", "expDur", "expSpring", "expDof", "expTrimIntro", "expSyncInsert"]) {
+    for (const id of ["expRes", "expFps", "expCrf", "expEncoder", "expStart", "expDur", "expSpring", "expDof", "expTrimIntro", "expSyncInsert"]) {
       if ($(id)) $(id).addEventListener("change", readSettingsFromUi);
     }
   }

@@ -15,8 +15,12 @@ public partial class GachaViewer
     {
         if (_recorder != null)
         {
-            if (_mainCam != null && _mainCam.targetTexture == _recorder.RenderTarget)
-                _mainCam.targetTexture = null;
+            if (_mainCam != null)
+            {
+                if (_mainCam.targetTexture == _recorder.RenderTarget)
+                    _mainCam.targetTexture = null;
+                _mainCam.enabled = true;
+            }
             int code = _recorder.StopAndDispose("GachaViewer");
             Debug.Log($"[GachaViewer] ffmpeg exit code = {code}");
             _recorder = null;
@@ -78,6 +82,8 @@ public partial class GachaViewer
             _mainCam.aspect = (float)width / height;
             _mainCam.clearFlags = CameraClearFlags.SolidColor;
             _mainCam.backgroundColor = Color.black;
+            // Manual _mainCam.Render() runs in OnLateRenderCapture; disabling automatic render avoids 2x GPU work per frame!
+            _mainCam.enabled = false;
         }
         if (_director != null)
         {
@@ -101,7 +107,7 @@ public partial class GachaViewer
         string audioWav = (!muteAudio && !string.IsNullOrEmpty(_audioWavPath) && File.Exists(_audioWavPath))
             ? _audioWavPath
             : null;
-        string ffArgs = FfmpegPipeRecorder.BuildArgs(width, height, fps, crf, _recordOutMp4, audioWav, 0.0, padAudio: false);
+        string ffArgs = FfmpegPipeRecorder.BuildArgs(width, height, fps, crf, _recordOutMp4, audioWav, 0.0, padAudio: false, ffmpegExe: ffmpegExe);
         _recorder.StartProcess(ffmpegExe, ffArgs, "GachaFfmpegWriter");
 
         _frameEvaluated = false;
@@ -109,7 +115,7 @@ public partial class GachaViewer
         _renderHookGo.AddComponent<GachaRenderEndHook>().Owner = this;
         _recording = true;
 
-        Debug.Log($"[MvViewer] SETUP Starting Gacha FFmpeg ({width}x{height} @ {fps}fps, {_totalRecordFrames} frames, audio={audioWav != null}): {_recordOutMp4}");
+        Debug.Log($"[MvViewer] SETUP Starting Gacha FFmpeg ({width}x{height} @ {fps}fps, {_totalRecordFrames} frames, encoder={_recorder.ActiveEncoder}, async={_recorder.UsingAsyncReadback}, audio={audioWav != null}): {_recordOutMp4}");
     }
 
     internal void OnLateRenderCapture()

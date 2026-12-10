@@ -462,7 +462,8 @@ class DesktopApi:
                 },
                 bundle_files=bundle_files,
             )
-            res = self.runner.render_mp4(cfg["outputMp4Path"], on_progress=self._emit_progress)
+            video_enc = str(payload.get("videoEncoder") or load_app_settings().get("videoEncoder") or "libx264")
+            res = self.runner.render_mp4(cfg["outputMp4Path"], on_progress=self._emit_progress, video_encoder=video_enc)
             res["renders"] = list_renders()
             return res
         except Exception as exc:
@@ -645,7 +646,8 @@ class DesktopApi:
                 },
                 bundle_files=bundle_files,
             )
-            res = self.runner.render_mp4(cfg["outputMp4Path"], on_progress=self._emit_progress, label="Gacha")
+            video_enc = str(payload.get("videoEncoder") or load_app_settings().get("videoEncoder") or "libx264")
+            res = self.runner.render_mp4(cfg["outputMp4Path"], on_progress=self._emit_progress, label="Gacha", video_encoder=video_enc)
             res["renders"] = list_renders()
             return res
         except Exception as exc:
@@ -795,6 +797,8 @@ class DesktopApi:
             self.catalog.load()
             req = dict(payload or {})
             req["mode"] = "render"
+            if not req.get("videoEncoder"):
+                req["videoEncoder"] = load_app_settings().get("videoEncoder") or "libx264"
             res = run_story_session(
                 req,
                 self.story_catalog,

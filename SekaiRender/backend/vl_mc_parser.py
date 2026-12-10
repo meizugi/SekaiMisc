@@ -114,7 +114,7 @@ def _parse_mc_scenario(bundle_rel: str, catalog: VirtualLiveCatalog) -> dict[str
     """Parse classic MasterOfCeremonyData into normalized deterministic MC events."""
     bp = BUNDLES_DIR / bundle_rel
     if not bp.is_file():
-        return {"events": [], "duration": 10.0, "char3dIds": [], "motionKeys": [], "facialPairs": [], "bgmKeys": [], "seKeys": []}
+        return {"events": [], "duration": 10.0, "char3dIds": [], "motionKeys": [], "facialPairs": [], "bgmKeys": [], "seKeys": [], "stageObjectKeys": []}
 
     env = UnityPy.load(str(bp))
     tree: dict[str, Any] | None = None
@@ -129,7 +129,7 @@ def _parse_mc_scenario(bundle_rel: str, catalog: VirtualLiveCatalog) -> dict[str
         except Exception:
             pass
     if not tree:
-        return {"events": [], "duration": 10.0, "char3dIds": [], "motionKeys": [], "facialPairs": [], "bgmKeys": [], "seKeys": []}
+        return {"events": [], "duration": 10.0, "char3dIds": [], "motionKeys": [], "facialPairs": [], "bgmKeys": [], "seKeys": [], "stageObjectKeys": []}
 
     events: list[dict[str, Any]] = []
     char3d_ids: set[int] = set()
@@ -137,6 +137,7 @@ def _parse_mc_scenario(bundle_rel: str, catalog: VirtualLiveCatalog) -> dict[str
     facial_pairs: set[tuple[int, str]] = set()
     bgm_keys: set[str] = set()
     se_keys: set[str] = set()
+    stage_object_keys: set[str] = set()
     max_t = 0.0
 
     def _rec_char(c3d_id: int) -> int:
@@ -322,7 +323,120 @@ def _parse_mc_scenario(bundle_rel: str, catalog: VirtualLiveCatalog) -> dict[str
         })
         max_t = max(max_t, t0 + dur)
 
-    events.sort(key=lambda e: (e["time"], 0 if e["kind"] == "spawn" else 1))
+    for ev in tree.get("stageObjectSpawnEvents") or []:
+        t0 = _fval(ev, "Time", 0.0)
+        dur = _fval(ev, "Duration", 0.0)
+        okey = str(ev.get("ObjectKey") or "").strip()
+        if not okey:
+            continue
+        stage_object_keys.add(okey)
+        pos = ev.get("Position") or {}
+        c3d = int(ev.get("Character3dId") or 0)
+        events.append({
+            "kind": "stage_object",
+            "time": t0,
+            "duration": dur,
+            "char3dId": c3d,
+            "charId": 0,
+            "objectKey": okey,
+            "x": _fval(pos, "x", 0.0),
+            "y": _fval(pos, "y", 0.0),
+            "z": _fval(pos, "z", 0.0),
+            "rotY": _fval(ev, "Rotation", 0.0),
+        })
+        max_t = max(max_t, t0 + dur)
+
+    for ev in tree.get("lightEvents") or []:
+        t0 = _fval(ev, "Time", 0.0)
+        dur = max(0.0, _fval(ev, "Duration", 0.0))
+        lcol = ev.get("LightColor") or {}
+        rcol = ev.get("RimColor") or {}
+        events.append({
+            "kind": "light",
+            "time": t0,
+            "duration": dur,
+            "lightTarget": int(ev.get("Target") or 0),
+            "char3dId": int(ev.get("Character3dId") or 0),
+            "intensity": _fval(ev, "Intensity", 1.0),
+            "colorR": _fval(lcol, "r", 0.5),
+            "colorG": _fval(lcol, "g", 0.5),
+            "colorB": _fval(lcol, "b", 0.5),
+            "colorA": _fval(lcol, "a", 1.0),
+            "rimR": _fval(rcol, "r", 0.5),
+            "rimG": _fval(rcol, "g", 0.5),
+            "rimB": _fval(rcol, "b", 0.5),
+        })
+        max_t = max(max_t, t0 + dur)
+
+    for ev in tree.get("startLookAtByPosEvents") or []:
+        t0 = _fval(ev, "Time", 0.0)
+        p = ev.get("pos") or {}
+        events.append({
+            "kind": "lookat",
+            "time": t0,
+            "duration": max(0.05, _fval(ev, "Duration", 0.0)),
+            "char3dId": _rec_char(int(ev.get("Character3dId") or 0)),
+            "lookAtType": 0,
+            "x": _fval(p, "x", 0.0),
+            "y": _fval(p, "y", 1.3),
+            "z": _fval(p, "z", 0.0),
+            "speedRate": max(0.2, _fval(ev, "speedRate", 1.0)),
+            "continuous": True,
+        })
+
+    for ev in tree.get("startLookAtByAngleEvents") or []:
+        t0 = _fval(ev, "Time", 0.0)
+        ang = ev.get("angle") or {}
+        events.append({
+            "kind": "lookat",
+            "time": t0,
+            "duration": max(0.05, _fval(ev, "Duration", 0.0)),
+            "char3dId": _rec_char(int(ev.get("Character3dId") or 0)),
+            "lookAtType": 1,
+            "angleX": _fval(ang, "x", 0.0),
+            "angleY": _fval(ang, "y", 0.0),
+            "speedRate": max(0.2, _fval(ev, "speedRate", 1.0)),
+            "continuous": True,
+        })
+
+    for ev in tree.get("startLookAtByCharaEvents") or []:
+        t0 = _fval(ev, "Time", 0.0)
+        events.append({
+            "kind": "lookat",
+            "time": t0,
+            "duration": max(0.05, _fval(ev, "Duration", 0.0)),
+            "char3dId": _rec_char(int(ev.get("Character3dId") or 0)),
+            "lookAtType": 2,
+            "targetChar3dId": int(ev.get("targetCharacter3dId") or 0),
+            "speedRate": max(0.2, _fval(ev, "speedRate", 1.0)),
+            "continuous": True,
+        })
+
+    for ev in tree.get("startLookAtByPlayerEvents") or []:
+        t0 = _fval(ev, "Time", 0.0)
+        events.append({
+            "kind": "lookat",
+            "time": t0,
+            "duration": max(0.05, _fval(ev, "Duration", 0.0)),
+            "char3dId": _rec_char(int(ev.get("Character3dId") or 0)),
+            "lookAtType": 3,
+            "speedRate": max(0.2, _fval(ev, "speedRate", 1.0)),
+            "continuous": True,
+        })
+
+    for ev in tree.get("stopLookAtEvents") or []:
+        t0 = _fval(ev, "Time", 0.0)
+        events.append({
+            "kind": "lookat",
+            "time": t0,
+            "duration": 0.05,
+            "char3dId": _rec_char(int(ev.get("Character3dId") or 0)),
+            "lookAtType": -1,
+            "speedRate": max(0.2, _fval(ev, "speedRate", 1.0)),
+            "continuous": True,
+        })
+
+    events.sort(key=lambda e: (e["time"], 0 if e["kind"] in ("spawn", "stage_object") else 1))
     return {
         "events": events,
         "duration": max(4.0, max_t + 1.5),
@@ -331,6 +445,7 @@ def _parse_mc_scenario(bundle_rel: str, catalog: VirtualLiveCatalog) -> dict[str
         "facialPairs": sorted(facial_pairs),
         "bgmKeys": sorted(bgm_keys),
         "seKeys": sorted(se_keys),
+        "stageObjectKeys": sorted(stage_object_keys),
     }
 
 
@@ -338,7 +453,7 @@ def _parse_mc_timeline(bundle_rel: str, catalog: VirtualLiveCatalog) -> dict[str
     """Parse modern MCTimeline TimelineAsset into the same normalized deterministic MC event schema."""
     bp = BUNDLES_DIR / bundle_rel
     if not bp.is_file():
-        return {"events": [], "duration": 10.0, "char3dIds": [], "motionKeys": [], "facialPairs": [], "bgmKeys": [], "seKeys": []}
+        return {"events": [], "duration": 10.0, "char3dIds": [], "motionKeys": [], "facialPairs": [], "bgmKeys": [], "seKeys": [], "stageObjectKeys": []}
 
     env = UnityPy.load(str(bp))
     objs_by_pid: dict[int, tuple[str, dict[str, Any]]] = {}
@@ -367,6 +482,7 @@ def _parse_mc_timeline(bundle_rel: str, catalog: VirtualLiveCatalog) -> dict[str
     facial_pairs: set[tuple[int, str]] = set()
     bgm_keys: set[str] = set()
     se_keys: set[str] = set()
+    stage_object_keys: set[str] = set()
     max_t = 0.0
 
     def _resolve_pos(clip_tree: dict[str, Any]) -> tuple[float, float, float, str]:
@@ -377,25 +493,28 @@ def _parse_mc_timeline(bundle_rel: str, catalog: VirtualLiveCatalog) -> dict[str
         pv = clip_tree.get("position") or {}
         return (_fval(pv, "x", 0.0), _fval(pv, "y", 0.0), _fval(pv, "z", -2.0), tpos)
 
-    def _resolve_rot_y(clip_tree: dict[str, Any], px: float, pz: float) -> tuple[float, str, bool, float, float]:
+    def _resolve_rot_y(clip_tree: dict[str, Any], px: float, pz: float, allow_zero_dist_dp: bool = False) -> tuple[float, str, bool, float, float]:
         import math
         dstr = str(clip_tree.get("direction") or "").strip()
         if dstr.lower() == "front":
             return -180.0, "", False, 0.0, 0.0
         if dstr.lower() == "back":
             return 0.0, "", False, 0.0, 0.0
-        dp = clip_tree.get("directionPos") or {}
+        dp = clip_tree.get("directionPos")
+        # Matches Sekai MCTimelineUtil.GetRotation: empty direction looks at directionPos (even when it is (0,0,0) stage center!)
+        has_dp = isinstance(dp, dict) and not dstr
         tx, tz = _fval(dp, "x", 0.0), _fval(dp, "z", 0.0)
-        has_dp = isinstance(dp, dict) and (abs(tx) > 1e-4 or abs(tz) > 1e-4)
         if dstr and dstr in standing_pos:
             tx, _, tz = standing_pos[dstr]
             dstr = ""
             has_dp = True
         if has_dp and (abs(tx - px) > 1e-3 or abs(tz - pz) > 1e-3):
             return math.degrees(math.atan2(tx - px, tz - pz)), dstr, True, tx, tz
+        if has_dp and allow_zero_dist_dp:
+            return -180.0, dstr, True, tx, tz
         if "rotationY" in clip_tree and clip_tree.get("rotationY") is not None:
-            return _fval(clip_tree, "rotationY", -180.0), dstr, has_dp, tx, tz
-        return -180.0, dstr, has_dp, tx, tz
+            return _fval(clip_tree, "rotationY", -180.0), dstr, False, tx, tz
+        return -180.0, dstr, False, tx, tz
 
     for _pid, (sname, tree) in objs_by_pid.items():
         if not sname.startswith("MCTimeline") or not sname.endswith("Track"):
@@ -483,7 +602,7 @@ def _parse_mc_timeline(bundle_rel: str, catalog: VirtualLiveCatalog) -> dict[str
                 })
             elif cname == "CharacterRotateClip":
                 px, py, pz, _ = _resolve_pos(ctree)
-                ry, dkey, hdp, dx, dz = _resolve_rot_y(ctree, px, pz)
+                ry, dkey, hdp, dx, dz = _resolve_rot_y(ctree, px, pz, allow_zero_dist_dp=True)
                 events.append({
                     "kind": "rotate",
                     "time": t0,
@@ -561,8 +680,70 @@ def _parse_mc_timeline(bundle_rel: str, catalog: VirtualLiveCatalog) -> dict[str
                     "colorB": _fval(col, "b", 0.0),
                     "colorA": _fval(col, "a", 1.0),
                 })
+            elif cname == "StageObjectClip":
+                for item in ctree.get("StageObjectDataList") or []:
+                    okey = str(item.get("ObjectKey") or "").strip()
+                    if not okey:
+                        continue
+                    stage_object_keys.add(okey)
+                    pos = item.get("Position") or {}
+                    events.append({
+                        "kind": "stage_object",
+                        "time": t0,
+                        "duration": dur,
+                        "char3dId": 0,
+                        "charId": int(item.get("CharacterId") or 0),
+                        "objectKey": okey,
+                        "x": _fval(pos, "x", 0.0),
+                        "y": _fval(pos, "y", 0.0),
+                        "z": _fval(pos, "z", 0.0),
+                        "rotY": _fval(item, "Rotation", 0.0),
+                    })
+            elif cname == "CharacterLookAtClip":
+                ttype = int(ctree.get("targetType") or 0)
+                dstr = str(ctree.get("direction") or "").strip()
+                pv = ctree.get("position") or {}
+                lx, ly, lz = _fval(pv, "x", 0.0), _fval(pv, "y", 1.3), _fval(pv, "z", 0.0)
+                if ttype == 0 and dstr and dstr in standing_pos:
+                    lx, ly, lz = standing_pos[dstr]
+                    dstr = ""
+                ang = ctree.get("angle") or {}
+                spd_map = {0: 0.7, 1: 1.0, 2: 1.5, 3: 2.5}
+                spd_enum = int(ctree.get("speedType") if ctree.get("speedType") is not None else 1)
+                events.append({
+                    "kind": "lookat",
+                    "time": t0,
+                    "duration": max(0.05, dur),
+                    "char3dId": c3d,
+                    "lookAtType": ttype,
+                    "targetChar3dId": int(ctree.get("targerCharacterId") or 0),
+                    "direction": dstr,
+                    "x": lx,
+                    "y": ly,
+                    "z": lz,
+                    "angleX": _fval(ang, "x", 0.0),
+                    "angleY": _fval(ang, "y", 0.0),
+                    "speedRate": spd_map.get(spd_enum, 1.0),
+                    "continuous": bool(ctree.get("isContinuousLookAt")),
+                })
+            elif cname == "LightClip":
+                events.append({
+                    "kind": "light",
+                    "time": t0,
+                    "duration": max(0.05, dur),
+                    "lightTarget": int(ctree.get("targetType") or 0),
+                    "char3dId": int(ctree.get("characterId") or 0),
+                    "intensity": _fval(ctree, "intensity", 1.0),
+                    "colorR": 0.5,
+                    "colorG": 0.5,
+                    "colorB": 0.5,
+                    "colorA": 1.0,
+                    "rimR": 0.5,
+                    "rimG": 0.5,
+                    "rimB": 0.5,
+                })
 
-    events.sort(key=lambda e: (e["time"], 0 if e["kind"] == "spawn" else 1))
+    events.sort(key=lambda e: (e["time"], 0 if e["kind"] in ("spawn", "stage_object") else 1))
     return {
         "events": events,
         "duration": max(4.0, max_t + 1.5),
@@ -571,6 +752,7 @@ def _parse_mc_timeline(bundle_rel: str, catalog: VirtualLiveCatalog) -> dict[str
         "facialPairs": sorted(facial_pairs),
         "bgmKeys": sorted(bgm_keys),
         "seKeys": sorted(se_keys),
+        "stageObjectKeys": sorted(stage_object_keys),
     }
 
 

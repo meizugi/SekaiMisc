@@ -33,6 +33,8 @@ public partial class StoryViewer
         _recorder = new FfmpegPipeRecorder();
         _recorder.AllocateTargets(w, h, fps);
         _cam.targetTexture = _recorder.RenderTarget;
+        // Manual _cam.Render() runs in OnLateRenderTick; disabling automatic render avoids 2x GPU work per frame!
+        _cam.enabled = false;
         UpdateQuadToFrustum(_bgPrimaryGo.transform, _camCurrentOrtho);
         UpdateQuadToFrustum(_bgFadeGo.transform, _camCurrentOrtho);
 
@@ -44,8 +46,8 @@ public partial class StoryViewer
             throw new InvalidOperationException("outputMp4Path is required for render mode.");
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outPath)));
 
-        string args = FfmpegPipeRecorder.BuildArgs(w, h, fps, crf, outPath);
-        Debug.Log($"[StoryViewer] SETUP Starting FFmpeg ({w}x{h} @ {fps}fps, crf={crf}): {outPath}");
+        string args = FfmpegPipeRecorder.BuildArgs(w, h, fps, crf, outPath, ffmpegExe: _cfg.ffmpegPath);
+        Debug.Log($"[StoryViewer] SETUP Starting FFmpeg ({w}x{h} @ {fps}fps, crf={crf}, encoder={_recorder.ActiveEncoder}, async={_recorder.UsingAsyncReadback}): {outPath}");
         _recorder.StartProcess(_cfg.ffmpegPath, args, "StoryFfmpegWriter");
 
         var hookGo = new GameObject("StoryRenderEndHook");
@@ -142,8 +144,12 @@ public partial class StoryViewer
     {
         if (_recorder != null)
         {
-            if (_cam != null && _cam.targetTexture == _recorder.RenderTarget)
-                _cam.targetTexture = null;
+            if (_cam != null)
+            {
+                if (_cam.targetTexture == _recorder.RenderTarget)
+                    _cam.targetTexture = null;
+                _cam.enabled = true;
+            }
             _recorder.StopAndDispose("StoryViewer");
             _recorder = null;
         }

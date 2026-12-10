@@ -183,6 +183,7 @@
       height: h || 1080,
       fps: state.settings.fps || 60,
       crf: state.settings.crf || 18,
+      videoEncoder: state.settings.videoEncoder || "libx264",
       startSec: state.settings.startSec || 0,
       maxDurationSec: state.settings.maxDurationSec || 0,
       trimSilentIntro: state.settings.trimSilentIntro !== false,
