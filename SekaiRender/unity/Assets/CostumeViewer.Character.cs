@@ -204,7 +204,8 @@ public partial class CostumeViewer
             if (!string.IsNullOrEmpty(req.headName))
             {
                 string headPath = $"{OnDemandRoot}live_pv/model/characterv2/head_optional/{req.headName}/optional.prefab";
-                var headPrefab = LoadAsset<GameObject>(headPath);
+                var headPrefab = LoadAsset<GameObject>(headPath)
+                                 ?? LoadAsset<GameObject>($"{OnDemandRoot}live_pv/model/character/head_optional/{req.headName}/optional.prefab");
                 if (headPrefab != null)
                 {
                     partsGroup.Accessory = new CharacterModelParts { Prefab = headPrefab };

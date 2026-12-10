@@ -296,6 +296,15 @@ public partial class MvViewer : MonoBehaviour
             return;
         }
 
+        if (string.Equals(_cfg.appMode, "mysekai", StringComparison.OrdinalIgnoreCase))
+        {
+            Debug.Log("[MvViewer] Dispatching to MysekaiViewer (appMode=mysekai)");
+            var msGo = new GameObject("MysekaiViewer");
+            msGo.AddComponent<MysekaiViewer>();
+            enabled = false;
+            return;
+        }
+
         _renderMode = string.Equals(_cfg.mode, "render", StringComparison.OrdinalIgnoreCase);
         _showHud = !_renderMode;
         Application.runInBackground = true;

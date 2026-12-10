@@ -46,6 +46,15 @@ VL_MASTER_FILES = [
     "character3ds.json",
 ]
 
+# MySEKAI Chibi & Interactive Furniture master DB tables (loaded lazily by MySEKAI Studio)
+MYSEKAI_MASTER_FILES = [
+    "mysekaiFixtures.json",
+    "mysekaiCharacterTalkMotions.json",
+    "mysekaiCharacterTalkSoloActions.json",
+    "mysekaiCharacterTalkFixtureTimelines.json",
+    "mysekaiCharacterTalkNoTalkMysekaiFixtureActions.json",
+]
+
 
 def download_master_file(fn: str) -> Path:
     """Atomically download and JSON-validate a single master DB file."""
@@ -80,6 +89,15 @@ def ensure_vl_master_db(force: bool = False) -> None:
     """Ensure all Virtual Live / Connect Live JP master JSON tables exist locally and are valid JSON."""
     MASTER_DIR.mkdir(parents=True, exist_ok=True)
     for fn in VL_MASTER_FILES:
+        dst = MASTER_DIR / fn
+        if force or not dst.is_file() or dst.stat().st_size == 0:
+            download_master_file(fn)
+
+
+def ensure_mysekai_master_db(force: bool = False) -> None:
+    """Ensure all MySEKAI Chibi & Furniture JP master JSON tables exist locally and are valid JSON."""
+    MASTER_DIR.mkdir(parents=True, exist_ok=True)
+    for fn in MYSEKAI_MASTER_FILES:
         dst = MASTER_DIR / fn
         if force or not dst.is_file() or dst.stat().st_size == 0:
             download_master_file(fn)

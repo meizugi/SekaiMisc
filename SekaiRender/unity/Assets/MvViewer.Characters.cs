@@ -348,7 +348,8 @@ public partial class MvViewer
         if (!string.IsNullOrEmpty(s.headName))
         {
             string headPath = $"{OnDemandRoot}live_pv/model/characterv2/head_optional/{s.headName}/optional.prefab";
-            var headPrefab = LoadAsset<GameObject>(headPath);
+            var headPrefab = LoadAsset<GameObject>(headPath)
+                             ?? LoadAsset<GameObject>($"{OnDemandRoot}live_pv/model/character/head_optional/{s.headName}/optional.prefab");
             if (headPrefab != null)
             {
                 partsGroup.Accessory = new CharacterModelParts { Prefab = headPrefab };

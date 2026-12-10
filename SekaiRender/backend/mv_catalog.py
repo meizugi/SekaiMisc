@@ -526,7 +526,9 @@ class MvCatalog:
                 roots.append(s["bodyColorBundle"])
             roots.append(f"live_pv/model/characterv2/face/{face_name}")
             if head_name:
-                roots.append(f"live_pv/model/characterv2/head_optional/{head_name}")
+                v2_h = f"live_pv/model/characterv2/head_optional/{head_name}"
+                v1_h = f"live_pv/model/character/head_optional/{head_name}"
+                roots.append(v2_h if v2_h in sizes else (v1_h if v1_h in sizes else v2_h))
             if head_color_bundle:
                 roots.append(head_color_bundle)
 

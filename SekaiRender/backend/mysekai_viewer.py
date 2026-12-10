@@ -1,0 +1,372 @@
+"""Interactive MySEKAI Chibi & Interactive Furniture session manager, Win32 viewport docker, and IPC bridge."""
+
+from __future__ import annotations
+
+import ctypes
+import ctypes.wintypes as wt
+import json
+import os
+import subprocess
+import threading
+import time
+import urllib.request
+from typing import Any, Callable
+
+from .bundle_retarget import WIN64_BUNDLES_DIR, ensure_win64_bundles
+from .config import BUNDLES_DIR, DATA_DIR, ensure_dirs, find_standalone_player
+from .costume_viewer import (
+    _GWL_EXSTYLE,
+    _GWL_STYLE,
+    _GWLP_HWNDPARENT,
+    _HWND_TOP,
+    _SW_HIDE,
+    _SW_SHOW,
+    _SWP_FRAMECHANGED,
+    _SWP_HIDEWINDOW,
+    _SWP_NOACTIVATE,
+    _SWP_SHOWWINDOW,
+    _USER32,
+    _WS_CAPTION,
+    _WS_EX_APPWINDOW,
+    _WS_EX_TOOLWINDOW,
+    _WS_MAXIMIZEBOX,
+    _WS_MINIMIZEBOX,
+    _WS_POPUP,
+    _WS_SYSMENU,
+    _WS_THICKFRAME,
+    _find_window_by_pid,
+    _get_pywebview_hwnd,
+    _pick_free_port,
+)
+from .downloader import download_bundles
+from .mysekai_catalog import MysekaiCatalog
+
+ProgressCallback = Callable[[dict[str, Any]], None]
+MYSEKAI_CONFIG_PATH = DATA_DIR / "mysekai_config.json"
+
+
+class MysekaiViewerController:
+    """Manages a live, reusable SekaiMvPlayer.exe instance in appMode='mysekai' with Win32 docking."""
+
+    def __init__(self, mysekai_catalog: MysekaiCatalog) -> None:
+        self._catalog = mysekai_catalog
+        self._lock = threading.RLock()
+        self._proc: subprocess.Popen[Any] | None = None
+        self._ipc_port: int = 0
+        self._unity_hwnd: int = 0
+        self._window_ref: Any = None
+        self._visible: bool = False
+        self._last_rect: tuple[int, int, int, int] = (0, 0, 640, 720)
+        self._shared_ready: bool = False
+        self._active_unit_id: int = 0
+
+    def attach_window(self, window: Any) -> None:
+        self._window_ref = window
+
+    def is_running(self) -> bool:
+        return self._proc is not None and self._proc.poll() is None
+
+    def _http_call(self, path: str, payload: dict[str, Any] | None = None, timeout: float = 15.0) -> dict[str, Any]:
+        if not self._ipc_port:
+            raise RuntimeError("MySEKAI viewer IPC port not initialized.")
+        url = f"http://127.0.0.1:{self._ipc_port}{path}"
+        if payload is not None:
+            data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"}, method="POST")
+        else:
+            req = urllib.request.Request(url, method="GET")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="ignore")
+            return json.loads(raw) if raw else {"ok": True}
+
+    def _expand_deps(self, roots: list[str]) -> list[str]:
+        sizes = self._catalog._ab.sizes
+        deps = self._catalog._ab.deps
+        visited: set[str] = set()
+        stack = [r for r in roots if r and r in sizes]
+        while stack:
+            cur = stack.pop()
+            if cur in visited:
+                continue
+            visited.add(cur)
+            for d in deps.get(cur) or []:
+                # Skip mobile-compiled mysekai/shader (we rebind cleanly to desktop URP shaders in Unity)
+                if d == "mysekai/shader":
+                    continue
+                if d in sizes and d not in visited:
+                    stack.append(d)
+        return sorted(visited)
+
+    @staticmethod
+    def _win64(rel: str) -> str:
+        p = WIN64_BUNDLES_DIR / rel
+        return str(p.resolve()) if rel and p.is_file() else ""
+
+    def _ensure_bundles_ready(self, roots: list[str], on_progress: ProgressCallback | None = None, label: str = "MySEKAI") -> tuple[bool, list[str], str]:
+        expanded = self._expand_deps(roots)
+        missing = [b for b in expanded if not (BUNDLES_DIR / b).is_file()]
+        if missing:
+            if on_progress:
+                on_progress({"stage": "mysekai", "percent": 25, "message": f"Downloading {len(missing)} {label} bundle(s)..."})
+            dl = download_bundles(missing, workers=12)
+            if not dl.get("ok"):
+                return False, [], str(dl.get("error") or "Download failed")
+        if on_progress:
+            on_progress({"stage": "mysekai", "percent": 65, "message": f"Preparing {label} 3D assets..."})
+        ensure_win64_bundles(expanded, workers=8)
+        return True, expanded, ""
+
+    def load_chibi(self, req: dict[str, Any], on_progress: ProgressCallback | None = None) -> dict[str, Any]:
+        """Download/retarget a MySEKAI chibi model + shared motion/settings bundles and show in live viewport."""
+        ensure_dirs()
+        self._catalog.ensure_loaded()
+        with self._lock:
+            unit_id = int(req.get("unitId") or 1)
+            ch = self._catalog._chibis_by_unit.get(unit_id)
+            if not ch:
+                return {"ok": False, "error": f"Unknown MySEKAI character unit: {unit_id}"}
+
+            roots = [ch["modelBundle"]]
+            if not self._shared_ready:
+                roots.extend(["mysekai/character_motion", "mysekai/character_settings"])
+            ok, expanded, err = self._ensure_bundles_ready(roots, on_progress=on_progress, label=ch["shortName"])
+            if not ok:
+                return {"ok": False, "error": err}
+            self._shared_ready = True
+            self._active_unit_id = unit_id
+
+            # Ensure motion catalog rescans character_motion now that it's downloaded
+            if (BUNDLES_DIR / "mysekai/character_motion").is_file():
+                self._catalog._scan_character_motion_clips(BUNDLES_DIR / "mysekai/character_motion")
+
+            char_deps = [self._win64(b) for b in expanded if b.startswith("mysekai/character/") and self._win64(b)]
+            motion_win64 = self._win64("mysekai/character_motion")
+            settings_win64 = self._win64("mysekai/character_settings")
+
+            load_payload = {
+                "appMode": "mysekai",
+                "ipcPort": int(self._ipc_port),
+                "unitId": unit_id,
+                "characterId": int(ch["characterId"]),
+                "name": ch["name"],
+                "modelBundle": self._win64(ch["modelBundle"]),
+                "depBundles": char_deps,
+                "motionBundle": motion_win64,
+                "settingsBundle": settings_win64,
+                "idleMotion": ch["idleMotion"],
+                "backdrop": str(req.get("backdrop") or "light"),
+                "cameraPreset": str(req.get("cameraPreset") or "front"),
+                "autoRotate": bool(req.get("autoRotate", False)),
+            }
+
+            if self.is_running():
+                try:
+                    res = self._http_call("/load", load_payload, timeout=20.0)
+                    if on_progress:
+                        on_progress({"stage": "mysekai", "percent": 100, "message": f"{ch['name']} ready."})
+                    return {"ok": bool(res.get("ok", True)), "swapped": True, "error": res.get("error", "")}
+                except Exception:
+                    self._terminate_unlocked()
+
+            player_exe = find_standalone_player()
+            if not player_exe:
+                return {"ok": False, "error": "Standalone SekaiMvPlayer.exe not found."}
+
+            self._ipc_port = _pick_free_port()
+            load_payload["ipcPort"] = int(self._ipc_port)
+            MYSEKAI_CONFIG_PATH.write_text(json.dumps(load_payload, indent=2, ensure_ascii=False), encoding="utf-8")
+
+            log_path = DATA_DIR / "mysekai_viewer.log"
+            env = os.environ.copy()
+            env["SEKAI_MV_CONFIG"] = str(MYSEKAI_CONFIG_PATH.resolve())
+
+            can_dock = os.name == "nt" and _get_pywebview_hwnd(self._window_ref) != 0
+            cmd = [
+                str(player_exe),
+                "-force-glcore",
+                "-screen-fullscreen", "0",
+                "-screen-width", "640",
+                "-screen-height", "720",
+                "-logFile", str(log_path),
+            ]
+            if can_dock:
+                cmd.append("-popupwindow")
+
+            if on_progress:
+                on_progress({"stage": "mysekai", "percent": 82, "message": "Starting MySEKAI 3D Viewport..."})
+
+            popen_kwargs: dict[str, Any] = {"env": env}
+            if os.name == "nt" and can_dock:
+                si = subprocess.STARTUPINFO()
+                si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+                si.wShowWindow = _SW_HIDE
+                popen_kwargs["startupinfo"] = si
+
+            self._proc = subprocess.Popen(cmd, **popen_kwargs)
+            self._unity_hwnd = 0
+
+            deadline = time.monotonic() + 18.0
+            ready = False
+            while time.monotonic() < deadline:
+                if self._proc.poll() is not None:
+                    return {"ok": False, "error": f"MySEKAI viewer exited early (rc={self._proc.returncode}). Check data/mysekai_viewer.log."}
+                if os.name == "nt" and can_dock and _USER32 is not None:
+                    if not self._unity_hwnd:
+                        h = _find_window_by_pid(self._proc.pid)
+                        if h:
+                            self._unity_hwnd = h
+                            _USER32.ShowWindow(h, _SW_HIDE)
+                try:
+                    h_res = self._http_call("/health", None, timeout=1.0)
+                    if h_res.get("ok"):
+                        ready = True
+                        break
+                except Exception:
+                    pass
+                time.sleep(0.15)
+
+            if not ready:
+                self._terminate_unlocked()
+                return {"ok": False, "error": "Timed out waiting for MySEKAI 3D Viewport."}
+
+            if os.name == "nt" and can_dock:
+                self._apply_dock_geometry_unlocked()
+
+            if on_progress:
+                on_progress({"stage": "mysekai", "percent": 100, "message": f"{ch['name']} ready."})
+            return {"ok": True, "pid": self._proc.pid, "port": self._ipc_port}
+
+    def play_motion(self, req: dict[str, Any]) -> dict[str, Any]:
+        """Play a chibi motion (Idle / Walk / Run / Solo / Emote) and automatically despawn any active furniture."""
+        with self._lock:
+            if not self.is_running():
+                return {"ok": False, "error": "MySEKAI viewport is not running."}
+            try:
+                return self._http_call("/motion", {
+                    "clipBase": str(req.get("clipBase") or ""),
+                    "eyePreset": str(req.get("eyePreset") or "normal"),
+                    "mouthPreset": str(req.get("mouthPreset") or "normal01"),
+                    "loop": bool(req.get("loop", True)),
+                }, timeout=10.0)
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+    def play_fixture(self, req: dict[str, Any], on_progress: ProgressCallback | None = None) -> dict[str, Any]:
+        """Download/retarget a fixture + its timeline, spawn it, play interaction, and auto-despawn when done."""
+        ensure_dirs()
+        with self._lock:
+            if not self.is_running():
+                return {"ok": False, "error": "MySEKAI viewport is not running."}
+            fix_bundle = str(req.get("fixtureBundle") or "")
+            tl_bundle = str(req.get("timelineBundle") or "")
+            tl_name = str(req.get("timelineName") or "")
+            fix_name = str(req.get("fixtureName") or "Furniture")
+            if not fix_bundle or not tl_bundle:
+                return {"ok": False, "error": "Missing fixtureBundle or timelineBundle."}
+
+            ok, expanded, err = self._ensure_bundles_ready([fix_bundle, tl_bundle], on_progress=on_progress, label=fix_name)
+            if not ok:
+                return {"ok": False, "error": err}
+
+            dep_paths = [self._win64(b) for b in expanded if self._win64(b)]
+            try:
+                res = self._http_call("/fixture", {
+                    "fixtureName": fix_name,
+                    "fixtureBundle": self._win64(fix_bundle),
+                    "timelineBundle": self._win64(tl_bundle),
+                    "timelineName": tl_name,
+                    "depBundles": dep_paths,
+                    "loop": bool(req.get("loop", False)),
+                }, timeout=20.0)
+                if on_progress:
+                    on_progress({"stage": "mysekai", "percent": 100, "message": f"Playing: {fix_name}"})
+                return res
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+    def set_camera(self, preset: str | None = None, auto_rotate: bool | None = None) -> dict[str, Any]:
+        with self._lock:
+            if not self.is_running():
+                return {"ok": False, "error": "MySEKAI viewport is not running."}
+            body: dict[str, Any] = {
+                "preset": str(preset) if preset is not None else "",
+                "autoRotate": (1 if auto_rotate else 0) if auto_rotate is not None else -1,
+            }
+            try:
+                return self._http_call("/camera", body, timeout=5.0)
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+    def set_backdrop(self, backdrop: str) -> dict[str, Any]:
+        with self._lock:
+            if not self.is_running():
+                return {"ok": False, "error": "MySEKAI viewport is not running."}
+            try:
+                return self._http_call("/backdrop", {"backdrop": str(backdrop or "light")}, timeout=5.0)
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+    def set_viewport_bounds(self, x: int, y: int, width: int, height: int, visible: bool = True) -> dict[str, Any]:
+        with self._lock:
+            self._last_rect = (int(x), int(y), max(120, int(width)), max(120, int(height)))
+            self._visible = bool(visible)
+            if self.is_running() and os.name == "nt":
+                self._apply_dock_geometry_unlocked()
+            return {"ok": True}
+
+    def _apply_dock_geometry_unlocked(self) -> None:
+        if os.name != "nt" or _USER32 is None or not self.is_running():
+            return
+        if not self._unity_hwnd or not _USER32.IsWindow(self._unity_hwnd):
+            self._unity_hwnd = _find_window_by_pid(self._proc.pid if self._proc else 0)
+        hwnd = self._unity_hwnd
+        if not hwnd:
+            return
+        parent_hwnd = _get_pywebview_hwnd(self._window_ref)
+        if not parent_hwnd or not _USER32.IsWindow(parent_hwnd):
+            return
+
+        if not self._visible or _USER32.IsIconic(parent_hwnd):
+            _USER32.ShowWindow(hwnd, _SW_HIDE)
+            return
+
+        style = _USER32.GetWindowLongPtrW(hwnd, _GWL_STYLE)
+        new_style = (style & ~(_WS_CAPTION | _WS_THICKFRAME | _WS_MINIMIZEBOX | _WS_MAXIMIZEBOX | _WS_SYSMENU)) | _WS_POPUP
+        if new_style != style:
+            _USER32.SetWindowLongPtrW(hwnd, _GWL_STYLE, new_style)
+        ex = _USER32.GetWindowLongPtrW(hwnd, _GWL_EXSTYLE)
+        new_ex = (ex & ~_WS_EX_APPWINDOW) | _WS_EX_TOOLWINDOW
+        if new_ex != ex:
+            _USER32.SetWindowLongPtrW(hwnd, _GWL_EXSTYLE, new_ex)
+        _USER32.SetWindowLongPtrW(hwnd, _GWLP_HWNDPARENT, parent_hwnd)
+
+        cx, cy, cw, ch = self._last_rect
+        pt = wt.POINT(cx, cy)
+        _USER32.ClientToScreen(parent_hwnd, ctypes.byref(pt))
+        flags = _SWP_NOACTIVATE | _SWP_FRAMECHANGED | (_SWP_SHOWWINDOW if self._visible else _SWP_HIDEWINDOW)
+        _USER32.SetWindowPos(hwnd, _HWND_TOP, pt.x, pt.y, cw, ch, flags)
+        if self._visible:
+            _USER32.ShowWindow(hwnd, _SW_SHOW)
+
+    def _terminate_unlocked(self) -> None:
+        if self._proc is not None:
+            try:
+                if self._proc.poll() is None and self._ipc_port:
+                    try:
+                        self._http_call("/quit", {}, timeout=1.0)
+                    except Exception:
+                        pass
+                    try:
+                        self._proc.wait(timeout=1.5)
+                    except Exception:
+                        self._proc.terminate()
+            except Exception:
+                pass
+            self._proc = None
+        self._unity_hwnd = 0
+        self._ipc_port = 0
+
+    def stop(self) -> dict[str, Any]:
+        with self._lock:
+            self._terminate_unlocked()
+            return {"ok": True}

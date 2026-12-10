@@ -24,6 +24,7 @@ EVENT_BANNER_THUMBS_DIR = THUMBS_DIR / "event_banner"
 CARD_ART_THUMBS_DIR = THUMBS_DIR / "card_art"
 AREA_BG_THUMBS_DIR = THUMBS_DIR / "area_bg"
 VL_BANNER_THUMBS_DIR = THUMBS_DIR / "vl_banner"
+MYSEKAI_FIXTURE_THUMBS_DIR = THUMBS_DIR / "mysekai_fixture"
 
 
 class ThumbnailStore:
@@ -470,6 +471,67 @@ class ThumbnailStore:
                     best_img = best_img.resize((480, nh), Image.Resampling.BILINEAR)
                 tmp = out_p.with_suffix(".tmp")
                 best_img.convert("RGB").save(tmp, format="WEBP", quality=82, method=2)
+                tmp.replace(out_p)
+                return 1
+            except Exception:
+                pass
+            return 0
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(12, len(missing))) as pool:
+            return sum(pool.map(_extract_one, missing))
+
+    def ensure_mysekai_fixture_thumbs(self, items: list[dict[str, str]]) -> int:
+        """Download and extract MySEKAI furniture icons into data/thumbs/mysekai_fixture/{key}.webp."""
+        MYSEKAI_FIXTURE_THUMBS_DIR.mkdir(parents=True, exist_ok=True)
+        missing: list[tuple[str, str]] = []
+        seen: set[str] = set()
+        for it in items:
+            key = str(it.get("key") or "")
+            bundle = str(it.get("bundle") or "")
+            if not key or not bundle or key in seen:
+                continue
+            seen.add(key)
+            if not (MYSEKAI_FIXTURE_THUMBS_DIR / f"{key}.webp").is_file():
+                missing.append((key, bundle))
+        if not missing:
+            return 0
+
+        to_dl = sorted({b for _, b in missing if not (BUNDLES_DIR / b).is_file()})
+        if to_dl:
+            try:
+                download_bundles(to_dl, workers=24)
+            except Exception:
+                pass
+
+        def _extract_one(pair: tuple[str, str]) -> int:
+            key, bundle = pair
+            out_p = MYSEKAI_FIXTURE_THUMBS_DIR / f"{key}.webp"
+            if out_p.is_file():
+                return 0
+            bp = BUNDLES_DIR / bundle
+            if not bp.is_file():
+                return 0
+            try:
+                env = UnityPy.load(str(bp))
+                best_img = None
+                best_area = 0
+                for obj in env.objects:
+                    if obj.type.name != "Texture2D":
+                        continue
+                    tex = obj.read()
+                    img = tex.image
+                    if img is None:
+                        continue
+                    area = img.size[0] * img.size[1]
+                    if area > best_area:
+                        best_area = area
+                        best_img = img
+                if best_img is None:
+                    return 0
+                best_img = best_img.convert("RGBA")
+                best_img.thumbnail((160, 160), Image.Resampling.LANCZOS)
+                tmp = out_p.with_suffix(".tmp")
+                best_img.save(tmp, format="WEBP", quality=84, method=3)
                 tmp.replace(out_p)
                 return 1
             except Exception:

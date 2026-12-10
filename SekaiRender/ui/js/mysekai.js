@@ -1,0 +1,518 @@
+/* MySEKAI Chibi & Interactive Furniture Studio UI */
+
+(() => {
+  const S = window.Studio;
+  const { state, $, apiCall, setProgress } = S;
+
+  const UNIT_SHORT = {
+    light_sound: "L/n",
+    idol: "MMJ",
+    street: "VBS",
+    theme_park: "WxS",
+    school_refusal: "N25",
+    piapro: "VS",
+  };
+
+  const ms = {
+    initialized: false,
+    chibis: [],
+    chibiByUnit: {},
+    unitId: 1,
+    tab: "furniture", // "furniture" | "basic" | "emote"
+    showAllFurniture: false,
+    query: "",
+    interactions: null,
+    activeActionId: "",
+    activeFixtureLabel: "",
+    backdrop: "light",
+    cameraPreset: "front",
+    autoRotate: false,
+    loadingGen: 0,
+    thumbTimer: 0,
+    pendingThumbItems: new Map(), // iconKey -> { key, bundle, imgs: Set<HTMLImageElement> }
+    resizeObs: null,
+    syncTimer: 0,
+  };
+
+  function isAnyBlockingModalOpen() {
+    for (const id of ["modePickerModal", "settingsModal", "updateModal", "downloadModal", "presetModal", "costumeModal", "bulkDownloadModal"]) {
+      const el = $(id);
+      if (el && !el.classList.contains("hidden")) return true;
+    }
+    return false;
+  }
+
+  function getViewportRect() {
+    const host = $("msViewportHost");
+    if (!host) return null;
+    const r = host.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    return {
+      x: Math.round(r.left * dpr),
+      y: Math.round(r.top * dpr),
+      width: Math.max(120, Math.round(r.width * dpr)),
+      height: Math.max(120, Math.round(r.height * dpr)),
+    };
+  }
+
+  async function syncViewportVisibility(forceHide = false) {
+    const visible = !forceHide && state.appMode === "mysekai" && !isAnyBlockingModalOpen() && !document.hidden;
+    const rect = visible ? getViewportRect() : null;
+    try {
+      await apiCall("mysekai_sync_bounds", rect, visible);
+    } catch {
+      // ignore if viewer not started yet
+    }
+  }
+
+  function scheduleViewportSync() {
+    clearTimeout(ms.syncTimer);
+    ms.syncTimer = setTimeout(() => syncViewportVisibility(false), 35);
+  }
+
+  function renderChibiStrip() {
+    const strip = $("msCharStrip");
+    if (!strip) return;
+    strip.innerHTML = "";
+    const frag = document.createDocumentFragment();
+    for (const ch of ms.chibis) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "ms-char-pill" + (ch.unitId === ms.unitId ? " active" : "");
+      btn.dataset.unitId = String(ch.unitId);
+      btn.style.setProperty("--char-color", ch.color || "#00aba1");
+      btn.title = `${ch.name} · ${ch.unitLabel} (${ch.officialFurnitureCount || 0} official furniture)`;
+      const showDot = ch.characterId >= 21 && ch.unit !== "piapro";
+      const dotHtml = showDot ? `<span class="ms-char-unit-dot">${UNIT_SHORT[ch.unit] || ""}</span>` : "";
+      btn.innerHTML = `<img src="${ch.charThumbUrl}" loading="lazy" alt="" />${dotHtml}`;
+      btn.addEventListener("click", () => selectChibi(ch.unitId));
+      frag.appendChild(btn);
+    }
+    strip.appendChild(frag);
+  }
+
+  function updateChibiHeader() {
+    const ch = ms.chibiByUnit[ms.unitId];
+    if (!ch) return;
+    if ($("msCharSwatch")) $("msCharSwatch").style.background = ch.color || "#00aba1";
+    if ($("msCharName")) $("msCharName").textContent = ch.name;
+    if ($("msCharUnit")) $("msCharUnit").textContent = `${ch.unitLabel} · MySEKAI Chibi`;
+    document.querySelectorAll("#msCharStrip .ms-char-pill").forEach((el) => {
+      el.classList.toggle("active", Number(el.dataset.unitId) === ms.unitId);
+    });
+  }
+
+  function updateActiveStatusPill(label, hasFurniture = false) {
+    const pill = $("msActiveActionPill");
+    if (pill) pill.textContent = label || "Idle";
+    const clrBtn = $("btnMsClearFixture");
+    if (clrBtn) clrBtn.classList.toggle("hidden", !hasFurniture);
+  }
+
+  function scheduleFixtureThumbHydration(key, bundle, imgEl) {
+    if (!key || !bundle) return;
+    let entry = ms.pendingThumbItems.get(key);
+    if (!entry) {
+      entry = { key, bundle, imgs: new Set() };
+      ms.pendingThumbItems.set(key, entry);
+    }
+    entry.imgs.add(imgEl);
+    clearTimeout(ms.thumbTimer);
+    ms.thumbTimer = setTimeout(flushFixtureThumbs, 60);
+  }
+
+  async function flushFixtureThumbs() {
+    if (ms.pendingThumbItems.size === 0) return;
+    const batch = Array.from(ms.pendingThumbItems.values()).slice(0, 24);
+    for (const b of batch) ms.pendingThumbItems.delete(b.key);
+    try {
+      const res = await apiCall(
+        "ensure_mysekai_fixture_thumbs",
+        batch.map((b) => ({ key: b.key, bundle: b.bundle }))
+      );
+      if (res && res.ok && Array.isArray(res.readyKeys)) {
+        const ready = new Set(res.readyKeys);
+        const bust = Date.now();
+        for (const b of batch) {
+          if (!ready.has(b.key)) continue;
+          for (const img of b.imgs) {
+            img.classList.remove("is-placeholder");
+            img.src = `/thumbs/mysekai_fixture/${b.key}.webp?v=${bust}`;
+          }
+        }
+      }
+    } catch {
+      // ignore thumbnail hydration errors
+    }
+    if (ms.pendingThumbItems.size > 0) {
+      ms.thumbTimer = setTimeout(flushFixtureThumbs, 90);
+    }
+  }
+
+  function renderInteractionsPane() {
+    const scroll = $("msGridScroll");
+    const subbar = $("msFurnitureSubbar");
+    if (!scroll) return;
+    scroll.innerHTML = "";
+
+    const data = ms.interactions;
+    if (!data || !data.ok) {
+      scroll.innerHTML = `<div class="ms-empty">Loading MySEKAI animations...</div>`;
+      return;
+    }
+
+    if ($("msTabCntFurniture")) $("msTabCntFurniture").textContent = String((data.furnitureInteractions || []).length);
+    if ($("msTabCntBasic")) $("msTabCntBasic").textContent = String((data.basicMotions || []).length);
+    const emoteTotal = (data.soloMotions || []).length + (data.emoteMotions || []).length;
+    if ($("msTabCntEmote")) $("msTabCntEmote").textContent = String(emoteTotal);
+
+    if (subbar) subbar.classList.toggle("hidden", ms.tab !== "furniture");
+    if ($("msFurnitureScopeNote")) {
+      const ch = ms.chibiByUnit[ms.unitId];
+      const offCnt = Number(data.officialFurnitureCount || 0);
+      const totCnt = Number(data.totalFurnitureCount || 0);
+      $("msFurnitureScopeNote").textContent = ms.showAllFurniture
+        ? `Showing all ${totCnt} interactive furniture (${offCnt} official for ${ch ? ch.shortName : "character"})`
+        : `Showing ${offCnt} official furniture interactions for ${ch ? ch.shortName : "character"}`;
+    }
+
+    const q = (ms.query || "").trim().toLowerCase();
+
+    if (ms.tab === "furniture") {
+      const items = (data.furnitureInteractions || []).filter((it) => {
+        if (!q) return true;
+        return `${it.label || ""} ${it.fixtureName || ""} ${it.fixtureAsset || ""} ${it.timelineName || ""}`.toLowerCase().includes(q);
+      });
+
+      if (items.length === 0) {
+        scroll.innerHTML = `<div class="ms-empty">${
+          q
+            ? "No matching interactive furniture found."
+            : "No official furniture interactions for this character yet — toggle 'Show All' above to try any furniture!"
+        }</div>`;
+        return;
+      }
+
+      const grid = document.createElement("div");
+      grid.className = "ms-fixture-grid";
+      const frag = document.createDocumentFragment();
+      for (const it of items) {
+        const card = document.createElement("button");
+        card.type = "button";
+        card.className = "ms-fixture-card" + (ms.activeActionId === it.id ? " active" : "");
+        card.dataset.actionId = it.id;
+        card.title = `${it.label} — clicks spawns furniture & plays interaction`;
+
+        const thumbWrap = document.createElement("div");
+        thumbWrap.className = "ms-fixture-thumb-wrap";
+        const img = document.createElement("img");
+        img.className = "ms-fixture-thumb" + (it.iconCached ? "" : " is-placeholder");
+        img.loading = "lazy";
+        img.alt = "";
+        if (it.iconUrl && it.iconCached) {
+          img.src = it.iconUrl;
+        } else if (it.iconKey && it.iconBundle) {
+          scheduleFixtureThumbHydration(it.iconKey, it.iconBundle, img);
+        }
+        thumbWrap.appendChild(img);
+
+        if (ms.showAllFurniture && it.isOfficial) {
+          const badge = document.createElement("span");
+          badge.className = "ms-official-badge";
+          badge.textContent = "OFFICIAL";
+          thumbWrap.appendChild(badge);
+        }
+
+        const title = document.createElement("div");
+        title.className = "ms-fixture-title";
+        title.textContent = it.label || it.fixtureName;
+
+        const sub = document.createElement("div");
+        sub.className = "ms-fixture-sub";
+        sub.textContent = it.isOfficial ? "Auto-spawn · Official" : "Auto-spawn · Shared Rig";
+
+        card.appendChild(thumbWrap);
+        card.appendChild(title);
+        card.appendChild(sub);
+        card.addEventListener("click", () => playFurnitureInteraction(it));
+        frag.appendChild(card);
+      }
+      grid.appendChild(frag);
+      scroll.appendChild(grid);
+      return;
+    }
+
+    if (ms.tab === "basic") {
+      const items = (data.basicMotions || []).filter((it) => !q || `${it.label} ${it.clipBase}`.toLowerCase().includes(q));
+      appendMotionSection(scroll, "Signature Idle & Movement", items);
+      return;
+    }
+
+    // Emotes & Solo tab
+    const solo = (data.soloMotions || []).filter((it) => !q || `${it.label} ${it.clipBase}`.toLowerCase().includes(q));
+    const emotes = (data.emoteMotions || []).filter((it) => !q || `${it.label} ${it.clipBase}`.toLowerCase().includes(q));
+    if (solo.length > 0) appendMotionSection(scroll, `Character Solo Actions (${solo.length})`, solo);
+    if (emotes.length > 0) appendMotionSection(scroll, `Common Chibi Emotes (${emotes.length})`, emotes);
+    if (solo.length === 0 && emotes.length === 0) {
+      scroll.innerHTML = `<div class="ms-empty">${
+        q ? "No matching animations found." : "Select a character to download & index chibi emotes."
+      }</div>`;
+    }
+  }
+
+  function appendMotionSection(container, heading, items) {
+    const head = document.createElement("div");
+    head.className = "ms-section-head";
+    head.innerHTML = `<span>${heading}</span><span>${items.length}</span>`;
+    container.appendChild(head);
+
+    const grid = document.createElement("div");
+    grid.className = "ms-motion-grid";
+    const frag = document.createDocumentFragment();
+    for (const it of items) {
+      const card = document.createElement("button");
+      card.type = "button";
+      card.className = "ms-motion-card" + (ms.activeActionId === it.id ? " active" : "");
+      card.dataset.actionId = it.id;
+      card.innerHTML = `<div class="ms-motion-title"></div><div class="ms-motion-meta"></div>`;
+      card.querySelector(".ms-motion-title").textContent = it.label;
+      card.querySelector(".ms-motion-meta").textContent =
+        it.eyePreset && it.eyePreset !== "normal"
+          ? `${it.clipBase} · ${it.eyePreset}`
+          : it.clipBase;
+      card.addEventListener("click", () => playChibiMotion(it));
+      frag.appendChild(card);
+    }
+    grid.appendChild(frag);
+    container.appendChild(grid);
+  }
+
+  function highlightActiveCard() {
+    document.querySelectorAll("#msGridScroll [data-action-id]").forEach((el) => {
+      el.classList.toggle("active", el.dataset.actionId === ms.activeActionId);
+    });
+  }
+
+  async function refreshInteractionsList() {
+    const res = await apiCall("get_mysekai_interactions", ms.unitId, ms.showAllFurniture);
+    if (res && res.ok) {
+      ms.interactions = res;
+      renderInteractionsPane();
+    }
+  }
+
+  async function selectChibi(unitId) {
+    ms.unitId = Number(unitId) || 1;
+    ms.activeActionId = "";
+    ms.activeFixtureLabel = "";
+    updateChibiHeader();
+    updateActiveStatusPill("Loading chibi...", false);
+
+    const gen = ++ms.loadingGen;
+    const statusEl = $("msViewportStatus");
+    if (statusEl) statusEl.textContent = "Loading MySEKAI chibi & motions...";
+
+    // Fetch interaction list immediately so furniture icons start showing right away
+    refreshInteractionsList().catch(() => {});
+
+    const res = await apiCall("mysekai_load_chibi", {
+      unitId: ms.unitId,
+      backdrop: ms.backdrop,
+      cameraPreset: ms.cameraPreset,
+      autoRotate: ms.autoRotate,
+    });
+    if (gen !== ms.loadingGen) return;
+
+    if (!res || !res.ok) {
+      const err = (res && res.error) || "Failed to load MySEKAI chibi";
+      setProgress(0, `MySEKAI error: ${err}`);
+      if (statusEl) statusEl.textContent = err;
+      return;
+    }
+
+    // Re-fetch interactions once character_motion bundle has finished downloading so all common emotes populate!
+    await refreshInteractionsList();
+    const ch = ms.chibiByUnit[ms.unitId];
+    ms.activeActionId = ch ? `basic_idle_${ch.idleMotion}` : "";
+    updateActiveStatusPill("Idle", false);
+    highlightActiveCard();
+    if (statusEl) statusEl.textContent = "3D Chibi active in viewport.";
+    await syncViewportVisibility(false);
+  }
+
+  async function playChibiMotion(item) {
+    ms.activeActionId = item.id;
+    ms.activeFixtureLabel = "";
+    highlightActiveCard();
+    updateActiveStatusPill(item.label, false);
+
+    const res = await apiCall("mysekai_play_motion", {
+      clipBase: item.clipBase,
+      eyePreset: item.eyePreset || "normal",
+      mouthPreset: item.mouthPreset || "normal01",
+      loop: item.loop !== false,
+    });
+    if (res && !res.ok) {
+      setProgress(0, `Motion error: ${res.error}`);
+    }
+  }
+
+  async function playFurnitureInteraction(item) {
+    ms.activeActionId = item.id;
+    ms.activeFixtureLabel = item.label || item.fixtureName;
+    highlightActiveCard();
+    updateActiveStatusPill(`Spawning: ${ms.activeFixtureLabel}...`, true);
+
+    const res = await apiCall("mysekai_play_fixture", {
+      fixtureName: item.fixtureName,
+      fixtureBundle: item.fixtureBundle,
+      timelineBundle: item.timelineBundle,
+      timelineName: item.timelineName || "",
+      loop: false,
+    });
+    if (!res || !res.ok) {
+      setProgress(0, `Furniture error: ${(res && res.error) || "failed to spawn fixture"}`);
+      updateActiveStatusPill("Idle", false);
+      return;
+    }
+    updateActiveStatusPill(`Furniture: ${ms.activeFixtureLabel}`, true);
+  }
+
+  async function clearActiveFurniture() {
+    const ch = ms.chibiByUnit[ms.unitId];
+    if (!ch) return;
+    await playChibiMotion({
+      id: `basic_idle_${ch.idleMotion}`,
+      clipBase: ch.idleMotion,
+      label: "Idle",
+      eyePreset: "normal",
+      mouthPreset: "normal01",
+      loop: true,
+    });
+  }
+
+  async function enterMysekaiMode() {
+    if (!ms.initialized) {
+      const res = await apiCall("get_mysekai_catalog");
+      if (res && res.ok && Array.isArray(res.chibis) && res.chibis.length > 0) {
+        ms.chibis = res.chibis;
+        ms.chibiByUnit = {};
+        for (const ch of ms.chibis) ms.chibiByUnit[ch.unitId] = ch;
+        ms.initialized = true;
+        renderChibiStrip();
+      } else {
+        setProgress(0, `Could not load MySEKAI catalog: ${(res && res.error) || "unknown error"}`);
+        return;
+      }
+    }
+    await selectChibi(ms.unitId || 1);
+  }
+
+  function leaveMysekaiMode() {
+    syncViewportVisibility(true);
+  }
+
+  function wireMysekai() {
+    const pickBtn = $("btnPickMysekai");
+    if (pickBtn) {
+      pickBtn.addEventListener("click", () => S.setAppMode?.("mysekai", true));
+    }
+
+    // Sub-tabs (Furniture / Idle & Move / Emotes & Solo)
+    for (const btn of document.querySelectorAll("#msTabGroup .seg")) {
+      btn.addEventListener("click", () => {
+        ms.tab = btn.dataset.msTab || "furniture";
+        for (const b of document.querySelectorAll("#msTabGroup .seg")) {
+          b.classList.toggle("active", b === btn);
+        }
+        renderInteractionsPane();
+      });
+    }
+
+    // Option A Show All Furniture toggle
+    const showAllCb = $("msShowAllFurniture");
+    if (showAllCb) {
+      showAllCb.addEventListener("change", () => {
+        ms.showAllFurniture = Boolean(showAllCb.checked);
+        refreshInteractionsList();
+      });
+    }
+
+    // Search filter
+    const searchInp = $("msSearchInput");
+    if (searchInp) {
+      searchInp.addEventListener("input", () => {
+        ms.query = searchInp.value || "";
+        renderInteractionsPane();
+      });
+    }
+
+    // Clear active furniture button
+    const clearBtn = $("btnMsClearFixture");
+    if (clearBtn) {
+      clearBtn.addEventListener("click", clearActiveFurniture);
+    }
+
+    // Camera presets
+    for (const btn of document.querySelectorAll("#msCameraPresetGroup .seg")) {
+      btn.addEventListener("click", () => {
+        ms.cameraPreset = btn.dataset.msCam || "front";
+        for (const b of document.querySelectorAll("#msCameraPresetGroup .seg")) {
+          b.classList.toggle("active", b === btn);
+        }
+        apiCall("mysekai_camera", { preset: ms.cameraPreset }).catch(() => {});
+      });
+    }
+
+    // Spin toggle
+    const spinBtn = $("btnMsSpin");
+    if (spinBtn) {
+      spinBtn.addEventListener("click", () => {
+        ms.autoRotate = !ms.autoRotate;
+        spinBtn.classList.toggle("active", ms.autoRotate);
+        apiCall("mysekai_camera", { autoRotate: ms.autoRotate }).catch(() => {});
+      });
+    }
+
+    // Backdrop swatches
+    for (const sw of document.querySelectorAll("#msBackdropSwatches .cv-swatch")) {
+      sw.addEventListener("click", () => {
+        ms.backdrop = sw.dataset.msBackdrop || "light";
+        for (const b of document.querySelectorAll("#msBackdropSwatches .cv-swatch")) {
+          b.classList.toggle("active", b === sw);
+        }
+        apiCall("mysekai_backdrop", ms.backdrop).catch(() => {});
+      });
+    }
+
+    // Keep docked Unity HWND aligned on window resize, scroll, or modal open/close
+    const host = $("msViewportHost");
+    if (host && typeof ResizeObserver !== "undefined") {
+      ms.resizeObs = new ResizeObserver(() => {
+        if (state.appMode === "mysekai") scheduleViewportSync();
+      });
+      ms.resizeObs.observe(host);
+    }
+    window.addEventListener("resize", () => {
+      if (state.appMode === "mysekai") scheduleViewportSync();
+    });
+    document.addEventListener("visibilitychange", () => {
+      if (state.appMode === "mysekai") scheduleViewportSync();
+    });
+
+    // Observe blocking modals so docked HWND hides cleanly whenever Settings / Update / etc. opens
+    const modalIds = ["modePickerModal", "settingsModal", "updateModal", "downloadModal", "presetModal", "costumeModal", "bulkDownloadModal"];
+    const mutObs = new MutationObserver(() => {
+      if (state.appMode === "mysekai") scheduleViewportSync();
+    });
+    for (const id of modalIds) {
+      const el = $(id);
+      if (el) mutObs.observe(el, { attributes: true, attributeFilter: ["class"] });
+    }
+  }
+
+  S.wireMysekai = wireMysekai;
+  S.enterMysekaiMode = enterMysekaiMode;
+  S.leaveMysekaiMode = leaveMysekaiMode;
+  S.reloadMysekaiChibi = () => selectChibi(ms.unitId || 1);
+})();

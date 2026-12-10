@@ -309,6 +309,10 @@
         if (S.launchCostumeLive) await S.launchCostumeLive();
         return;
       }
+      if (state.appMode === "mysekai") {
+        if (S.reloadMysekaiChibi) await S.reloadMysekaiChibi();
+        return;
+      }
       if (state.appMode === "vl") {
         if (S.launchVirtualLive) await S.launchVirtualLive();
         return;
@@ -384,6 +388,7 @@
   if (S.wireGacha) S.wireGacha();
   if (S.wireStory) S.wireStory();
   if (S.wireCostumeViewer) S.wireCostumeViewer();
+  if (S.wireMysekai) S.wireMysekai();
   if (S.wireVirtualLive) S.wireVirtualLive();
   if (S.wireUpdater) S.wireUpdater();
   wireActions();

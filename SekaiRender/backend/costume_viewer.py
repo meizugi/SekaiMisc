@@ -189,19 +189,31 @@ class CostumeViewerController:
         cid = int(req.get("characterId") or 21)
         body_name = str(req.get("bodyName") or f"{cid:02d}/0001")
         body_type = str(req.get("bodyType") or "ladies_m")
-        face_name = str(req.get("faceName") or f"{cid:02d}/0001")
-        head_name = str(req.get("headName") or "")
+        raw_face_name = str(req.get("faceName") or f"{cid:02d}/0001")
+        raw_head_name = str(req.get("headName") or "")
         body_col = str(req.get("bodyColorBundle") or "")
-        head_col = str(req.get("headColorBundle") or "")
+        raw_head_col = str(req.get("headColorBundle") or "")
         is_male = bool(req.get("isMale"))
+
+        # Resolve paired (Hairstyle, Accessory) into effective runtime (faceName, headOptionalName, headColorBundle)
+        # so both hah:* combined accessories and dual head_only+hah accessories render faithfully!
+        face_name, head_name, head_col = self._catalog.costumes.resolve_effective_head_face(
+            cid, raw_face_name, raw_head_name, raw_head_col
+        )
+
+        head_bundle = ""
+        if head_name:
+            v2_h = f"live_pv/model/characterv2/head_optional/{head_name}"
+            v1_h = f"live_pv/model/character/head_optional/{head_name}"
+            head_bundle = v2_h if v2_h in sizes else (v1_h if v1_h in sizes else v2_h)
 
         char_set: set[str] = set()
         for cand in (
             f"live_pv/model/characterv2/body/{body_name}/{body_type}",
             f"live_pv/model/characterv2/face/{face_name}",
             body_col,
-            "" if head_name.startswith("hah:") else (f"live_pv/model/characterv2/head_optional/{head_name}" if head_name else ""),
-            "" if head_name.startswith("hah:") else head_col,
+            head_bundle,
+            head_col,
         ):
             if cand and cand in sizes:
                 char_set.add(cand)
@@ -230,9 +242,12 @@ class CostumeViewerController:
     def _build_unity_payload(self, req: dict[str, Any], core_rels: list[str], char_rels: list[str], motion_rel: str) -> dict[str, Any]:
         cid = int(req.get("characterId") or 21)
         ch = self._catalog.characters.get(cid, {})
-        head_name = str(req.get("headName") or "")
-        clean_head = "" if head_name.startswith("hah:") else head_name
-        clean_head_col = "" if head_name.startswith("hah:") else str(req.get("headColorBundle") or "")
+        raw_face = str(req.get("faceName") or ch.get("defaultFace") or f"{cid:02d}/0001")
+        raw_head = str(req.get("headName") or "")
+        raw_head_col = str(req.get("headColorBundle") or "")
+        eff_face, eff_head, eff_head_col = self._catalog.costumes.resolve_effective_head_face(
+            cid, raw_face, raw_head, raw_head_col
+        )
 
         core_win64 = [str((WIN64_BUNDLES_DIR / r).resolve()) for r in core_rels if (WIN64_BUNDLES_DIR / r).is_file()]
         char_win64 = [str((WIN64_BUNDLES_DIR / r).resolve()) for r in char_rels if (WIN64_BUNDLES_DIR / r).is_file()]
@@ -253,9 +268,9 @@ class CostumeViewerController:
             "bodyName": str(req.get("bodyName") or ch.get("defaultBody") or f"{cid:02d}/0001"),
             "bodyType": str(ch.get("bodyType") or "ladies_m"),
             "bodyColorBundle": str(req.get("bodyColorBundle") or ""),
-            "faceName": str(req.get("faceName") or ch.get("defaultFace") or f"{cid:02d}/0001"),
-            "headName": clean_head,
-            "headColorBundle": clean_head_col,
+            "faceName": eff_face,
+            "headName": eff_head,
+            "headColorBundle": eff_head_col,
             "isHeelOffset": True,
             "useHairShadow": True,
             "enableSpringBones": bool(req.get("enableSpringBones", True)),

@@ -15,6 +15,7 @@
   <link rel="stylesheet" href="css/gacha.css" />
   <link rel="stylesheet" href="css/story.css" />
   <link rel="stylesheet" href="css/costume_viewer.css" />
+  <link rel="stylesheet" href="css/mysekai.css" />
   <link rel="stylesheet" href="css/vl.css" />
 </head>
 <body>
@@ -37,6 +38,7 @@
           <button class="mode-tab" type="button" data-app-mode="gacha">Gacha</button>
           <button class="mode-tab" type="button" data-app-mode="story">Story</button>
           <button class="mode-tab" type="button" data-app-mode="costume">Costume</button>
+          <button class="mode-tab" type="button" data-app-mode="mysekai">MySEKAI</button>
           <button class="mode-tab" type="button" data-app-mode="vl">Virtual Live</button>
         </div>
       </div>
@@ -580,6 +582,81 @@
       </section>
     </div>
 
+    <!-- MySEKAI Chibi & Interactive Furniture Studio -->
+    <div id="mysekaiView" class="mysekai-shell hidden">
+      <section class="ms-stage-pane">
+        <div class="cv-stage-head">
+          <div class="cv-char-badge">
+            <span id="msCharSwatch" class="char-swatch"></span>
+            <div>
+              <div id="msCharName" class="cv-char-name">Hoshino Ichika</div>
+              <div id="msCharUnit" class="cv-char-unit">Leo/need · MySEKAI Chibi</div>
+            </div>
+          </div>
+          <div class="cv-stage-head-actions">
+            <span id="msActiveActionPill" class="ms-active-pill" title="Current playing animation">Idle</span>
+            <button id="btnMsClearFixture" class="btn btn-sm btn-ghost hidden" type="button" title="Remove spawned furniture and return chibi to Idle">Clear Furniture</button>
+          </div>
+        </div>
+
+        <div id="msViewportHost" class="cv-viewport-host">
+          <div class="cv-viewport-placeholder">
+            <strong>MySEKAI Chibi Stage</strong>
+            <span id="msViewportStatus">Select any chibi or interaction on the right to preview in live 3D.</span>
+          </div>
+        </div>
+
+        <div class="cv-stage-controls">
+          <div class="cv-ctrl-row">
+            <div class="seg-group" id="msCameraPresetGroup">
+              <button class="seg active" type="button" data-ms-cam="front">Front</button>
+              <button class="seg" type="button" data-ms-cam="face">Close-Up</button>
+              <button class="seg" type="button" data-ms-cam="side">Side</button>
+              <button class="seg" type="button" data-ms-cam="back">Back</button>
+            </div>
+            <div class="cv-backdrop-swatches" id="msBackdropSwatches" title="Studio background">
+              <button type="button" class="cv-swatch is-light active" data-ms-backdrop="light" title="Light Studio"></button>
+              <button type="button" class="cv-swatch is-dark" data-ms-backdrop="dark" title="Dark Studio"></button>
+              <button type="button" class="cv-swatch is-pastel" data-ms-backdrop="pastel" title="Pastel Studio"></button>
+              <button type="button" class="cv-swatch ms-swatch is-mint" data-ms-backdrop="mint" title="SEKAI Mint"></button>
+              <button type="button" class="cv-swatch is-green" data-ms-backdrop="chroma" title="Green Screen"></button>
+            </div>
+          </div>
+          <div class="cv-ctrl-row">
+            <div class="seg-group">
+              <button id="btnMsSpin" class="seg" type="button">Spin</button>
+            </div>
+            <span class="cv-hint-line">Left-drag: Orbit · Right-drag: Pan · Scroll: Zoom · Double-click: Reset</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="ms-picker-pane">
+        <div id="msCharStrip" class="ms-char-strip" aria-label="Select MySEKAI chibi"></div>
+
+        <div class="ms-toolbar-row">
+          <div class="seg-group" id="msTabGroup">
+            <button class="seg active" type="button" data-ms-tab="furniture">Furniture <span id="msTabCntFurniture" class="tab-cnt">0</span></button>
+            <button class="seg" type="button" data-ms-tab="basic">Idle &amp; Move <span id="msTabCntBasic" class="tab-cnt">3</span></button>
+            <button class="seg" type="button" data-ms-tab="emote">Emotes &amp; Solo <span id="msTabCntEmote" class="tab-cnt">0</span></button>
+          </div>
+          <input id="msSearchInput" class="input-field ms-search-input" type="text" placeholder="Search furniture or animation..." />
+        </div>
+
+        <div id="msFurnitureSubbar" class="ms-subtoolbar-row">
+          <div class="ms-subtoolbar-left">
+            <label class="check-chip" title="Show every interactive furniture piece in MySEKAI (all chibis share the same animation rig)">
+              <input id="msShowAllFurniture" type="checkbox" />
+              <span>Show All Furniture</span>
+            </label>
+          </div>
+          <span id="msFurnitureScopeNote" class="mono-muted">Showing official furniture interactions</span>
+        </div>
+
+        <div id="msGridScroll" class="ms-scroll"></div>
+      </section>
+    </div>
+
     <!-- Virtual Live Free-Roam Browser -->
     <div id="virtualLiveView" class="vl-view hidden">
       <section class="vl-main">
@@ -674,6 +751,12 @@
             <h3>Costume Viewer</h3>
             <p>Preview any character's 3D costume, accessory, and hairstyle</p>
             <span class="mode-card-cta">Open Costume Viewer →</span>
+          </button>
+          <button id="btnPickMysekai" class="mode-card mode-card-mysekai" type="button">
+            <span class="mode-card-badge">MYSEKAI CHIBI</span>
+            <h3>MySEKAI Viewer</h3>
+            <p>Preview 31 SD chibis with idle, move, emotes &amp; interactive furniture</p>
+            <span class="mode-card-cta">Open MySEKAI Chibi →</span>
           </button>
           <button id="btnPickVirtualLive" class="mode-card mode-card-vl" type="button">
             <span class="mode-card-badge">FREE-ROAM STAGE</span>
@@ -978,6 +1061,7 @@
   <script defer src="js/gacha.js"></script>
   <script defer src="js/story.js"></script>
   <script defer src="js/costume_viewer.js"></script>
+  <script defer src="js/mysekai.js"></script>
   <script defer src="js/vl.js"></script>
   <script defer src="js/updater.js"></script>
   <script defer src="js/main.js"></script>

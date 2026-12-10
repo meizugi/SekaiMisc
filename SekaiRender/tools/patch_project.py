@@ -982,6 +982,55 @@ def _patch_story_ui_and_stubs(scripts: Path, dry_run: bool) -> None:
     )
 
 
+def _patch_mysekai_timeline_stubs(scripts: Path, dry_run: bool) -> None:
+    """Neutralize ReSekai 'throw null;' stubs in MySEKAI Timeline clips/tracks/behaviours & FixtureView."""
+    asm = scripts / "Assembly-CSharp"
+    targets: list[Path] = []
+    tl_dir = asm / "Sekai.Mysekai.Timeline"
+    if tl_dir.is_dir():
+        targets.extend(sorted(tl_dir.glob("*.cs")))
+    ms_dir = asm / "Sekai.Mysekai"
+    for extra in ("FixtureView.cs", "FixtureBundleMeta.cs", "TreeFixtureView.cs"):
+        p = ms_dir / extra
+        if p.is_file():
+            targets.append(p)
+
+    patched_count = 0
+    for p in targets:
+        orig = p.read_text(encoding="utf-8", errors="replace")
+        if "throw null;" not in orig:
+            continue
+        upd = orig
+        # 1. Constructors (e.g. public LoopFlagClip() { throw null; })
+        upd = re.sub(
+            r"((?:public|protected|internal|private)\s+[A-Za-z_][A-Za-z0-9_]*\s*\([^)]*\)\s*(?::\s*(?:base|this)\s*\([^)]*\)\s*)?\{\s*)throw null;(\s*\})",
+            r"\1\2",
+            upd,
+        )
+        # 2. ITimelineClipAsset.clipCaps getter -> ClipCaps.None
+        upd = re.sub(
+            r"(ClipCaps\s+clipCaps\s*\{\s*get\s*\{\s*)throw null;(\s*\}\s*\})",
+            r"\1return global::UnityEngine.Timeline.ClipCaps.None;\2",
+            upd,
+        )
+        # 3. CreatePlayable / CreateTrackMixer -> Playable.Create(graph)
+        upd = re.sub(
+            r"(Playable\s+(?:CreatePlayable|CreateTrackMixer)\s*\([^)]*PlayableGraph\s+([A-Za-z_][A-Za-z0-9_]*)[^)]*\)\s*\{\s*)throw null;(\s*\})",
+            r"\1return global::UnityEngine.Playables.Playable.Create(\2);\3",
+            upd,
+        )
+        # 4. void lifecycle methods on PlayableBehaviour / MonoBehaviour
+        upd = re.sub(
+            r"(\bvoid\s+(?:ProcessFrame|OnBehaviourPlay|OnBehaviourPause|OnGraphStart|OnGraphStop|OnPlayableCreate|OnPlayableDestroy|PrepareFrame|Awake|Start|OnEnable|OnDisable|OnDestroy|Update|LateUpdate|GatherProperties)\s*\([^)]*\)\s*\{\s*)throw null;(\s*\})",
+            r"\1\2",
+            upd,
+        )
+        if upd != orig:
+            patched_count += 1
+            write_text(p, upd, dry_run)
+    print(f"  [ok] Sekai.Mysekai.Timeline & FixtureView stubs neutralized ({patched_count} file(s) updated)")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Patch a ReSekai 3DMV Unity project and install viewer scripts."
@@ -1028,6 +1077,7 @@ def main() -> int:
     _patch_mv_and_character_runtime(scripts, dry_run)
     _patch_live2d_cubism(scripts, dry_run)
     _patch_story_ui_and_stubs(scripts, dry_run)
+    _patch_mysekai_timeline_stubs(scripts, dry_run)
 
     if _PATCH_WARNINGS:
         print(f"Done with {len(_PATCH_WARNINGS)} patch warning(s):")

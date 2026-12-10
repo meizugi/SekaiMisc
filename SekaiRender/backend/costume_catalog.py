@@ -11,7 +11,7 @@ from .abcache_index import AbcacheIndex, scan_local_bundles
 from .config import DATA_DIR, MASTER_DIR, UNIT_LABELS
 
 COSTUME_CACHE_PATH = DATA_DIR / "costumes_index.msgpack"
-COSTUME_CACHE_VERSION = 8
+COSTUME_CACHE_VERSION = 10
 
 
 class CostumeCatalog:
@@ -133,13 +133,19 @@ class CostumeCatalog:
                     continue
                 color_bundle = ""
                 if color_id > 1:
-                    cand_a = f"live_pv/model/characterv2/color_variation/body/{ab}/{btype}/{color_id - 1:02d}"
-                    cand_b = f"live_pv/model/characterv2/color_variation/body/{ab}/{btype}/{color_id:02d}"
-                    if cand_a in sizes:
-                        color_bundle = cand_a
-                    elif cand_b in sizes:
-                        color_bundle = cand_b
-                    else:
+                    for pref_root in (
+                        "live_pv/model/characterv2/color_variation/body",
+                        "live_pv/model/character/color_variation/body",
+                    ):
+                        cand_a = f"{pref_root}/{ab}/{btype}/{color_id - 1:02d}"
+                        cand_b = f"{pref_root}/{ab}/{btype}/{color_id:02d}"
+                        if cand_a in sizes:
+                            color_bundle = cand_a
+                            break
+                        if cand_b in sizes:
+                            color_bundle = cand_b
+                            break
+                    if not color_bundle:
                         continue
                 key = f"{ab}#{color_id}"
                 if key not in per_char[cid]["body"]:
@@ -199,18 +205,29 @@ class CostumeCatalog:
                 opt_ab = (opt.get("assetbundleName") if opt else None) or ab
                 if not opt_ab:
                     continue
-                head_bundle = f"live_pv/model/characterv2/head_optional/{opt_ab}"
-                if sizes and head_bundle not in sizes:
+                v2_head = f"live_pv/model/characterv2/head_optional/{opt_ab}"
+                v1_head = f"live_pv/model/character/head_optional/{opt_ab}"
+                if not sizes or v2_head in sizes:
+                    head_bundle = v2_head
+                elif v1_head in sizes:
+                    head_bundle = v1_head
+                else:
                     continue
                 color_bundle = ""
                 if color_id > 1:
-                    cand_a = f"live_pv/model/characterv2/color_variation/head_optional/{opt_ab}/{color_id - 1:02d}"
-                    cand_b = f"live_pv/model/characterv2/color_variation/head_optional/{opt_ab}/{color_id:02d}"
-                    if cand_a in sizes:
-                        color_bundle = cand_a
-                    elif cand_b in sizes:
-                        color_bundle = cand_b
-                    else:
+                    for pref_root in (
+                        "live_pv/model/characterv2/color_variation/head_optional",
+                        "live_pv/model/character/color_variation/head_optional",
+                    ):
+                        cand_a = f"{pref_root}/{opt_ab}/{color_id - 1:02d}"
+                        cand_b = f"{pref_root}/{opt_ab}/{color_id:02d}"
+                        if cand_a in sizes:
+                            color_bundle = cand_a
+                            break
+                        if cand_b in sizes:
+                            color_bundle = cand_b
+                            break
+                    if not color_bundle:
                         continue
                 key = f"{opt_ab}#{color_id}"
                 if key not in per_char[cid]["head"]:
@@ -239,10 +256,22 @@ class CostumeCatalog:
             nm = h["name"]
             col_id = h["colorId"]
             ab = h["ab"]
+            # For SEKAI Virtual Singer outfits without a bespoke hairstyle (e.g. Leo/need Miku 27/9001),
+            # pair with that SEKAI unit's default hairstyle (27/0001) rather than generic 21/0001.
+            unit_pref = ab.split("/", 1)[0] if "/" in ab else ""
+            unit_def_face = (
+                f"{unit_pref}/0001"
+                if (unit_pref.isdigit() and f"{unit_pref}/0001" in per_char[cid]["hair"])
+                else f"{cid:02d}/0001"
+            )
             req_face = (
-                (hair_by_cid_group.get((cid, gid)) if gid else None)
-                or hair_by_cid_name.get((cid, nm))
-                or f"{cid:02d}/0001"
+                unit_def_face
+                if nm == "デフォルト"
+                else (
+                    (hair_by_cid_group.get((cid, gid)) if gid else None)
+                    or hair_by_cid_name.get((cid, nm))
+                    or unit_def_face
+                )
             )
             matched = head_only_by_key.get((cid, nm, col_id))
             if matched is not None:
@@ -322,11 +351,29 @@ class CostumeCatalog:
                     "size": sizes.get(def_face_bundle, 0),
                 }
 
+        # Normalize Default ("デフォルト") sets so each character (and each SEKAI unit for Virtual Singers,
+        # e.g. 21/0001 VS Miku vs 27/0001 Leo/need Miku) shares one unique per-unit groupId across body/hair/head.
+        for cid in self._characters:
+            for pkey in ("body", "hair", "head"):
+                for it in per_char[cid][pkey].values():
+                    nm = str(it.get("name") or "")
+                    if "デフォルト" not in nm:
+                        continue
+                    raw_ab = str(it.get("assetName") or "")
+                    if raw_ab.startswith("hah:"):
+                        raw_ab = raw_ab[4:]
+                    if raw_ab.endswith("/0001") and "/" in raw_ab:
+                        pref = raw_ab.split("/", 1)[0]
+                        if len(pref) == 2 and pref.isdigit():
+                            it["groupId"] = 900000 + int(pref)
+
             if 21 <= cid <= 26 and vs_gcu_unit:
                 for pkey in ("body", "hair", "head"):
                     by_name_units: dict[str, set[int]] = {}
                     for it in per_char[cid][pkey].values():
                         ab_name = str(it.get("assetName") or "")
+                        if ab_name.startswith("hah:"):
+                            ab_name = ab_name[4:]
                         pref = ab_name.split("/", 1)[0] if "/" in ab_name else ""
                         if len(pref) == 2 and pref.isdigit():
                             gid = int(pref)
@@ -336,6 +383,8 @@ class CostumeCatalog:
                         base_nm = str(it.get("name") or "")
                         if len(by_name_units.get(base_nm, ())) > 1:
                             ab_name = str(it.get("assetName") or "")
+                            if ab_name.startswith("hah:"):
+                                ab_name = ab_name[4:]
                             pref = ab_name.split("/", 1)[0] if "/" in ab_name else ""
                             if len(pref) == 2 and pref.isdigit():
                                 gid = int(pref)

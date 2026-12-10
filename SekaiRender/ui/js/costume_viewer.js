@@ -383,8 +383,12 @@
     const activeAsset = activeTab === "body" ? cv.bodyName : cv.headName;
     const activeColorId = activeTab === "body" ? cv.bodyColorId : cv.headColorId;
 
-    const matchingVariants = activeAsset
-      ? srcList.filter((it) => it.assetName === activeAsset).sort((a, b) => (a.colorId || 1) - (b.colorId || 1))
+    const activeItem = activeAsset ? srcList.find((it) => it.assetName === activeAsset) : null;
+    const activeGroupKey = activeItem ? (activeItem.groupKey || activeItem.assetName) : activeAsset;
+    const matchingVariants = activeGroupKey
+      ? srcList
+          .filter((it) => (it.groupKey || it.assetName) === activeGroupKey)
+          .sort((a, b) => (a.colorId || 1) - (b.colorId || 1))
       : [];
 
     if (matchingVariants.length <= 1) {

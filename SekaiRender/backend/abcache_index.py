@@ -12,9 +12,9 @@ from .config import ABCACHE_PATH, BUNDLES_DIR, DATA_DIR
 
 CACHE_MAGIC = b"SSSKCACHE"
 SLIM_CACHE_PATH = DATA_DIR / "abcache_slim.msgpack"
-SLIM_CACHE_VERSION = 12
+SLIM_CACHE_VERSION = 13
 
-# Root prefixes needed by 3DMV, Gacha, Story Reader, Costume Viewer, and Virtual Live Viewer (plus any transitive deps)
+# Root prefixes needed by 3DMV, Gacha, Story Reader, Costume Viewer, Virtual Live Viewer, and MySEKAI Chibi Studio
 RELEVANT_PREFIXES = (
     "live_pv/",
     "music/",
@@ -42,6 +42,15 @@ RELEVANT_PREFIXES = (
     "paid_virtual_live/",
     "streaming_live/",
     "model3d/model/stage_object/",
+    "mysekai/character/",
+    "mysekai/character_motion",
+    "mysekai/character_alone_action",
+    "mysekai/character_settings",
+    "mysekai/fixture/",
+    "mysekai/fixture_timeline/",
+    "mysekai/thumbnail/fixture/",
+    "mysekai/effect/fixture/",
+    "mysekai/sound/se/fixture/",
 )
 
 

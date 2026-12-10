@@ -29,8 +29,17 @@ from .config import (
 from .costume_viewer import CostumeViewerController
 from .downloader import download_bundles, refresh_abcache
 from .gacha_audio import GACHA_AUDIO_BUNDLES, ensure_gacha_audio_wav
-from .master_db import MasterCatalog, check_catalog_update, ensure_master_db, ensure_story_master_db, ensure_vl_master_db
+from .master_db import (
+    MasterCatalog,
+    check_catalog_update,
+    ensure_master_db,
+    ensure_mysekai_master_db,
+    ensure_story_master_db,
+    ensure_vl_master_db,
+)
 from .mv_catalog import BASE_SHADER_BUNDLES, resolve_music_id
+from .mysekai_catalog import MysekaiCatalog
+from .mysekai_viewer import MysekaiViewerController
 from .presets import (
     clear_local_cache,
     compute_disk_stats,
@@ -70,7 +79,9 @@ class DesktopApi:
         self.catalog = MasterCatalog()
         self.story_catalog = StoryCatalog(self.catalog.abcache)
         self.vl_catalog = VirtualLiveCatalog(self.catalog.abcache, self.catalog)
+        self.mysekai_catalog = MysekaiCatalog(self.catalog.abcache, self.catalog)
         self.costume_viewer = CostumeViewerController(self.catalog)
+        self.mysekai_viewer = MysekaiViewerController(self.mysekai_catalog)
         self.runner = UnityRunner()
         self._story_procs: list[Any] = []
         self._vl_procs: list[Any] = []
@@ -84,6 +95,7 @@ class DesktopApi:
     def attach_window(self, window: Any) -> None:
         self._window = window
         self.costume_viewer.attach_window(window)
+        self.mysekai_viewer.attach_window(window)
 
     def _emit_progress(self, payload: dict[str, Any]) -> None:
         self._last_progress = dict(payload)
@@ -336,10 +348,15 @@ class DesktopApi:
                 ensure_vl_master_db(force=True)
             except Exception:
                 pass
+            try:
+                ensure_mysekai_master_db(force=True)
+            except Exception:
+                pass
             refresh_abcache(on_progress=self._emit_progress)
             self.catalog.load(force_reload=True)
             self.story_catalog._loaded = False
             self.vl_catalog.reset()
+            self.mysekai_catalog.reset()
             self._emit_progress(
                 {"stage": "done", "percent": 100, "message": f"Index updated ({self.catalog.abcache.total_count} bundles)."}
             )
@@ -487,6 +504,9 @@ class DesktopApi:
         self._vl_procs.clear()
         if self.costume_viewer.is_running():
             self.costume_viewer.stop()
+            stopped = True
+        if self.mysekai_viewer.is_running():
+            self.mysekai_viewer.stop()
             stopped = True
         self._emit_progress({"stage": "idle", "percent": 0, "message": "Stopped active job." if stopped else "Cancelled."})
         return {"ok": True, "stopped": stopped}
@@ -818,6 +838,8 @@ class DesktopApi:
     def costume_viewer_load(self, payload: dict[str, Any]) -> dict[str, Any]:
         try:
             self.catalog.load()
+            if self.mysekai_viewer.is_running():
+                self.mysekai_viewer.set_viewport_bounds(0, 0, 120, 120, False)
             return self.costume_viewer.load_outfit(dict(payload or {}), on_progress=self._emit_progress)
         except Exception as exc:
             self._emit_progress({"stage": "error", "percent": 0, "message": str(exc)})
@@ -838,6 +860,80 @@ class DesktopApi:
     def costume_viewer_stop(self) -> dict[str, Any]:
         self.costume_viewer.stop()
         return {"ok": True}
+
+    # ── MySEKAI Chibi & Interactive Furniture Studio APIs ───────────────────
+
+    def get_mysekai_catalog(self) -> dict[str, Any]:
+        try:
+            self.catalog.load()
+            return self.mysekai_catalog.get_catalog_summary()
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def get_mysekai_interactions(self, unit_id: int, show_all_furniture: bool = False) -> dict[str, Any]:
+        try:
+            self.catalog.load()
+            return self.mysekai_catalog.get_chibi_interactions(int(unit_id), bool(show_all_furniture))
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def ensure_mysekai_fixture_thumbs(self, items: list[dict[str, str]]) -> dict[str, Any]:
+        try:
+            n = thumbnail_store.ensure_mysekai_fixture_thumbs(items or [])
+            fix_dir = THUMBS_DIR / "mysekai_fixture"
+            ready_keys = [
+                str(it.get("key") or "")
+                for it in (items or [])
+                if it.get("key") and (fix_dir / f"{it['key']}.webp").is_file()
+            ]
+            return {"ok": True, "extracted": n, "readyKeys": ready_keys}
+        except Exception as exc:
+            return {"ok": False, "extracted": 0, "readyKeys": [], "error": str(exc)}
+
+    def mysekai_load_chibi(self, payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            self.catalog.load()
+            if self.costume_viewer.is_running():
+                self.costume_viewer.sync_viewport(None, False, None)
+            return self.mysekai_viewer.load_chibi(dict(payload or {}), on_progress=self._emit_progress)
+        except Exception as exc:
+            self._emit_progress({"stage": "error", "percent": 0, "message": str(exc)})
+            return {"ok": False, "error": str(exc)}
+
+    def mysekai_play_motion(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self.mysekai_viewer.play_motion(dict(payload or {}))
+
+    def mysekai_play_fixture(self, payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            self.catalog.load()
+            return self.mysekai_viewer.play_fixture(dict(payload or {}), on_progress=self._emit_progress)
+        except Exception as exc:
+            self._emit_progress({"stage": "error", "percent": 0, "message": str(exc)})
+            return {"ok": False, "error": str(exc)}
+
+    def mysekai_camera(self, cmd: dict[str, Any]) -> dict[str, Any]:
+        c = dict(cmd or {})
+        return self.mysekai_viewer.set_camera(
+            preset=c.get("preset"),
+            auto_rotate=c.get("autoRotate"),
+        )
+
+    def mysekai_backdrop(self, backdrop: str) -> dict[str, Any]:
+        return self.mysekai_viewer.set_backdrop(str(backdrop or "light"))
+
+    def mysekai_sync_bounds(self, rect: dict[str, Any] | None, visible: bool) -> dict[str, Any]:
+        if rect and isinstance(rect, dict):
+            return self.mysekai_viewer.set_viewport_bounds(
+                int(rect.get("x", 0)),
+                int(rect.get("y", 0)),
+                int(rect.get("width", 640)),
+                int(rect.get("height", 720)),
+                bool(visible),
+            )
+        return self.mysekai_viewer.set_viewport_bounds(0, 0, 640, 720, bool(visible))
+
+    def mysekai_stop(self) -> dict[str, Any]:
+        return self.mysekai_viewer.stop()
 
     def list_renders(self) -> dict[str, Any]:
         return {"ok": True, "renders": list_renders()}
@@ -897,6 +993,12 @@ class DesktopApi:
         except Exception:
             pass
         try:
+            if self.mysekai_viewer.is_running():
+                self.mysekai_viewer.stop()
+                stopped = True
+        except Exception:
+            pass
+        try:
             if self.runner.stop():
                 stopped = True
         except Exception:
@@ -925,6 +1027,7 @@ class DesktopApi:
             res = clear_local_cache()
             self.catalog.load(force_reload=True)
             self.vl_catalog.reset()
+            self.mysekai_catalog.reset()
             freed_mb = res["freedBytes"] / (1024 * 1024)
             self._emit_progress({
                 "stage": "done",
