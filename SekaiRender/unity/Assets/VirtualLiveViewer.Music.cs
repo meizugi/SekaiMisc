@@ -154,7 +154,8 @@ public partial class VirtualLiveViewer
                     _musicItems.Add(mim);
                     spawnedItems++;
                     bindings[itemKey] = itemGo;
-                    bindings[itemKey + "_MV"] = itemGo;
+                    // Do NOT bind MusicItem*_MV in Virtual Live free-roam mode: those 3DMV-only MeshEnable clips
+                    // hide drums/keyboards during 3DMV camera cutaways when the audience can still see the whole stage!
                     bindings[itemKey + "_Opacity"] = mim;
                     bindings[itemKey + "_UvScroll"] = mim;
                     bindings[TimelineTrackNames.GetMusicItemScaleOverrideTrackName(i, m)] = mim;
@@ -250,6 +251,11 @@ public partial class VirtualLiveViewer
         bool hasCameraTrack = false;
         double maxTimelineDur = 0.0;
         double charTimelineDur = 0.0;
+        // Track Animators already driven by an earlier PlayableDirector (e.g. live_pv/timeline/{mk}/character).
+        // In Unity, binding a second PlayableDirector's AnimationTrack (such as VL override vrl_clip_meshenable_*)
+        // onto the same Animator detaches the first director's AnimationPlayableOutput and freezes all bone/instrument motion!
+        var primaryBoundAnimators = new HashSet<Animator>();
+        _mutedDuplicateTracks.Clear();
 
         for (int bIdx = 0; bIdx < tlBundleList.Count; bIdx++)
         {
@@ -276,6 +282,7 @@ public partial class VirtualLiveViewer
                 bool isCharTl = tl.name.IndexOf("character", StringComparison.OrdinalIgnoreCase) >= 0 ||
                                 normPath.EndsWith("/character", StringComparison.Ordinal);
 
+                var thisDirectorAnimators = new HashSet<Animator>();
                 foreach (var output in tl.outputs)
                 {
                     var track = output.sourceObject as TrackAsset;
@@ -316,6 +323,20 @@ public partial class VirtualLiveViewer
                     if (bindings.TryGetValue(tname, out var target) && target != null)
                     {
                         var bindObj = ResolveTrackBindingObject(output.outputTargetType, target);
+                        if (bindObj is Animator animTarget)
+                        {
+                            if (primaryBoundAnimators.Contains(animTarget))
+                            {
+                                // Do not let a secondary director (e.g. VL override meshenable track) detach an earlier director's Animator!
+                                if (!track.muted)
+                                {
+                                    track.muted = true;
+                                    _mutedDuplicateTracks.Add(track);
+                                }
+                                continue;
+                            }
+                            thisDirectorAnimators.Add(animTarget);
+                        }
                         if (bindObj != null)
                             pd.SetGenericBinding(track, bindObj);
                     }
@@ -397,6 +418,7 @@ public partial class VirtualLiveViewer
                     pd.time = 0.0;
                     pd.Evaluate();
                     _directors.Add(pd);
+                    primaryBoundAnimators.UnionWith(thisDirectorAnimators);
                     if (tl.duration > maxTimelineDur) maxTimelineDur = tl.duration;
                     if (isCharTl && tl.duration > charTimelineDur) charTimelineDur = tl.duration;
                 }
@@ -420,15 +442,22 @@ public partial class VirtualLiveViewer
         var mainClip = LoadWavCached(ch.audioPath);
         if (mainClip != null && _musicSource != null)
         {
+            _musicSource.Stop();
             _musicSource.clip = mainClip;
             _musicSource.time = 0f;
+            _musicSource.volume = _muted ? 0f : _volume;
             _musicSource.Play();
             if (mainClip.length > 1f) _duration = mainClip.length;
+            Debug.Log($"[VirtualLiveViewer] Music audio ready: '{Path.GetFileName(ch.audioPath)}' len={mainClip.length:F2}s playing={_musicSource.isPlaying} vol={_musicSource.volume:F2}");
         }
-        else if (charTimelineDur > 1.0)
-            _duration = (float)charTimelineDur;
-        else if (maxTimelineDur > 1.0)
-            _duration = (float)maxTimelineDur;
+        else
+        {
+            Debug.LogWarning($"[VirtualLiveViewer] Music audio unavailable: path='{ch.audioPath}'");
+            if (charTimelineDur > 1.0)
+                _duration = (float)charTimelineDur;
+            else if (maxTimelineDur > 1.0)
+                _duration = (float)maxTimelineDur;
+        }
 
         var audClip = LoadWavCached(ch.audienceAudioPath);
         if (audClip != null && _audienceSource != null)
@@ -457,12 +486,19 @@ public partial class VirtualLiveViewer
 
     private void UpdateTimelinePlayback(float t, float dt, bool isSeek)
     {
-        if (!isSeek && !_paused && _musicSource != null && _musicSource.clip != null && _musicSource.isPlaying)
+        if (!isSeek && !_paused && _musicSource != null && _musicSource.clip != null)
         {
-            float audioT = _musicSource.time;
-            if (Mathf.Abs(audioT - _time) > 0.12f)
-                _time = audioT;
-            t = _time;
+            if (!_musicSource.isPlaying && _time < _musicSource.clip.length - 0.15f)
+            {
+                ResumeAudioSource(_musicSource, _time, allowLoop: false);
+            }
+            else if (_musicSource.isPlaying)
+            {
+                float audioT = _musicSource.time;
+                if (Mathf.Abs(audioT - _time) > 0.12f)
+                    _time = audioT;
+                t = _time;
+            }
         }
         else if (isSeek)
         {

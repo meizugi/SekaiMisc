@@ -99,6 +99,9 @@ public partial class MvViewer : MonoBehaviour
         public string[] bundleFiles;
         public string ffmpegPath;
         public string outputMp4Path;
+        public float[] captureTimes;
+        public string captureDir;
+        public bool captureQuitAfter;
         public SlotConfig[] slots;
     }
 
@@ -326,6 +329,14 @@ public partial class MvViewer : MonoBehaviour
         {
             BeginRender();
         }
+        else if (_cfg.captureTimes != null && _cfg.captureTimes.Length > 0 && !string.IsNullOrEmpty(_cfg.captureDir))
+        {
+            _showHud = false;
+            _paused = true;
+            Application.targetFrameRate = -1;
+            QualitySettings.vSyncCount = 0;
+            StartCoroutine(CaptureAuditFramesCoroutine());
+        }
         else
         {
             Application.targetFrameRate = 60;
@@ -333,6 +344,49 @@ public partial class MvViewer : MonoBehaviour
             _currentTime = DefaultStartSec();
             EvaluateAll(_currentTime);
             StartAudioAt(_currentTime);
+        }
+    }
+
+    private System.Collections.IEnumerator CaptureAuditFramesCoroutine()
+    {
+        Directory.CreateDirectory(_cfg.captureDir);
+        double baseStart = DefaultStartSec();
+        for (int i = 0; i < _cfg.captureTimes.Length; i++)
+        {
+            double reqT = _cfg.captureTimes[i];
+            double t = reqT < 0 ? baseStart : Math.Min(Math.Max(0.0, reqT), Math.Max(0.5, _timelineDuration - 0.5));
+            _currentTime = t;
+            EvaluateAll(t);
+            SyncActiveCameraPostEffect();
+            yield return null;
+            EvaluateAll(t);
+            SyncActiveCameraPostEffect();
+            yield return new WaitForEndOfFrame();
+            try
+            {
+                int w = Mathf.Max(320, Screen.width);
+                int h = Mathf.Max(180, Screen.height);
+                var tex = new Texture2D(w, h, TextureFormat.RGB24, false);
+                tex.ReadPixels(new Rect(0, 0, w, h), 0, 0);
+                tex.Apply(false, false);
+                string outFile = Path.Combine(_cfg.captureDir, $"f{i}_{t:F0}s.png");
+                File.WriteAllBytes(outFile, tex.EncodeToPNG());
+                Destroy(tex);
+                Debug.Log($"[MvViewer] CAPTURE {i} t={t:F2}s -> {outFile}");
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning($"[MvViewer] CAPTURE {i} failed: {ex.Message}");
+            }
+        }
+        Debug.Log("[MvViewer] CAPTURE_DONE");
+        if (_cfg.captureQuitAfter)
+        {
+#if UNITY_EDITOR
+            EditorApplication.isPlaying = false;
+#else
+            Application.Quit(0);
+#endif
         }
     }
 

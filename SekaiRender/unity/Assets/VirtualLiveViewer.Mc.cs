@@ -36,10 +36,13 @@ public partial class VirtualLiveViewer
         public bool hasLoopClip;
         public AnimationClip clipIn;
         public AnimationClip clipLoop;
+        public AnimationClip clipOut;
+        public AnimationClip prevClip;
+        public bool prevClipLoops;
         public AnimationClipPlayable motionPlayable;
         public AnimationClipPlayable prevMotionPlayable;
         public float crossfadeElapsed = 1f;
-        public float crossfadeDuration = 0.30f;
+        public float crossfadeDuration = 0.50f;
         public string activeFacialBundle;
         public SkinnedMeshRenderer faceSmr;
         public int mouthBlendIdx = -1;
@@ -48,6 +51,7 @@ public partial class VirtualLiveViewer
 
     private readonly Dictionary<int, McActorState> _mcActors = new Dictionary<int, McActorState>();
     private readonly List<PlayableDirector> _directors = new List<PlayableDirector>();
+    private readonly List<TrackAsset> _mutedDuplicateTracks = new List<TrackAsset>();
     private readonly List<Sekai.LivePerformance.EffectTrack> _activeEffectTracks = new List<Sekai.LivePerformance.EffectTrack>();
     private readonly List<CharacterModel> _musicChars = new List<CharacterModel>();
     private readonly Dictionary<string, Vector3> _standingPositions = new Dictionary<string, Vector3>(StringComparer.OrdinalIgnoreCase);
@@ -132,6 +136,13 @@ public partial class VirtualLiveViewer
             }
         }
         _activeEffectTracks.Clear();
+
+        for (int i = 0; i < _mutedDuplicateTracks.Count; i++)
+        {
+            if (_mutedDuplicateTracks[i] != null)
+                _mutedDuplicateTracks[i].muted = false;
+        }
+        _mutedDuplicateTracks.Clear();
 
         for (int i = 0; i < _directors.Count; i++)
         {
@@ -314,10 +325,11 @@ public partial class VirtualLiveViewer
             act.faceSmr.SetBlendShapeWeight(i, 0f);
     }
 
-    private void LoadMotionClipsFromBundle(string bundlePath, out AnimationClip clipIn, out AnimationClip clipLoop, out bool hasLoopClip)
+    private void LoadMotionClipsFromBundle(string bundlePath, out AnimationClip clipIn, out AnimationClip clipLoop, out AnimationClip clipOut, out bool hasLoopClip)
     {
         clipIn = null;
         clipLoop = null;
+        clipOut = null;
         hasLoopClip = false;
         var ab = GetLoadedBundle(bundlePath);
         if (ab == null) return;
@@ -329,6 +341,7 @@ public partial class VirtualLiveViewer
             string n = clips[i].name.ToLowerInvariant();
             if (n.Contains("motion_in")) clipIn = clips[i];
             else if (n.Contains("motion_loop")) clipLoop = clips[i];
+            else if (n.Contains("motion_out")) clipOut = clips[i];
         }
         hasLoopClip = clipLoop != null;
         if (clipLoop == null) clipLoop = clipIn ?? clips[0];
@@ -375,20 +388,30 @@ public partial class VirtualLiveViewer
             (!string.Equals(act.activeMotionBundle, motionBundle, StringComparison.OrdinalIgnoreCase) ||
              Mathf.Abs(act.activeMotionStartT - motionStartT) > 0.01f);
 
+        bool hadPrevMotion = act.motionPlayable.IsValid();
+        AnimationClip prevActiveClip = act.playingMotionIn ? (act.clipIn ?? act.clipLoop) : act.clipLoop;
+        bool prevActiveLoops = !act.playingMotionIn && act.hasLoopClip;
+
         if (bundleChanged)
         {
             act.activeMotionBundle = motionBundle;
             act.activeMotionStartT = motionStartT;
-            LoadMotionClipsFromBundle(motionBundle, out act.clipIn, out act.clipLoop, out act.hasLoopClip);
+            LoadMotionClipsFromBundle(motionBundle, out act.clipIn, out act.clipLoop, out act.clipOut, out act.hasLoopClip);
         }
 
         // Deterministically pick clipIn vs clipLoop and exact time from localElapsed (supports forward & backward scrub!).
-        // If a gesture bundle has NO native motion_loop clip (e.g. KAITO m_cool_nob_01, m_normal_nod_01),
-        // clamp at the end of motion_in so the actor holds their ending pose cleanly instead of warping back to 0.00s!
+        // 1. When transitioning back to a *_wait_* idle pose from another active motion, enter directly into motion_loop
+        //    with a smooth 0.50s crossfade (skipping the stiff A-pose reset frame at the start of *_wait_*/motion_in!).
+        // 2. If a gesture bundle has NO native motion_loop clip (e.g. w_cool_nod_01, m_cool_nob_01),
+        //    clamp at the end of motion_in so the actor holds their ending pose cleanly instead of warping back to 0.00s.
         if (!string.IsNullOrEmpty(act.activeMotionBundle) && (act.clipIn != null || act.clipLoop != null))
         {
-            float inLen = act.clipIn != null ? Mathf.Max(0.01f, act.clipIn.length) : 0f;
-            bool shouldPlayIn = !act.hasLoopClip || (act.clipIn != null && localElapsed < inLen);
+            string bNameLow = Path.GetFileName(act.activeMotionBundle).ToLowerInvariant();
+            bool isWaitPose = bNameLow.Contains("_wait_");
+            bool skipWaitIn = hadPrevMotion && isWaitPose && act.hasLoopClip;
+
+            float inLen = (!skipWaitIn && act.clipIn != null) ? Mathf.Max(0.01f, act.clipIn.length) : 0f;
+            bool shouldPlayIn = !skipWaitIn && (!act.hasLoopClip || (act.clipIn != null && localElapsed < inLen));
             AnimationClip targetClip = shouldPlayIn ? (act.clipIn ?? act.clipLoop) : act.clipLoop;
             float clipTime = shouldPlayIn
                 ? Mathf.Clamp(localElapsed, 0f, Mathf.Max(0f, (targetClip != null ? targetClip.length : inLen) - 0.001f))
@@ -396,25 +419,28 @@ public partial class VirtualLiveViewer
 
             if (bundleChanged || shouldPlayIn != act.playingMotionIn || !act.motionPlayable.IsValid())
             {
-                bool doCrossfade = !isSeek && bundleChanged && act.motionPlayable.IsValid();
+                // Crossfade BOTH on bundle changes (0.50s matching PerformerModel.ChangeMotion) AND on in->loop transitions (0.35s)
+                bool doCrossfade = !isSeek && act.motionPlayable.IsValid();
                 act.playingMotionIn = shouldPlayIn;
 
                 if (doCrossfade)
                 {
-                    // Move previous active clip to port 1 so we crossfade smoothly over 0.30s instead of popping
                     DisconnectMixerPort(act.motionMixer, 1);
                     var prev = act.motionPlayable;
                     act.motionMixer.DisconnectInput(0);
                     act.graph.Connect(prev, 0, act.motionMixer, 1);
                     act.prevMotionPlayable = prev;
+                    act.prevClip = prevActiveClip;
+                    act.prevClipLoops = prevActiveLoops;
                     act.crossfadeElapsed = 0f;
-                    act.crossfadeDuration = 0.30f;
+                    act.crossfadeDuration = bundleChanged ? 0.50f : 0.35f;
                 }
                 else
                 {
                     DisconnectMixerPort(act.motionMixer, 0);
                     DisconnectMixerPort(act.motionMixer, 1);
                     act.prevMotionPlayable = default;
+                    act.prevClip = null;
                     act.crossfadeElapsed = 1f;
                 }
 
@@ -429,19 +455,28 @@ public partial class VirtualLiveViewer
                 act.motionPlayable.SetTime(clipTime);
             }
 
-            // Advance crossfade weights smoothly
+            // Advance smoothstep crossfade weights while keeping outgoing clip time clamped inside its valid duration
             if (act.prevMotionPlayable.IsValid() && act.crossfadeElapsed < act.crossfadeDuration)
             {
                 float stepDt = Mathf.Max(0f, dt);
-                act.prevMotionPlayable.SetTime(act.prevMotionPlayable.GetTime() + stepDt);
+                double nextPrevT = act.prevMotionPlayable.GetTime() + stepDt;
+                if (act.prevClip != null && act.prevClip.length > 0.01f)
+                {
+                    nextPrevT = act.prevClipLoops
+                        ? (nextPrevT % act.prevClip.length)
+                        : Math.Min(nextPrevT, act.prevClip.length - 0.001);
+                }
+                act.prevMotionPlayable.SetTime(nextPrevT);
                 act.crossfadeElapsed += stepDt;
-                float wNew = Mathf.Clamp01(act.crossfadeElapsed / Mathf.Max(0.05f, act.crossfadeDuration));
+                float u = Mathf.Clamp01(act.crossfadeElapsed / Mathf.Max(0.05f, act.crossfadeDuration));
+                float wNew = u * u * (3f - 2f * u); // cubic smoothstep
                 act.motionMixer.SetInputWeight(0, wNew);
                 act.motionMixer.SetInputWeight(1, 1f - wNew);
-                if (wNew >= 1f)
+                if (u >= 1f)
                 {
                     DisconnectMixerPort(act.motionMixer, 1);
                     act.prevMotionPlayable = default;
+                    act.prevClip = null;
                 }
             }
             else

@@ -449,12 +449,16 @@ public partial class VirtualLiveViewer
         string[] allNames = ab.GetAllAssetNames();
         if (allNames != null && allNames.Length > 0)
         {
-            string[] exactMatches = { "/" + stem + ".prefab", "/stage.prefab", "/decoration.prefab" };
+            // Prefer /stage.prefab and /decoration.prefab BEFORE /<stem>.prefab because stages like
+            // 0024, 0027, 0029 bundle virtual_live/live/stage_performance/<id>/<id>.prefab (an empty
+            // gimmick/control prefab) alongside live_pv/model/stage/<id>/stage.prefab!
+            string[] exactMatches = { "/stage.prefab", "/decoration.prefab", "/" + stem + ".prefab" };
             for (int e = 0; e < exactMatches.Length && chosen == null; e++)
             {
                 for (int i = 0; i < allNames.Length; i++)
                 {
                     string low = allNames[i].Replace('\\', '/').ToLowerInvariant();
+                    if (low.Contains("/stage_performance/")) continue;
                     if (low.EndsWith(exactMatches[e], StringComparison.Ordinal))
                     {
                         chosen = ab.LoadAsset<GameObject>(allNames[i]);
@@ -468,7 +472,7 @@ public partial class VirtualLiveViewer
                 for (int i = 0; i < allNames.Length; i++)
                 {
                     string low = allNames[i].Replace('\\', '/').ToLowerInvariant();
-                    if (low.EndsWith(".prefab", StringComparison.Ordinal) && !low.Contains("/fbx/") && !low.Contains("penlight") && !low.Contains("collider"))
+                    if (low.EndsWith(".prefab", StringComparison.Ordinal) && !low.Contains("/fbx/") && !low.Contains("/stage_performance/") && !low.Contains("penlight") && !low.Contains("collider"))
                     {
                         chosen = ab.LoadAsset<GameObject>(allNames[i]);
                         if (chosen != null) break;
@@ -530,6 +534,18 @@ public partial class VirtualLiveViewer
 
         var inst = Instantiate(chosen, parent, false);
         inst.SetActive(true);
+        // Some stage prefabs (e.g. stage 0029) have their sole stage_029 wrapper child saved inactive by default,
+        // leaving 0 active renderers in MC mode when no music timeline activates it. Activate any top-level wrapper
+        // child that owns renderers if the whole instantiated stage otherwise has 0 active renderers.
+        if (inst.GetComponentsInChildren<Renderer>(false).Length == 0)
+        {
+            for (int c = 0; c < inst.transform.childCount; c++)
+            {
+                var child = inst.transform.GetChild(c);
+                if (child != null && !child.gameObject.activeSelf && child.GetComponentsInChildren<Renderer>(true).Length > 0)
+                    child.gameObject.SetActive(true);
+            }
+        }
         RebindObjectMaterials(inst);
         SetLayerRecursive(inst, LayerID.LiveMV);
         return inst;

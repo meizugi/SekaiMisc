@@ -127,6 +127,8 @@ public partial class VirtualLiveViewer : MonoBehaviour
         public int startChapter;
         public float captureAtSec = -1f;
         public string capturePath;
+        public float[] captureTimes;
+        public string captureDir;
         public bool captureQuitAfter;
         public string[] coreBundleFiles;
         public string[] allBundleFiles;
@@ -311,7 +313,13 @@ public partial class VirtualLiveViewer : MonoBehaviour
         else
             UpdateTimelinePlayback(_time, dt, isSeek: false);
 
-        if (!_captureDone && _cfg != null && _cfg.captureAtSec >= 0f && !string.IsNullOrEmpty(_cfg.capturePath))
+        if (!_captureDone && _cfg != null && _cfg.captureTimes != null && _cfg.captureTimes.Length > 0 && !string.IsNullOrEmpty(_cfg.captureDir))
+        {
+            _captureDone = true;
+            _showHud = false;
+            StartCoroutine(CaptureMultiFramesCoroutine());
+        }
+        else if (!_captureDone && _cfg != null && _cfg.captureAtSec >= 0f && !string.IsNullOrEmpty(_cfg.capturePath))
         {
             if (_time < _cfg.captureAtSec)
             {
@@ -323,6 +331,44 @@ public partial class VirtualLiveViewer : MonoBehaviour
         }
 
         UpdateVoiceRms();
+    }
+
+    private System.Collections.IEnumerator CaptureMultiFramesCoroutine()
+    {
+        Directory.CreateDirectory(_cfg.captureDir);
+        for (int i = 0; i < _cfg.captureTimes.Length; i++)
+        {
+            float t = Mathf.Clamp(_cfg.captureTimes[i], 0f, Mathf.Max(0.5f, _duration - 0.5f));
+            SeekTo(t);
+            yield return null;
+            yield return null;
+            yield return new WaitForEndOfFrame();
+            try
+            {
+                int w = Mathf.Max(320, Screen.width);
+                int h = Mathf.Max(180, Screen.height);
+                var tex = new Texture2D(w, h, TextureFormat.RGB24, false);
+                tex.ReadPixels(new Rect(0, 0, w, h), 0, 0);
+                tex.Apply(false, false);
+                string outFile = Path.Combine(_cfg.captureDir, $"f{i}_{t:F0}s.png");
+                File.WriteAllBytes(outFile, tex.EncodeToPNG());
+                Destroy(tex);
+                Debug.Log($"[VirtualLiveViewer] CAPTURE {i} t={_time:F2}s -> {outFile}");
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning($"[VirtualLiveViewer] CAPTURE {i} failed: {ex.Message}");
+            }
+        }
+        Debug.Log("[VirtualLiveViewer] CAPTURE_DONE");
+        if (_cfg.captureQuitAfter)
+        {
+#if UNITY_EDITOR
+            UnityEditor.EditorApplication.isPlaying = false;
+#else
+            Application.Quit(0);
+#endif
+        }
     }
 
     private System.Collections.IEnumerator CaptureFrameCoroutine(string outPath, bool quitAfter)

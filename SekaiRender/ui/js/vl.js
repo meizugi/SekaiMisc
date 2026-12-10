@@ -6,9 +6,15 @@
 
   let vlGridGen = 0;
   let bannerObserver = null;
+  let scrollSentinelObserver = null;
   const pendingBannerMap = new Map();
-  let bannerPumpRunning = false;
+  let activeBannerWorkers = 0;
+  const MAX_BANNER_WORKERS = 3;
+  const BANNER_BATCH_SIZE = 8;
+  const PAGE_BATCH_SIZE = 60;
   let bannerFlushTimer = 0;
+  let currentFilteredLives = [];
+  let renderedCount = 0;
 
   function thumbUrl(rel) {
     if (state.thumbsBaseUrl) return `${state.thumbsBaseUrl}/${rel}`;
@@ -22,27 +28,24 @@
     clearTimeout(bannerFlushTimer);
     bannerFlushTimer = setTimeout(() => {
       pumpBannerQueue();
-    }, 45);
+    }, 25);
   }
 
-  async function pumpBannerQueue() {
-    if (bannerPumpRunning) return;
-    bannerPumpRunning = true;
-    try {
-      while (pendingBannerMap.size > 0) {
-        const gen = vlGridGen;
-        const batch = Array.from(pendingBannerMap.entries())
-          .slice(0, 24)
-          .map(([k, b]) => ({ key: k, bundle: b }));
-        for (const it of batch) pendingBannerMap.delete(it.key);
-        if (batch.length === 0) break;
-        await fetchMissingBanners(batch, gen);
-      }
-    } finally {
-      bannerPumpRunning = false;
-      if (pendingBannerMap.size > 0) {
-        setTimeout(() => pumpBannerQueue(), 40);
-      }
+  function pumpBannerQueue() {
+    while (activeBannerWorkers < MAX_BANNER_WORKERS && pendingBannerMap.size > 0) {
+      const gen = vlGridGen;
+      const batch = Array.from(pendingBannerMap.entries())
+        .slice(0, BANNER_BATCH_SIZE)
+        .map(([k, b]) => ({ key: k, bundle: b }));
+      for (const it of batch) pendingBannerMap.delete(it.key);
+      if (batch.length === 0) break;
+      activeBannerWorkers++;
+      fetchMissingBanners(batch, gen).finally(() => {
+        activeBannerWorkers--;
+        if (pendingBannerMap.size > 0) {
+          pumpBannerQueue();
+        }
+      });
     }
   }
 
@@ -102,6 +105,80 @@
     });
   }
 
+  function createVlCard(lv) {
+    const card = document.createElement("button");
+    card.type = "button";
+    card.className = "vl-card" + (state.vl.selectedId === lv.id ? " is-selected" : "");
+    card.dataset.vlId = String(lv.id);
+
+    const bdg = categoryBadge(lv);
+    const paidBadge = lv.isPaid && lv.category !== "connect_live" && lv.category !== "solo_live"
+      ? `<span class="vl-badge is-paid">ARCHIVE</span>`
+      : "";
+
+    const bannerImg = lv.bannerKey
+      ? `<img data-banner-key="${lv.bannerKey}" data-banner-bundle="${lv.bannerBundle || ""}" src="${lv.bannerCached ? thumbUrl(`vl_banner/${lv.bannerKey}.webp`) : ""}" alt="" loading="lazy" ${lv.bannerCached ? "" : 'style="opacity:0"'} />`
+      : "";
+
+    const charHtml = (lv.characterIds || [])
+      .slice(0, 6)
+      .map((cid) => `<img class="vl-char-dot" src="${thumbUrl(`char/${cid}.webp`)}" alt="" loading="lazy" />`)
+      .join("");
+
+    const chapterText = lv.category === "connect_live"
+      ? (lv.hasFullArchive ? `${lv.archiveParts} full archive(s)` : "Connect Stage Show")
+      : `${lv.mcCount} MC · ${lv.musicCount} Song${lv.musicCount === 1 ? "" : "s"}`;
+
+    card.innerHTML = `
+      <div class="vl-card-banner">
+        ${bannerImg}
+        <div class="vl-card-badges">
+          <span class="vl-badge ${bdg.cls}">${bdg.text}</span>
+          ${paidBadge}
+        </div>
+      </div>
+      <div class="vl-card-body">
+        <div class="vl-card-name"></div>
+        <div class="vl-card-meta">
+          <span>${chapterText}</span>
+          <div class="vl-char-dots">${charHtml}</div>
+        </div>
+      </div>
+    `;
+    card.querySelector(".vl-card-name").textContent = lv.name;
+    card.addEventListener("click", () => selectVirtualLive(lv.id));
+    return card;
+  }
+
+  function appendNextVlBatch(grid, sentinel) {
+    if (renderedCount >= currentFilteredLives.length) {
+      if (sentinel && sentinel.parentNode) sentinel.remove();
+      return;
+    }
+    const end = Math.min(currentFilteredLives.length, renderedCount + PAGE_BATCH_SIZE);
+    const frag = document.createDocumentFragment();
+    const newImgs = [];
+    for (let i = renderedCount; i < end; i++) {
+      const lv = currentFilteredLives[i];
+      const card = createVlCard(lv);
+      const img = card.querySelector("img[data-banner-key]");
+      if (img && img.style.opacity === "0") newImgs.push(img);
+      frag.appendChild(card);
+    }
+    renderedCount = end;
+    if (sentinel && sentinel.parentNode === grid) {
+      grid.insertBefore(frag, sentinel);
+    } else {
+      grid.appendChild(frag);
+    }
+    if (bannerObserver) {
+      for (const img of newImgs) bannerObserver.observe(img);
+    }
+    if (renderedCount >= currentFilteredLives.length && sentinel && sentinel.parentNode) {
+      sentinel.remove();
+    }
+  }
+
   function renderVlGrid() {
     const grid = $("vlGrid");
     if (!grid) return;
@@ -109,83 +186,21 @@
     const badge = $("vlCountBadge");
     if (badge) badge.textContent = String(filtered.length);
 
-    grid.innerHTML = "";
-    const shown = filtered.slice(0, 120);
-    const missingBanners = [];
-
     if (bannerObserver) {
       bannerObserver.disconnect();
       bannerObserver = null;
     }
+    if (scrollSentinelObserver) {
+      scrollSentinelObserver.disconnect();
+      scrollSentinelObserver = null;
+    }
     vlGridGen++;
     pendingBannerMap.clear();
+    currentFilteredLives = filtered;
+    renderedCount = 0;
+    grid.innerHTML = "";
 
-    for (const lv of shown) {
-      const card = document.createElement("button");
-      card.type = "button";
-      card.className = "vl-card" + (state.vl.selectedId === lv.id ? " is-selected" : "");
-      card.dataset.vlId = String(lv.id);
-
-      const bdg = categoryBadge(lv);
-      const paidBadge = lv.isPaid && lv.category !== "connect_live" && lv.category !== "solo_live"
-        ? `<span class="vl-badge is-paid">ARCHIVE</span>`
-        : "";
-
-      const bannerImg = lv.bannerKey
-        ? `<img data-banner-key="${lv.bannerKey}" data-banner-bundle="${lv.bannerBundle || ""}" src="${lv.bannerCached ? thumbUrl(`vl_banner/${lv.bannerKey}.webp`) : ""}" alt="" loading="lazy" ${lv.bannerCached ? "" : 'style="opacity:0"'} />`
-        : "";
-      if (lv.bannerKey && lv.bannerBundle && !lv.bannerCached) {
-        missingBanners.push({ key: lv.bannerKey, bundle: lv.bannerBundle });
-      }
-
-      const charHtml = (lv.characterIds || [])
-        .slice(0, 6)
-        .map((cid) => `<img class="vl-char-dot" src="${thumbUrl(`char/${cid}.webp`)}" alt="" loading="lazy" />`)
-        .join("");
-
-      const chapterText = lv.category === "connect_live"
-        ? (lv.hasFullArchive ? `${lv.archiveParts} full archive(s)` : "Connect Stage Show")
-        : `${lv.mcCount} MC · ${lv.musicCount} Song${lv.musicCount === 1 ? "" : "s"}`;
-
-      card.innerHTML = `
-        <div class="vl-card-banner">
-          ${bannerImg}
-          <div class="vl-card-badges">
-            <span class="vl-badge ${bdg.cls}">${bdg.text}</span>
-            ${paidBadge}
-          </div>
-        </div>
-        <div class="vl-card-body">
-          <div class="vl-card-name"></div>
-          <div class="vl-card-meta">
-            <span>${chapterText}</span>
-            <div class="vl-char-dots">${charHtml}</div>
-          </div>
-        </div>
-      `;
-      card.querySelector(".vl-card-name").textContent = lv.name;
-      card.addEventListener("click", () => selectVirtualLive(lv.id));
-      grid.appendChild(card);
-    }
-
-    if (filtered.length > shown.length) {
-      const more = document.createElement("div");
-      more.className = "cdn-note";
-      more.style.gridColumn = "1 / -1";
-      more.style.textAlign = "center";
-      more.style.padding = "10px";
-      more.textContent = `Showing first ${shown.length} of ${filtered.length} lives — use search or category filters to narrow down.`;
-      grid.appendChild(more);
-    }
-
-    if (missingBanners.length > 0) {
-      for (const it of missingBanners.slice(0, 24)) {
-        pendingBannerMap.set(it.key, it.bundle);
-      }
-      pumpBannerQueue();
-    }
-
-    // Lazy-load any remaining banners past the initial batch as the user scrolls
+    // Lazy-load banners just before they enter the scroll viewport (600px prefetch ahead)
     if (typeof IntersectionObserver === "function") {
       bannerObserver = new IntersectionObserver(
         (entries) => {
@@ -200,11 +215,44 @@
             }
           }
         },
-        { root: grid, rootMargin: "320px" }
+        { root: grid, rootMargin: "600px" }
       );
-      for (const img of grid.querySelectorAll("img[data-banner-key]")) {
-        if (img.style.opacity === "0") bannerObserver.observe(img);
+    }
+
+    const sentinel = document.createElement("div");
+    sentinel.className = "vl-scroll-sentinel";
+    sentinel.style.gridColumn = "1 / -1";
+    sentinel.style.height = "1px";
+    grid.appendChild(sentinel);
+
+    // Render initial batch and pre-queue visible uncached banners immediately across 3 workers
+    appendNextVlBatch(grid, sentinel);
+    let queued = 0;
+    for (let i = 0; i < Math.min(renderedCount, 24); i++) {
+      const lv = currentFilteredLives[i];
+      if (lv.bannerKey && lv.bannerBundle && !lv.bannerCached) {
+        pendingBannerMap.set(lv.bannerKey, lv.bannerBundle);
+        queued++;
       }
+    }
+    if (queued > 0) pumpBannerQueue();
+
+    // Infinite scroll: seamlessly append remaining lives as user scrolls through all 508
+    if (renderedCount < currentFilteredLives.length && typeof IntersectionObserver === "function") {
+      scrollSentinelObserver = new IntersectionObserver(
+        (entries) => {
+          for (const ent of entries) {
+            if (ent.isIntersecting) {
+              appendNextVlBatch(grid, sentinel);
+              break;
+            }
+          }
+        },
+        { root: grid, rootMargin: "500px" }
+      );
+      scrollSentinelObserver.observe(sentinel);
+    } else if (renderedCount < currentFilteredLives.length) {
+      while (renderedCount < currentFilteredLives.length) appendNextVlBatch(grid, sentinel);
     }
   }
 

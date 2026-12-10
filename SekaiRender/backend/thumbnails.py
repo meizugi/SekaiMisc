@@ -368,9 +368,42 @@ class ThumbnailStore:
         with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(missing))) as pool:
             return sum(pool.map(_extract_one, missing))
 
+    @staticmethod
+    def _crop_vl_ticket_banner(img: Image.Image) -> Image.Image:
+        """Trim the blank right-hand ticket tear-off stub and 3px black top/bottom bars from VL ticket banners."""
+        w, h = img.size
+        if h <= 0 or w <= 0:
+            return img
+        ar = w / float(h)
+        # Ticket-shaped VL banners have aspect ratio ~3.29 (e.g. 520x158) with circular tear notches at ~83.1% width
+        # and a 3px black horizontal border; square/2:1 special banners (~2.02) have no stub.
+        if ar >= 2.6:
+            x1 = max(1, int(round(w * 0.822)))
+            y_pad = max(1, int(round(h * 0.025)))
+            y0 = min(y_pad, h // 8)
+            y1 = max(y0 + 1, h - y_pad)
+            img = img.crop((0, y0, x1, y1))
+        return img
+
     def ensure_vl_banners(self, items: list[dict[str, str]]) -> int:
-        """Download and extract Virtual Live / Connect Live banner textures into data/thumbs/vl_banner/{key}.webp."""
+        """Download and extract Virtual Live banner textures into data/thumbs/vl_banner/{key}.webp."""
         VL_BANNER_THUMBS_DIR.mkdir(parents=True, exist_ok=True)
+        # One-time migration: re-crop older uncropped ticket banners automatically
+        crop_marker = VL_BANNER_THUMBS_DIR / ".crop_v2"
+        if not crop_marker.is_file():
+            for old_webp in VL_BANNER_THUMBS_DIR.glob("virtual_live_select_banner_*.webp"):
+                try:
+                    with Image.open(old_webp) as im:
+                        ow, oh = im.size
+                    if oh > 0 and (ow / float(oh)) >= 2.95:
+                        old_webp.unlink(missing_ok=True)
+                except Exception:
+                    pass
+            try:
+                crop_marker.write_text("v2", encoding="utf-8")
+            except Exception:
+                pass
+
         missing: list[tuple[str, str]] = []
         seen: set[str] = set()
         for it in items:
@@ -387,7 +420,7 @@ class ThumbnailStore:
         to_dl = sorted({b for _, b in missing if not (BUNDLES_DIR / b).is_file()})
         if to_dl:
             try:
-                download_bundles(to_dl, workers=16)
+                download_bundles(to_dl, workers=24)
             except Exception:
                 pass
 
@@ -416,19 +449,20 @@ class ThumbnailStore:
                         best_img = img
                 if best_img is None:
                     return 0
+                best_img = self._crop_vl_ticket_banner(best_img)
                 w, h = best_img.size
-                if w > 520:
-                    nh = max(1, int(round(h * 520.0 / w)))
-                    best_img = best_img.resize((520, nh), Image.Resampling.LANCZOS)
+                if w > 480:
+                    nh = max(1, int(round(h * 480.0 / w)))
+                    best_img = best_img.resize((480, nh), Image.Resampling.BILINEAR)
                 tmp = out_p.with_suffix(".tmp")
-                best_img.convert("RGB").save(tmp, format="WEBP", quality=85, method=4)
+                best_img.convert("RGB").save(tmp, format="WEBP", quality=82, method=2)
                 tmp.replace(out_p)
                 return 1
             except Exception:
                 pass
             return 0
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(missing))) as pool:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(12, len(missing))) as pool:
             return sum(pool.map(_extract_one, missing))
 
 

@@ -228,6 +228,84 @@ CUBISM_SORTING_EXT_CS = """namespace Live2D.Cubism.Rendering
 }
 """
 
+CP_STRING_EXTENSIONS_CS = """using System;
+using System.Collections.Generic;
+using System.Text;
+using JetBrains.Annotations;
+
+namespace CP.Extensions
+{
+\tpublic static class StringExtensions
+\t{
+\t\t[ContractAnnotation("value:null => true; value:notnull => false")]
+\t\tpublic static bool IsNullOrEmpty(this string value)
+\t\t{
+\t\t\treturn string.IsNullOrEmpty(value);
+\t\t}
+
+\t\tpublic static T TryGetEnum<T>(this string value) where T : struct
+\t\t{
+\t\t\treturn TryGetEnum(value, ignoreCase: false, default(T));
+\t\t}
+
+\t\tpublic static TSource TryGetEnum<TSource>(this string value, TSource defaultEnum) where TSource : struct
+\t\t{
+\t\t\treturn TryGetEnum(value, ignoreCase: false, defaultEnum);
+\t\t}
+
+\t\tpublic static TSource TryGetEnum<TSource>(this string value, bool ignoreCase, TSource defaultEnum) where TSource : struct
+\t\t{
+\t\t\tif (!string.IsNullOrEmpty(value) && Enum.TryParse(value, ignoreCase, out TSource result))
+\t\t\t\treturn result;
+\t\t\treturn defaultEnum;
+\t\t}
+
+\t\tpublic static string ChangeNonBreakingSpace(this string value)
+\t\t{
+\t\t\treturn value == null ? null : value.Replace(' ', '\\u00A0');
+\t\t}
+
+\t\tpublic static bool HasPlaceholder(this string value)
+\t\t{
+\t\t\treturn !string.IsNullOrEmpty(value) && value.IndexOf('{') >= 0 && value.IndexOf('}') > value.IndexOf('{');
+\t\t}
+
+\t\tpublic static IEnumerable<string> SplitBy(this string Source, Func<char, char, bool> BorderSelector)
+\t\t{
+\t\t\tif (string.IsNullOrEmpty(Source)) yield break;
+\t\t\tif (BorderSelector == null)
+\t\t\t{
+\t\t\t\tyield return Source;
+\t\t\t\tyield break;
+\t\t\t}
+\t\t\tint start = 0;
+\t\t\tfor (int i = 1; i < Source.Length; i++)
+\t\t\t{
+\t\t\t\tif (BorderSelector(Source[i - 1], Source[i]))
+\t\t\t\t{
+\t\t\t\t\tyield return Source.Substring(start, i - start);
+\t\t\t\t\tstart = i;
+\t\t\t\t}
+\t\t\t}
+\t\t\tif (start < Source.Length)
+\t\t\t\tyield return Source.Substring(start);
+\t\t}
+
+\t\tpublic static string RemoveNewlineCharacter(this string self)
+\t\t{
+\t\t\tif (string.IsNullOrEmpty(self)) return self;
+\t\t\treturn self.Replace("\\r", "").Replace("\\n", "");
+\t\t}
+
+\t\tpublic static string RemoveSpace(this string self)
+\t\t{
+\t\t\tif (string.IsNullOrEmpty(self)) return self;
+\t\t\treturn self.Replace(" ", "").Replace("\\u3000", "").Replace("\\u00A0", "");
+\t\t}
+\t}
+}
+"""
+
 _PATCH_WARNINGS: list[str] = []
 
 
@@ -810,6 +888,98 @@ def _patch_story_ui_and_stubs(scripts: Path, dry_run: bool) -> None:
             dry_run,
             "PlayerActionManager.cs",
         )
+
+    # Full-catalog 3DMV + Virtual Live universal null-safety & stub patches:
+    _replace_if_stub(
+        scripts / "Assembly-CSharp" / "CP.Extensions" / "StringExtensions.cs",
+        CP_STRING_EXTENSIONS_CS,
+        "CP.Extensions/StringExtensions.cs",
+        dry_run,
+    )
+
+    patch_file(
+        scripts / "Assembly-CSharp" / "LiveEffectBehaviour.cs",
+        [
+            (
+                "parentNodeObj = transform.gameObject;",
+                "if (transform != null) { parentNodeObj = transform.gameObject; } else { transform = trackBinding; }",
+            ),
+            (
+                "if (liveEffectTimelineManager.IsNowPlaying)",
+                "if (liveEffectTimelineManager == null || liveEffectTimelineManager.IsNowPlaying)",
+            ),
+            (
+                "if (liveEffectTimelineManager.IsNowPlaying && liveEffectTimelineManager.IsSwitchExecutable && IsCalledParticlePlay)",
+                "if (liveEffectTimelineManager != null && liveEffectTimelineManager.IsNowPlaying && liveEffectTimelineManager.IsSwitchExecutable && IsCalledParticlePlay)",
+            ),
+            (
+                "_liveEffectTimelineManager.OnRetry();",
+                "_liveEffectTimelineManager?.OnRetry();",
+            ),
+        ],
+        dry_run,
+        "LiveEffectBehaviour.cs",
+    )
+
+    patch_file(
+        scripts / "Assembly-CSharp" / "Sekai.Core.Live" / "CharacterOverrideMixerBehaviour.cs",
+        [
+            (
+                "_defaultCharacter = instance.MainCharacterModel.GetCharacter(characterOverrideTrack.FormationId);",
+                "var _cmList = (instance != null && instance.MainCharacterModel != null) ? instance.MainCharacterModel.CharacterModelList : null; _defaultCharacter = (_cmList != null && characterOverrideTrack != null && characterOverrideTrack.FormationId >= 0 && characterOverrideTrack.FormationId < _cmList.Length) ? _cmList[characterOverrideTrack.FormationId] : null;",
+            ),
+            (
+                "if (instance == null)",
+                "if (instance == null || instance.MainCharacterModel == null || Track == null || Track.FormationId < 0 || Track.FormationId >= instance.MainCharacterModel.trackCharacterBindArray.Length)",
+            ),
+            (
+                "global::Sekai.Core.CharacterModel character = mainCharacterModel.GetCharacter(characterIndex);",
+                "global::Sekai.Core.CharacterModel character = (mainCharacterModel.CharacterModelList != null && characterIndex >= 0 && characterIndex < mainCharacterModel.CharacterModelList.Length) ? mainCharacterModel.CharacterModelList[characterIndex] : null;",
+            ),
+        ],
+        dry_run,
+        "CharacterOverrideMixerBehaviour.cs",
+    )
+
+    patch_file(
+        scripts / "Assembly-CSharp" / "Sekai.Core.Live" / "SpringBoneSlowTrack.cs",
+        [
+            (
+                "global::UTJ.SpringManager component = GetCharacterModel(gameObject).Hip.GetComponent<global::UTJ.SpringManager>();",
+                "global::Sekai.Core.CharacterModel _sbCm = GetCharacterModel(gameObject); global::UTJ.SpringManager component = (_sbCm != null && _sbCm.Hip != null) ? _sbCm.Hip.GetComponent<global::UTJ.SpringManager>() : null;",
+            ),
+        ],
+        dry_run,
+        "SpringBoneSlowTrack.cs",
+    )
+
+    patch_file(
+        scripts / "Assembly-CSharp" / "Sekai.Core.Live" / "CharacterReflectionOffMixerBehaviour.cs",
+        [
+            (
+                "targetCharacterModel.SetReflectionOff(useAnyClip: true);",
+                "if (targetCharacterModel != null) targetCharacterModel.SetReflectionOff(useAnyClip: true);",
+            ),
+            (
+                "targetCharacterModel.SetReflectionOff(useAnyClip: false);",
+                "if (targetCharacterModel != null) targetCharacterModel.SetReflectionOff(useAnyClip: false);",
+            ),
+        ],
+        dry_run,
+        "CharacterReflectionOffMixerBehaviour.cs",
+    )
+
+    patch_file(
+        scripts / "Assembly-CSharp" / "Sekai.Core.Live" / "CharacterHeelOffsetOffMixerBehaviour.cs",
+        [
+            (
+                "heelOffset = characterModel.HeelOffset;",
+                "heelOffset = characterModel != null ? characterModel.HeelOffset : 0f;",
+            ),
+        ],
+        dry_run,
+        "CharacterHeelOffsetOffMixerBehaviour.cs",
+    )
 
 
 def main() -> int:

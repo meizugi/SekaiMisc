@@ -70,6 +70,32 @@ public static class BuildMvScene
             }
         }
 
+        // Also register key Unity built-in and URP shaders so Unity never strips them
+        // from standalone builds when newer 3DMV/VL props reference e.g. Unlit/Texture or Unlit/Transparent Cutout.
+        string[] builtinShaders =
+        {
+            "Unlit/Texture",
+            "Unlit/Transparent",
+            "Unlit/Transparent Cutout",
+            "Unlit/Color",
+            "Sprites/Default",
+            "UI/Default",
+            "Universal Render Pipeline/Unlit",
+            "Universal Render Pipeline/Lit",
+            "Universal Render Pipeline/Simple Lit",
+            "Universal Render Pipeline/Particles/Unlit",
+            "Universal Render Pipeline/Particles/Simple Lit",
+            "Particles/Standard Unlit",
+            "Standard",
+        };
+        foreach (string bName in builtinShaders)
+        {
+            if (byName.ContainsKey(bName)) continue;
+            var sh = Shader.Find(bName);
+            if (sh != null && sh.isSupported && sh.name != "Hidden/InternalErrorShader")
+                byName[bName] = sh;
+        }
+
         var list = new List<Shader>(byName.Values);
         list.Sort((a, b) => string.CompareOrdinal(a.name, b.name));
 
