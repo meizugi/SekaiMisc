@@ -143,6 +143,11 @@ public partial class MysekaiViewer
     // =========================================================================
     private void RebindChibiMaterials(GameObject root)
     {
+        RebindChibiMaterials(root, _eyeMats, _mouthMats);
+    }
+
+    private void RebindChibiMaterials(GameObject root, List<Material> eyeMats, List<Material> mouthMats)
+    {
         // Chibi textures have baked cel shading, so URP/Unlit keeps colors 100% crisp and vibrant
         Shader unlitSh = FindDesktopShader("Universal Render Pipeline/Unlit", "Unlit/Texture");
         var seen = new Dictionary<Material, Material>();
@@ -182,9 +187,9 @@ public partial class MysekaiViewer
 
                     string mn = (orig.name ?? "").ToLowerInvariant();
                     if (mn.Contains("_eye"))
-                        _eyeMats.Add(fresh);
+                        eyeMats?.Add(fresh);
                     else if (mn.Contains("_mouth"))
-                        _mouthMats.Add(fresh);
+                        mouthMats?.Add(fresh);
                 }
                 mats[i] = fresh;
                 changed = true;
@@ -434,51 +439,92 @@ public partial class MysekaiViewer
 
     private void UpdateBlinkAndFacial(float dt)
     {
-        if (_eyeMats.Count == 0 || !_activeEye.blinkEnabled || _activeEye.closeIdx <= 0 || _activeEye.closeIdx == _activeEye.openIdx)
-            return;
-
-        if (_isBlinking)
+        if (_eyeMats.Count > 0 && _activeEye.blinkEnabled && _activeEye.closeIdx > 0 && _activeEye.closeIdx != _activeEye.openIdx)
         {
-            _blinkHold -= dt;
-            if (_blinkHold <= 0f)
+            if (_isBlinking)
             {
-                _isBlinking = false;
-                ApplyEyeIndex(_activeEye.openIdx);
-                _blinkTimer = UnityEngine.Random.Range(2.8f, 5.4f);
+                _blinkHold -= dt;
+                if (_blinkHold <= 0f)
+                {
+                    _isBlinking = false;
+                    ApplyEyeIndex(_activeEye.openIdx);
+                    _blinkTimer = UnityEngine.Random.Range(2.8f, 5.4f);
+                }
+            }
+            else
+            {
+                _blinkTimer -= dt;
+                if (_blinkTimer <= 0f)
+                {
+                    _isBlinking = true;
+                    _blinkHold = 0.13f;
+                    ApplyEyeIndex(_activeEye.closeIdx);
+                }
             }
         }
-        else
+
+        for (int i = 0; i < _companions.Count; i++)
         {
-            _blinkTimer -= dt;
-            if (_blinkTimer <= 0f)
+            var comp = _companions[i];
+            if (comp == null || comp.eyeMats.Count == 0 || !comp.activeEye.blinkEnabled ||
+                comp.activeEye.closeIdx <= 0 || comp.activeEye.closeIdx == comp.activeEye.openIdx)
+                continue;
+
+            if (comp.isBlinking)
             {
-                _isBlinking = true;
-                _blinkHold = 0.13f;
-                ApplyEyeIndex(_activeEye.closeIdx);
+                comp.blinkHold -= dt;
+                if (comp.blinkHold <= 0f)
+                {
+                    comp.isBlinking = false;
+                    ApplyEyeIndexToList(comp.eyeMats, comp.activeEye.openIdx);
+                    comp.blinkTimer = UnityEngine.Random.Range(2.6f, 5.6f);
+                }
+            }
+            else
+            {
+                comp.blinkTimer -= dt;
+                if (comp.blinkTimer <= 0f)
+                {
+                    comp.isBlinking = true;
+                    comp.blinkHold = 0.13f;
+                    ApplyEyeIndexToList(comp.eyeMats, comp.activeEye.closeIdx);
+                }
             }
         }
     }
 
     private void ApplyEyeIndex(int oneBasedIdx)
     {
+        ApplyEyeIndexToList(_eyeMats, oneBasedIdx);
+    }
+
+    private void ApplyMouthIndex(int oneBasedIdx)
+    {
+        ApplyMouthIndexToList(_mouthMats, oneBasedIdx);
+    }
+
+    private static void ApplyEyeIndexToList(List<Material> eyeMats, int oneBasedIdx)
+    {
+        if (eyeMats == null) return;
         int e = Mathf.Max(0, oneBasedIdx - 1);
         Vector2 off = new Vector2((e % 4) * 0.25f, -(e / 4) * 0.125f);
-        for (int i = 0; i < _eyeMats.Count; i++)
+        for (int i = 0; i < eyeMats.Count; i++)
         {
-            var m = _eyeMats[i];
+            var m = eyeMats[i];
             if (m == null) continue;
             if (m.HasProperty("_BaseMap")) m.SetTextureOffset("_BaseMap", off);
             if (m.HasProperty("_MainTex")) m.SetTextureOffset("_MainTex", off);
         }
     }
 
-    private void ApplyMouthIndex(int oneBasedIdx)
+    private static void ApplyMouthIndexToList(List<Material> mouthMats, int oneBasedIdx)
     {
+        if (mouthMats == null) return;
         int idx = Mathf.Max(0, oneBasedIdx - 1);
         Vector2 off = new Vector2((idx % 4) * 0.25f, -(idx / 4) * 0.25f);
-        for (int i = 0; i < _mouthMats.Count; i++)
+        for (int i = 0; i < mouthMats.Count; i++)
         {
-            var m = _mouthMats[i];
+            var m = mouthMats[i];
             if (m == null) continue;
             if (m.HasProperty("_BaseMap")) m.SetTextureOffset("_BaseMap", off);
             if (m.HasProperty("_MainTex")) m.SetTextureOffset("_MainTex", off);

@@ -259,8 +259,9 @@ class MysekaiViewerController:
                 return {"ok": False, "error": str(exc)}
 
     def play_fixture(self, req: dict[str, Any], on_progress: ProgressCallback | None = None) -> dict[str, Any]:
-        """Download/retarget a fixture + its timeline, spawn it, play interaction, and auto-despawn when done."""
+        """Download/retarget a fixture + its timeline (+ optional companion chibis), spawn, and play synced."""
         ensure_dirs()
+        self._catalog.ensure_loaded()
         with self._lock:
             if not self.is_running():
                 return {"ok": False, "error": "MySEKAI viewport is not running."}
@@ -271,9 +272,44 @@ class MysekaiViewerController:
             if not fix_bundle or not tl_bundle:
                 return {"ok": False, "error": "Missing fixtureBundle or timelineBundle."}
 
-            ok, expanded, err = self._ensure_bundles_ready([fix_bundle, tl_bundle], on_progress=on_progress, label=fix_name)
+            raw_companions = req.get("companionUnitIds") or []
+            companion_entries: list[dict[str, Any]] = []
+            roots: list[str] = [fix_bundle, tl_bundle]
+            for raw_uid in raw_companions[:3]:
+                try:
+                    c_uid = int(raw_uid)
+                except (TypeError, ValueError):
+                    continue
+                if c_uid <= 0:
+                    continue
+                c_ch = self._catalog._chibis_by_unit.get(c_uid)
+                if not c_ch:
+                    continue
+                roots.append(c_ch["modelBundle"])
+                companion_entries.append({
+                    "unitId": c_uid,
+                    "characterId": int(c_ch["characterId"]),
+                    "isMale": int(c_ch["characterId"]) in {11, 12, 13, 16, 23, 26},
+                    "name": c_ch["name"],
+                    "modelBundleRel": c_ch["modelBundle"],
+                })
+
+            ok, expanded, err = self._ensure_bundles_ready(roots, on_progress=on_progress, label=fix_name)
             if not ok:
                 return {"ok": False, "error": err}
+
+            companions_payload: list[dict[str, Any]] = []
+            for ce in companion_entries:
+                mb = self._win64(ce["modelBundleRel"])
+                if not mb:
+                    continue
+                companions_payload.append({
+                    "unitId": ce["unitId"],
+                    "characterId": ce["characterId"],
+                    "isMale": ce["isMale"],
+                    "name": ce["name"],
+                    "modelBundle": mb,
+                })
 
             dep_paths = [self._win64(b) for b in expanded if self._win64(b)]
             try:
@@ -283,10 +319,13 @@ class MysekaiViewerController:
                     "timelineBundle": self._win64(tl_bundle),
                     "timelineName": tl_name,
                     "depBundles": dep_paths,
+                    "companions": companions_payload,
+                    "desiredSlots": 1 + len(companions_payload),
                     "loop": bool(req.get("loop", False)),
-                }, timeout=20.0)
+                }, timeout=25.0)
                 if on_progress:
-                    on_progress({"stage": "mysekai", "percent": 100, "message": f"Playing: {fix_name}"})
+                    cast_suffix = f" ({1 + len(companions_payload)}P)" if companions_payload else ""
+                    on_progress({"stage": "mysekai", "percent": 100, "message": f"Playing: {fix_name}{cast_suffix}"})
                 return res
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}

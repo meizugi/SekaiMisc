@@ -151,6 +151,33 @@ _PLAYER_ONLY_FIXTURE_ASSETS: frozenset[str] = frozenset({
     "mdl_non0006_gate_lon1",
 })
 
+# Verified JP 7.1.1 multi-character MySEKAI fixtures (maxSlots, default official unitId group).
+# Every multi-character TimelineAsset binds distinct numeric unitId track groups (e.g. '14' + '15' or
+# '17'..'20') to separate loc_startXXX anchors, allowing any of the 31 chibis to occupy any slot.
+_MULTI_CHAR_FIXTURES: dict[str, tuple[int, tuple[int, ...]]] = {
+    "mdl_chr0003_fixture_arcade1": (4, (9, 10, 11, 12)),
+    "mdl_chr0005_fixture_booth1": (4, (17, 18, 19, 20)),
+    "mdl_ext0001_fixture_sofa1": (2, (19, 18)),
+    "mdl_ext0002_fixture_coffeemaker1": (2, (11, 12)),
+    "mdl_ext0002_fixture_kitchenknife1": (2, (12, 10)),
+    "mdl_ext0004_fixture_flowerbed1": (2, (14, 16)),
+    "mdl_ext0005_fixture_swing1": (2, (14, 15)),
+    "mdl_ext0007_fixture_surprisebox1": (2, (18, 20)),
+    "mdl_ext0010_fixture_stuffedbear1large": (2, (17, 19)),
+    "mdl_ext0010_fixture_teapot1": (2, (9, 10)),
+    "mdl_ext0010_system_mirror1": (2, (5, 8)),
+    "mdl_ext0012_fixture_balanceball1": (2, (5, 7)),
+    "mdl_ext0012_fixture_dumbbell1": (2, (5, 6)),
+    "mdl_ext0012_fixture_exercisebike1": (2, (13, 14)),
+    "mdl_ext0012_fixture_running2": (2, (6, 7)),
+    "mdl_ext0015_fixture_whiteboard1": (2, (2, 3)),
+    "mdl_ext0016_fixture_pingpongtable1": (2, (14, 15)),
+    "mdl_ext0017_fixture_arcade2": (2, (13, 15)),
+    "mdl_ext0020_fixture_gazebo1": (2, (19, 20)),
+    "mdl_ext0025_fixture_boutique1": (2, (11, 12)),
+    "mdl_ext0027_fixture_fountain1": (2, (30, 55)),
+}
+
 
 def _cached_timeline_is_player_only(tl_bundle: str) -> bool:
     """If a non-official timeline bundle is already cached locally, verify it has at least one chibi clip/timeline."""
@@ -641,6 +668,23 @@ class MysekaiCatalog:
             copy = dict(it)
             copy["isOfficial"] = it["id"] in official_ids
             copy["iconCached"] = bool(it["iconKey"] and (MYSEKAI_FIXTURE_THUMBS_DIR / f"{it['iconKey']}.webp").is_file())
+            mc_info = _MULTI_CHAR_FIXTURES.get(it["fixtureAsset"])
+            if mc_info:
+                max_slots, def_units = mc_info
+                copy["maxSlots"] = max_slots
+                # Build partner defaults excluding the currently selected primary chibi when possible
+                partners = [u for u in def_units if u != ch["unitId"]]
+                for u in def_units:
+                    if len(partners) >= max_slots - 1:
+                        break
+                    if u not in partners:
+                        partners.append(u)
+                copy["defaultPartners"] = partners[: max_slots - 1]
+                copy["defaultCast"] = list(def_units)
+            else:
+                copy["maxSlots"] = 1
+                copy["defaultPartners"] = []
+                copy["defaultCast"] = []
             furniture_items.append(copy)
         # Put this character's official furniture first even when Show All is enabled
         if show_all_furniture:

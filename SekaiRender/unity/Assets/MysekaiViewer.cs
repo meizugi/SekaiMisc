@@ -57,6 +57,16 @@ public partial class MysekaiViewer : MonoBehaviour
     }
 
     [Serializable]
+    public class CompanionSpec
+    {
+        public int unitId;
+        public int characterId;
+        public bool isMale;
+        public string name;
+        public string modelBundle;
+    }
+
+    [Serializable]
     public class FixtureCommand
     {
         public string fixtureName;
@@ -64,6 +74,8 @@ public partial class MysekaiViewer : MonoBehaviour
         public string timelineBundle;
         public string timelineName;
         public string[] depBundles;
+        public CompanionSpec[] companions;
+        public int desiredSlots = 1;
         public bool loop;
     }
 
@@ -181,10 +193,32 @@ public partial class MysekaiViewer : MonoBehaviour
     private bool _loopActiveClip = true;
     private float _clipElapsed;
 
+    private sealed class CompanionActor
+    {
+        public int unitId;
+        public GameObject root;
+        public Animator animator;
+        public readonly List<Material> eyeMats = new List<Material>();
+        public readonly List<Material> mouthMats = new List<Material>();
+        public readonly ChibiSkirtSolver skirtSolver = new ChibiSkirtSolver();
+        public EyePreset activeEye = new EyePreset { openIdx = 1, closeIdx = 5, blinkEnabled = true };
+        public MouthPreset activeMouth = new MouthPreset { closeIdx = 1, openIdx = 3 };
+        public float blinkTimer = 3.4f;
+        public float blinkHold;
+        public bool isBlinking;
+        public readonly List<EyeCue> eyeCues = new List<EyeCue>();
+        public readonly List<MouthCue> mouthCues = new List<MouthCue>();
+        public int lastEyeCueIdx = -1;
+        public int lastMouthCueIdx = -1;
+        public string boundTrackName;
+    }
+
     // Active interactive furniture state (auto-spawned on fixture click, auto-despawned when done or switching back)
     private GameObject _fixtureRoot;
     private PlayableDirector _fixtureDirector;
     private readonly List<string> _fixtureBundleKeys = new List<string>();
+    private readonly List<CompanionActor> _companions = new List<CompanionActor>();
+    private readonly List<string> _companionBundleKeys = new List<string>();
     private bool _fixtureActive;
     private bool _fixtureHasChibiTrack;
     private bool _fixtureLooping;

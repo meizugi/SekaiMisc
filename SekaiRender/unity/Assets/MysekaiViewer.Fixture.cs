@@ -71,7 +71,17 @@ public partial class MysekaiViewer
         _fixtureAnchorRadius = Mathf.Clamp(Mathf.Max(b.extents.x, b.extents.z) + 0.45f, 0.75f, 2.8f);
         UpdateFloorScale(_fixtureAnchorRadius * 1.9f);
 
-        TimelineAsset chosen = LoadRequestedFixtureTimeline(tlAb, cmd.timelineName, _currentUnitId, _currentIsMale);
+        int desiredSlots = Math.Max(1, cmd.desiredSlots);
+        if (cmd.companions != null && cmd.companions.Length > 0)
+            desiredSlots = Math.Max(desiredSlots, 1 + cmd.companions.Length);
+        var requestedUnits = new HashSet<int> { _currentUnitId };
+        if (cmd.companions != null)
+        {
+            foreach (var cs in cmd.companions)
+                if (cs != null && cs.unitId > 0) requestedUnits.Add(cs.unitId);
+        }
+
+        TimelineAsset chosen = LoadRequestedFixtureTimeline(tlAb, cmd.timelineName, _currentUnitId, _currentIsMale, desiredSlots, requestedUnits);
 
         // Some fixtures (e.g. mdl_mis0001_fixture_chair1, birthday cakes) ship AnimationClips (_S/_L/_E)
         // without a TimelineAsset. Synthesize a real TimelineAsset so they use the exact same
@@ -107,12 +117,9 @@ public partial class MysekaiViewer
             }
             Animator fixAnim = fixAnims.Length > 0 ? fixAnims[0] : null;
 
-            int boundChibiTracks = 0;
             int boundFixIdx = 0;
             double maxAnimEnd = 0.0;
-            AnimationTrack primaryChibiTrack = null;
-            string boundCharTrackName = null;
-            string detectedActionCode = null;
+            var charTracks = new List<AnimationTrack>();
 
             foreach (var track in chosen.GetOutputTracks())
             {
@@ -121,10 +128,13 @@ public partial class MysekaiViewer
 
                 if (track is AnimationTrack animTrack)
                 {
+                    bool hasRealClip = false;
                     foreach (var clip in track.GetClips())
                     {
-                        if (clip != null && clip.end > maxAnimEnd)
-                            maxAnimEnd = clip.end;
+                        if (clip == null) continue;
+                        if (clip.end > maxAnimEnd) maxAnimEnd = clip.end;
+                        if (clip.asset is AnimationPlayableAsset apa && apa.clip != null)
+                            hasRealClip = true;
                     }
                     if (tn.IndexOf("Fixture", StringComparison.OrdinalIgnoreCase) >= 0)
                     {
@@ -133,17 +143,9 @@ public partial class MysekaiViewer
                             _fixtureDirector.SetGenericBinding(track, targetFix);
                         boundFixIdx++;
                     }
-                    else if (boundChibiTracks == 0 ||
-                             tn.IndexOf("Character", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                             tn == _currentUnitId.ToString())
+                    else if (hasRealClip)
                     {
-                        if (boundChibiTracks == 0 || tn == _currentUnitId.ToString())
-                        {
-                            _fixtureDirector.SetGenericBinding(track, _chibiAnimator);
-                            primaryChibiTrack = animTrack;
-                            boundCharTrackName = tn;
-                            boundChibiTracks++;
-                        }
+                        charTracks.Add(animTrack);
                     }
                 }
                 else
@@ -152,53 +154,121 @@ public partial class MysekaiViewer
                 }
             }
 
-            // Extract loc_startXXX code strictly from the bound chibi track (never from Fixture1 or an unbound track)
-            if (primaryChibiTrack != null)
+            // Spawn requested companion chibis up to the available character tracks on this timeline
+            if (cmd.companions != null && charTracks.Count >= 2)
             {
-                foreach (var clip in primaryChibiTrack.GetClips())
+                int maxComp = Math.Min(cmd.companions.Length, charTracks.Count - 1);
+                for (int ci = 0; ci < maxComp; ci++)
                 {
-                    if (clip?.asset is AnimationPlayableAsset apa && apa.clip != null)
-                    {
-                        string code = ExtractActionPointCode(apa.clip.name);
-                        if (!string.IsNullOrEmpty(code))
-                        {
-                            detectedActionCode = code;
-                            break;
-                        }
-                    }
+                    var spec = cmd.companions[ci];
+                    if (spec == null || string.IsNullOrEmpty(spec.modelBundle)) continue;
+                    var comp = SpawnCompanionActor(spec, ci + 1);
+                    if (comp != null)
+                        _companions.Add(comp);
                 }
             }
 
-            // Place chibi & CharacterAnimator AnimationTrack at the fixture's exact loc_startXXX anchor point.
-            // If the fixture has no loc_startXXX (e.g. birthday cakes, standalone pets), stand cleanly in front of its bounds
-            // instead of spawning inside the fixture mesh at (0,0,0).
-            Transform startLoc = FindFixtureStartLoc(_fixtureRoot, detectedActionCode);
-            Vector3 anchorPos;
-            Quaternion anchorRot;
-            if (boundChibiTracks == 0)
+            // Match actors (Slot 0 = primary chibi, Slots 1..N = companions) to character tracks.
+            // Official matching unitIds claim their canonical track first; remaining actors take open tracks in order.
+            int totalActors = 1 + _companions.Count;
+            var assignedTracks = new AnimationTrack[totalActors];
+            var claimedTrackIdx = new HashSet<int>();
+
+            for (int ai = 0; ai < totalActors; ai++)
             {
-                // Pet-only / fixture-only animated prop (e.g. Tamagotchi collab egg1..4):
-                // These pets are modeled facing -Z, so stand neatly beside the pet facing -Z toward the camera too.
-                anchorPos = new Vector3(b.max.x + 0.36f, 0f, b.center.z);
-                anchorRot = Quaternion.Euler(0f, 165f, 0f);
+                int uid = ai == 0 ? _currentUnitId : _companions[ai - 1].unitId;
+                string uidStr = uid.ToString();
+                for (int ti = 0; ti < charTracks.Count; ti++)
+                {
+                    if (claimedTrackIdx.Contains(ti)) continue;
+                    if (string.Equals((charTracks[ti].name ?? "").Trim(), uidStr, StringComparison.Ordinal))
+                    {
+                        assignedTracks[ai] = charTracks[ti];
+                        claimedTrackIdx.Add(ti);
+                        break;
+                    }
+                }
             }
-            else if (startLoc != null)
+            for (int ai = 0; ai < totalActors; ai++)
             {
-                anchorPos = startLoc.position;
-                anchorRot = startLoc.rotation;
-            }
-            else
-            {
-                anchorPos = new Vector3(b.center.x, 0f, b.min.z - 0.34f);
-                anchorRot = Quaternion.identity;
+                if (assignedTracks[ai] != null) continue;
+                for (int ti = 0; ti < charTracks.Count; ti++)
+                {
+                    if (claimedTrackIdx.Contains(ti)) continue;
+                    assignedTracks[ai] = charTracks[ti];
+                    claimedTrackIdx.Add(ti);
+                    break;
+                }
             }
 
-            _chibiRoot.transform.SetPositionAndRotation(anchorPos, anchorRot);
-            if (primaryChibiTrack != null)
+            int boundChibiTracks = 0;
+            string primaryBoundTrackName = null;
+            Transform primaryStartLoc = null;
+            var usedLocs = new HashSet<Transform>();
+
+            for (int ai = 0; ai < totalActors; ai++)
             {
-                primaryChibiTrack.trackOffset = TrackOffset.ApplyTransformOffsets;
-                primaryChibiTrack.position = anchorPos;
-                primaryChibiTrack.rotation = anchorRot;
+                AnimationTrack animTrack = assignedTracks[ai];
+                GameObject actorRoot = ai == 0 ? _chibiRoot : _companions[ai - 1].root;
+                Animator actorAnim = ai == 0 ? _chibiAnimator : _companions[ai - 1].animator;
+                if (actorRoot == null || actorAnim == null) continue;
+
+                if (animTrack != null)
+                {
+                    _fixtureDirector.SetGenericBinding(animTrack, actorAnim);
+                    boundChibiTracks++;
+                    if (ai == 0) primaryBoundTrackName = animTrack.name;
+                    else _companions[ai - 1].boundTrackName = animTrack.name;
+                }
+
+                string detectedActionCode = null;
+                if (animTrack != null)
+                {
+                    foreach (var clip in animTrack.GetClips())
+                    {
+                        if (clip?.asset is AnimationPlayableAsset apa && apa.clip != null)
+                        {
+                            string code = ExtractActionPointCode(apa.clip.name);
+                            if (!string.IsNullOrEmpty(code))
+                            {
+                                detectedActionCode = code;
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                Transform startLoc = FindFixtureStartLoc(_fixtureRoot, detectedActionCode, usedLocs);
+                if (startLoc != null) usedLocs.Add(startLoc);
+                if (ai == 0) primaryStartLoc = startLoc;
+
+                Vector3 anchorPos;
+                Quaternion anchorRot;
+                if (animTrack == null && ai == 0)
+                {
+                    // Pet-only / fixture-only animated prop (e.g. Tamagotchi collab egg1..4):
+                    anchorPos = new Vector3(b.max.x + 0.36f, 0f, b.center.z);
+                    anchorRot = Quaternion.Euler(0f, 165f, 0f);
+                }
+                else if (startLoc != null)
+                {
+                    anchorPos = startLoc.position;
+                    anchorRot = startLoc.rotation;
+                }
+                else
+                {
+                    float sideOff = ai == 0 ? 0f : (ai % 2 == 1 ? 0.45f : -0.45f) * ((ai + 1) / 2);
+                    anchorPos = new Vector3(b.center.x + sideOff, 0f, b.min.z - 0.34f);
+                    anchorRot = Quaternion.identity;
+                }
+
+                actorRoot.transform.SetPositionAndRotation(anchorPos, anchorRot);
+                if (animTrack != null)
+                {
+                    animTrack.trackOffset = TrackOffset.ApplyTransformOffsets;
+                    animTrack.position = anchorPos;
+                    animTrack.rotation = anchorRot;
+                }
             }
 
             double tlDur = 0.0;
@@ -213,25 +283,30 @@ public partial class MysekaiViewer
             _fixtureDirector.Play();
             _fixtureDirector.Evaluate();
 
-            // Extract authentic in-game ChangeEyePresetTrack / ChangeLipSyncPresetTrack cues from this Timeline
-            ExtractFixtureFacialCues(chosen, boundCharTrackName);
+            // Extract authentic in-game ChangeEyePresetTrack / ChangeLipSyncPresetTrack cues per actor
+            ExtractFixtureFacialCues(chosen, primaryBoundTrackName);
+            for (int ci = 0; ci < _companions.Count; ci++)
+            {
+                var comp = _companions[ci];
+                ExtractActorFacialCues(chosen, comp.unitId, comp.boundTrackName, comp.eyeCues, comp.mouthCues);
+                comp.lastEyeCueIdx = -1;
+                comp.lastMouthCueIdx = -1;
+            }
             UpdateFixtureFacialCues(0.0);
 
             float faceYaw;
             Bounds frameBounds = b;
             if (boundChibiTracks == 0)
             {
-                // Keep chibi gently idling beside animated pet fixtures, looking from the -Z front side of the pet
                 PlayIdleBesideFixture();
                 faceYaw = 0f;
                 Bounds chibiBounds = ComputeCombinedBounds(_chibiRoot);
                 if (chibiBounds.size.sqrMagnitude > 0.001f)
                     frameBounds.Encapsulate(chibiBounds);
             }
-            else if (startLoc != null && (b.size.y > 1.55f || Vector3.Distance(startLoc.position, b.center) > 1.15f))
+            else if (_companions.Count == 0 && primaryStartLoc != null && (b.size.y > 1.55f || Vector3.Distance(primaryStartLoc.position, b.center) > 1.15f))
             {
-                // Tall walk-in buildings (Boutique, Cafe, Sweet Shop): always frame from the front entrance side (startLoc -> building)
-                Vector3 toCenter = b.center - startLoc.position;
+                Vector3 toCenter = b.center - primaryStartLoc.position;
                 toCenter.y = 0f;
                 faceYaw = toCenter.sqrMagnitude > 0.001f
                     ? Mathf.Atan2(toCenter.x, toCenter.z) * Mathf.Rad2Deg
@@ -242,7 +317,15 @@ public partial class MysekaiViewer
                 double probeT = Math.Min(_fixtureDuration * 0.50, 3.6);
                 _fixtureDirector.time = probeT;
                 _fixtureDirector.Evaluate();
-                faceYaw = DetectChibiFacingYaw();
+                faceYaw = _companions.Count > 0 ? DetectGroupFacingYaw() : DetectChibiFacingYaw();
+                Bounds primaryB = ComputeCombinedBounds(_chibiRoot);
+                if (primaryB.size.sqrMagnitude > 0.001f) frameBounds.Encapsulate(primaryB);
+                for (int ci = 0; ci < _companions.Count; ci++)
+                {
+                    if (_companions[ci]?.root == null) continue;
+                    Bounds cb = ComputeCombinedBounds(_companions[ci].root);
+                    if (cb.size.sqrMagnitude > 0.001f) frameBounds.Encapsulate(cb);
+                }
                 _fixtureDirector.time = 0.0;
                 _fixtureDirector.Evaluate();
             }
@@ -250,7 +333,7 @@ public partial class MysekaiViewer
             bool snapCam = !string.IsNullOrEmpty(_cfg?.capturePath);
             FrameFixtureBounds(frameBounds, faceYaw, snapCam);
 
-            Debug.Log($"[MysekaiViewer] Playing fixture '{cmd.fixtureName}' timeline='{chosen.name}' dur={_fixtureDuration:F2}s chibiTracks={boundChibiTracks} startLoc={(startLoc != null ? startLoc.name : "front_bounds")} pos={anchorPos} faceYaw={faceYaw:F1}");
+            Debug.Log($"[MysekaiViewer] Playing fixture '{cmd.fixtureName}' timeline='{chosen.name}' dur={_fixtureDuration:F2}s actors={1 + _companions.Count} chibiTracks={boundChibiTracks} startLoc={(primaryStartLoc != null ? primaryStartLoc.name : "front_bounds")} faceYaw={faceYaw:F1}");
         }
         else
         {
@@ -337,6 +420,77 @@ public partial class MysekaiViewer
         return _syntheticTimeline;
     }
 
+    private CompanionActor SpawnCompanionActor(CompanionSpec spec, int slotIdx)
+    {
+        try
+        {
+            string key = Path.GetFullPath(spec.modelBundle);
+            bool alreadyLoaded = _loadedBundles.ContainsKey(key);
+            AssetBundle modelAb = GetOrLoadBundle(spec.modelBundle);
+            if (modelAb == null) return null;
+            if (!alreadyLoaded && !_chibiBundleKeys.Contains(key) && !_companionBundleKeys.Contains(key))
+                _companionBundleKeys.Add(key);
+
+            string prefabPath = modelAb.GetAllAssetNames()
+                .FirstOrDefault(n => n.EndsWith(".prefab", StringComparison.OrdinalIgnoreCase));
+            GameObject prefab = !string.IsNullOrEmpty(prefabPath)
+                ? modelAb.LoadAsset<GameObject>(prefabPath)
+                : null;
+            if (prefab == null)
+            {
+                var prefabs = modelAb.LoadAllAssets<GameObject>();
+                prefab = prefabs.FirstOrDefault(p => p != null && p.GetComponentInChildren<SkinnedMeshRenderer>(true) != null)
+                         ?? prefabs.FirstOrDefault(p => p != null);
+            }
+            if (prefab == null) return null;
+
+            var comp = new CompanionActor { unitId = spec.unitId };
+            comp.root = Instantiate(prefab, _stageRoot);
+            comp.root.name = $"ChibiCompanion_{slotIdx}_{spec.unitId}";
+            comp.root.transform.localPosition = Vector3.zero;
+            comp.root.transform.localRotation = Quaternion.identity;
+            comp.root.transform.localScale = Vector3.one;
+
+            DisableProblematicChibiComponents(comp.root);
+            RebindChibiMaterials(comp.root, comp.eyeMats, comp.mouthMats);
+
+            foreach (var anim in comp.root.GetComponentsInChildren<Animator>(true))
+            {
+                if (anim == null) continue;
+                anim.runtimeAnimatorController = null;
+                anim.applyRootMotion = true;
+                anim.cullingMode = AnimatorCullingMode.AlwaysAnimate;
+                anim.enabled = true;
+            }
+            comp.animator = comp.root.GetComponentInChildren<Animator>(true);
+            comp.skirtSolver.Build(comp.root, comp.animator);
+
+            // Seed default facial expression for this companion
+            string defEye = "normal";
+            string defMouth = "smile01";
+            if (_defaultFacialByUnit.TryGetValue(spec.unitId, out var df))
+            {
+                defEye = df.eye;
+                defMouth = df.mouth;
+            }
+            comp.activeEye = _eyePresets.TryGetValue(defEye, out var ep)
+                ? ep
+                : new EyePreset { openIdx = 1, closeIdx = 5, blinkEnabled = true };
+            comp.activeMouth = _mouthPresets.TryGetValue(defMouth, out var mp)
+                ? mp
+                : new MouthPreset { closeIdx = 1, openIdx = 3 };
+            comp.blinkTimer = UnityEngine.Random.Range(2.2f, 4.8f);
+            ApplyEyeIndexToList(comp.eyeMats, comp.activeEye.openIdx);
+            ApplyMouthIndexToList(comp.mouthMats, comp.activeMouth.closeIdx);
+            return comp;
+        }
+        catch (Exception ex)
+        {
+            Debug.LogWarning($"[MysekaiViewer] Failed to spawn companion unit={spec?.unitId}: {ex.Message}");
+            return null;
+        }
+    }
+
     private void ReplayCurrentAction()
     {
         if (_fixtureActive && _fixtureDirector != null)
@@ -344,6 +498,11 @@ public partial class MysekaiViewer
             _fixtureHoldTimer = 0f;
             _lastEyeCueIdx = -1;
             _lastMouthCueIdx = -1;
+            for (int i = 0; i < _companions.Count; i++)
+            {
+                _companions[i].lastEyeCueIdx = -1;
+                _companions[i].lastMouthCueIdx = -1;
+            }
             _fixtureDirector.time = 0.0;
             _fixtureDirector.Play();
             _fixtureDirector.Evaluate();
@@ -359,7 +518,7 @@ public partial class MysekaiViewer
         }
     }
 
-    private static TimelineAsset LoadRequestedFixtureTimeline(AssetBundle tlAb, string requestedName, int unitId, bool isMale)
+    private static TimelineAsset LoadRequestedFixtureTimeline(AssetBundle tlAb, string requestedName, int unitId, bool isMale, int desiredSlots, HashSet<int> requestedUnits)
     {
         if (tlAb == null) return null;
 
@@ -371,7 +530,7 @@ public partial class MysekaiViewer
                 playablePaths.Add(ap);
         }
 
-        // 1. Exact AssetBundle path match for requested timelineName (e.g. .../tl_ext0025_fixture_boutique1_ex01.playable)
+        // 1. Exact AssetBundle path match for requested timelineName (only if it satisfies desiredSlots)
         if (!string.IsNullOrEmpty(requestedName))
         {
             string reqLower = requestedName.Trim().ToLowerInvariant();
@@ -385,15 +544,18 @@ public partial class MysekaiViewer
                     var exact = tlAb.LoadAsset<TimelineAsset>(ap);
                     if (exact != null)
                     {
-                        Debug.Log($"[MysekaiViewer] Matched requested timeline by asset path: {ap}");
-                        return exact;
+                        int exactCharTracks = CountRealCharAnimationTracks(exact);
+                        if (desiredSlots <= 1 || exactCharTracks >= desiredSlots)
+                        {
+                            Debug.Log($"[MysekaiViewer] Matched requested timeline by asset path ({exactCharTracks} slot(s)): {ap}");
+                            return exact;
+                        }
                     }
                 }
             }
         }
 
-        // 2. Fallback: score every .playable in the bundle, strongly preferring solo CharacterAnimator timelines
-        //    and gender/unit matches over 2-character duo (_099_) timelines.
+        // 2. Score every .playable in the bundle according to desiredSlots (1P solo vs 2P/4P multi-character)
         TimelineAsset best = null;
         string bestPath = "";
         int bestScore = int.MinValue;
@@ -416,36 +578,55 @@ public partial class MysekaiViewer
             int charTrackCount = 0;
             bool hasGenericCharTrack = false;
             bool hasUnitTrack = false;
+            int matchedRequestedUnits = 0;
             double maxEnd = 0.0;
 
             foreach (var track in tl.GetOutputTracks())
             {
                 if (!(track is AnimationTrack)) continue;
-                string tn = track.name ?? "";
+                string tn = (track.name ?? "").Trim();
                 if (tn.IndexOf("Fixture", StringComparison.OrdinalIgnoreCase) >= 0) continue;
-                charTrackCount++;
-                if (tn.IndexOf("Character", StringComparison.OrdinalIgnoreCase) >= 0)
-                    hasGenericCharTrack = true;
-                if (tn == unitStr)
-                    hasUnitTrack = true;
+
+                int trackClips = 0;
                 foreach (var clip in track.GetClips())
                 {
                     if (clip == null) continue;
                     if (clip.end > maxEnd) maxEnd = clip.end;
                     if (clip.asset is AnimationPlayableAsset apa && apa.clip != null && !string.IsNullOrEmpty(apa.clip.name))
-                        realClipCount++;
+                        trackClips++;
                 }
+                if (trackClips == 0) continue;
+
+                charTrackCount++;
+                realClipCount += trackClips;
+                if (tn.IndexOf("Character", StringComparison.OrdinalIgnoreCase) >= 0)
+                    hasGenericCharTrack = true;
+                if (tn == unitStr)
+                    hasUnitTrack = true;
+                if (requestedUnits != null && int.TryParse(tn, out int trackUid) && requestedUnits.Contains(trackUid))
+                    matchedRequestedUnits++;
             }
 
-            bool isMultiChar = al.Contains("_099_") || charTrackCount > 1;
             int score = (realClipCount > 0 ? 100 : -500);
-            if (hasUnitTrack || al.Contains(unitTag)) score += 160;
-            if (!isMultiChar && hasGenericCharTrack) score += 200;
-            else if (!isMultiChar) score += 80;
-            else score -= 120;
+            if (desiredSlots >= 2)
+            {
+                if (charTrackCount == desiredSlots) score += 500;
+                else if (charTrackCount > desiredSlots) score += 360;
+                else if (charTrackCount >= 2) score += 220;
+                else score -= 400;
+                score += matchedRequestedUnits * 120;
+            }
+            else
+            {
+                bool isMultiChar = al.Contains("_099_") || charTrackCount > 1;
+                if (hasUnitTrack || al.Contains(unitTag)) score += 160;
+                if (!isMultiChar && hasGenericCharTrack) score += 200;
+                else if (!isMultiChar) score += 80;
+                else score -= 120;
 
-            if (al.Contains(genderTag) || al.EndsWith(genderEnd, StringComparison.Ordinal)) score += 45;
-            else if (al.Contains(otherGenderTag) || al.EndsWith(otherGenderEnd, StringComparison.Ordinal)) score -= 35;
+                if (al.Contains(genderTag) || al.EndsWith(genderEnd, StringComparison.Ordinal)) score += 45;
+                else if (al.Contains(otherGenderTag) || al.EndsWith(otherGenderEnd, StringComparison.Ordinal)) score -= 35;
+            }
 
             if (al.Contains("_ex01") || al.Contains("_all") || al.Contains("_000_f")) score += 20;
             if (al.Contains("wait_loop") || al.Contains("idle_loop") || tl.name.IndexOf("loop", StringComparison.OrdinalIgnoreCase) >= 0) score += 15;
@@ -462,13 +643,33 @@ public partial class MysekaiViewer
 
         if (best != null)
         {
-            Debug.Log($"[MysekaiViewer] Selected best timeline ({bestScore}): {bestPath}");
+            Debug.Log($"[MysekaiViewer] Selected best timeline (desiredSlots={desiredSlots}, score={bestScore}): {bestPath}");
             return best;
         }
 
-        // Last-resort fallback if bundle has TimelineAssets without .playable container paths
         var allTls = tlAb.LoadAllAssets<TimelineAsset>();
         return allTls.Length > 0 ? allTls[0] : null;
+    }
+
+    private static int CountRealCharAnimationTracks(TimelineAsset tl)
+    {
+        if (tl == null) return 0;
+        int count = 0;
+        foreach (var track in tl.GetOutputTracks())
+        {
+            if (!(track is AnimationTrack)) continue;
+            string tn = track.name ?? "";
+            if (tn.IndexOf("Fixture", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+            foreach (var clip in track.GetClips())
+            {
+                if (clip?.asset is AnimationPlayableAsset apa && apa.clip != null && !string.IsNullOrEmpty(apa.clip.name))
+                {
+                    count++;
+                    break;
+                }
+            }
+        }
+        return count;
     }
 
     private static string ExtractActionPointCode(string clipName)
@@ -484,7 +685,7 @@ public partial class MysekaiViewer
         return null;
     }
 
-    private static Transform FindFixtureStartLoc(GameObject fixtureRoot, string actionCode)
+    private static Transform FindFixtureStartLoc(GameObject fixtureRoot, string actionCode, HashSet<Transform> usedLocs = null)
     {
         if (fixtureRoot == null) return null;
         var all = fixtureRoot.GetComponentsInChildren<Transform>(true);
@@ -493,49 +694,100 @@ public partial class MysekaiViewer
             string exact = "loc_start" + actionCode;
             foreach (var t in all)
             {
-                if (t != null && string.Equals(t.name, exact, StringComparison.OrdinalIgnoreCase))
+                if (t != null && (usedLocs == null || !usedLocs.Contains(t)) &&
+                    string.Equals(t.name, exact, StringComparison.OrdinalIgnoreCase))
                     return t;
             }
             foreach (var t in all)
             {
-                if (t != null && t.name.StartsWith(exact, StringComparison.OrdinalIgnoreCase))
+                if (t != null && (usedLocs == null || !usedLocs.Contains(t)) &&
+                    t.name.StartsWith(exact, StringComparison.OrdinalIgnoreCase))
                     return t;
             }
         }
-        foreach (string pref in new[] { "loc_start013", "loc_start011", "loc_start012", "loc_start014" })
+        foreach (string pref in new[] { "loc_start013", "loc_start023", "loc_start011", "loc_start021", "loc_start012", "loc_start014" })
         {
             foreach (var t in all)
             {
-                if (t != null && string.Equals(t.name, pref, StringComparison.OrdinalIgnoreCase))
+                if (t != null && (usedLocs == null || !usedLocs.Contains(t)) &&
+                    t.name.StartsWith(pref, StringComparison.OrdinalIgnoreCase))
                     return t;
             }
         }
         foreach (var t in all)
         {
-            if (t != null && t.name.StartsWith("loc_start", StringComparison.OrdinalIgnoreCase))
+            if (t != null && (usedLocs == null || !usedLocs.Contains(t)) &&
+                t.name.StartsWith("loc_start", StringComparison.OrdinalIgnoreCase))
                 return t;
         }
         return null;
     }
 
-    private float DetectChibiFacingYaw()
+    private static Vector3 GetAnimatedActorForward(GameObject root, Animator anim)
     {
-        if (_chibiRoot == null) return 180f;
-        Vector3 fwd = _chibiAnimator != null ? _chibiAnimator.transform.forward : _chibiRoot.transform.forward;
-        if (fwd.sqrMagnitude < 0.01f) fwd = Vector3.forward;
-        if (Vector3.Dot(fwd, Vector3.forward) > 0.999f && _chibiAnimator != null)
+        if (root == null) return Vector3.zero;
+        // Prefer the actual animated hip-to-hip cross product (handles clips that turn Hips 180 deg inside a static Root)
+        Transform lLeg = null;
+        Transform rLeg = null;
+        foreach (var t in root.GetComponentsInChildren<Transform>(true))
         {
-            var head = _chibiAnimator.GetBoneTransform(HumanBodyBones.Head) ?? _chibiAnimator.GetBoneTransform(HumanBodyBones.Chest);
-            if (head != null)
+            if (t == null) continue;
+            if (lLeg == null && string.Equals(t.name, "LeftUpLeg", StringComparison.OrdinalIgnoreCase)) lLeg = t;
+            else if (rLeg == null && string.Equals(t.name, "RightUpLeg", StringComparison.OrdinalIgnoreCase)) rLeg = t;
+            if (lLeg != null && rLeg != null) break;
+        }
+        if (lLeg != null && rLeg != null)
+        {
+            Vector3 rightVec = rLeg.position - lLeg.position;
+            rightVec.y = 0f;
+            if (rightVec.sqrMagnitude > 1e-6f)
+                return Vector3.Cross(rightVec.normalized, Vector3.up).normalized;
+        }
+        Vector3 f = anim != null ? anim.transform.forward : root.transform.forward;
+        f.y = 0f;
+        return f.sqrMagnitude > 0.001f ? f.normalized : Vector3.zero;
+    }
+
+    private float DetectGroupFacingYaw()
+    {
+        Vector3 sumFwd = Vector3.zero;
+        int count = 0;
+
+        Vector3 f0 = GetAnimatedActorForward(_chibiRoot, _chibiAnimator);
+        if (f0.sqrMagnitude > 0.01f) { sumFwd += f0; count++; }
+        for (int i = 0; i < _companions.Count; i++)
+        {
+            var c = _companions[i];
+            if (c == null) continue;
+            Vector3 fc = GetAnimatedActorForward(c.root, c.animator);
+            if (fc.sqrMagnitude > 0.01f) { sumFwd += fc; count++; }
+        }
+
+        // If actors face roughly the same way (Sofa, 2-Person Treadmill, Swing), frame from their front
+        if (count > 0 && (sumFwd / count).magnitude >= 0.35f)
+        {
+            Vector3 avg = sumFwd.normalized;
+            return Mathf.Atan2(avg.x, avg.z) * Mathf.Rad2Deg + 180f;
+        }
+
+        // Opposing face-to-face players (e.g. Ping Pong, 4P Booth): frame perpendicular to the axis between Actor 0 and Actor 1
+        if (_chibiRoot != null && _companions.Count > 0 && _companions[0]?.root != null)
+        {
+            Vector3 axis = _companions[0].root.transform.position - _chibiRoot.transform.position;
+            axis.y = 0f;
+            if (axis.sqrMagnitude > 0.01f)
             {
-                Vector3 hf = head.forward;
-                hf.y = 0f;
-                if (hf.sqrMagnitude > 0.01f) fwd = hf.normalized;
+                Vector3 side = Vector3.Cross(Vector3.up, axis.normalized).normalized;
+                return Mathf.Atan2(side.x, side.z) * Mathf.Rad2Deg;
             }
         }
-        fwd.y = 0f;
+        return DetectChibiFacingYaw();
+    }
+
+    private float DetectChibiFacingYaw()
+    {
+        Vector3 fwd = GetAnimatedActorForward(_chibiRoot, _chibiAnimator);
         if (fwd.sqrMagnitude < 0.001f) return 180f;
-        fwd.Normalize();
         return Mathf.Atan2(fwd.x, fwd.z) * Mathf.Rad2Deg + 180f;
     }
 
@@ -553,13 +805,19 @@ public partial class MysekaiViewer
 
     private void ExtractFixtureFacialCues(TimelineAsset timeline, string boundCharTrackName)
     {
-        _fixtureEyeCues.Clear();
-        _fixtureMouthCues.Clear();
         _lastEyeCueIdx = -1;
         _lastMouthCueIdx = -1;
+        ExtractActorFacialCues(timeline, _currentUnitId, boundCharTrackName, _fixtureEyeCues, _fixtureMouthCues);
+    }
+
+    private void ExtractActorFacialCues(TimelineAsset timeline, int unitId, string boundCharTrackName, List<EyeCue> eyeCues, List<MouthCue> mouthCues)
+    {
+        eyeCues.Clear();
+        mouthCues.Clear();
         if (timeline == null) return;
 
-        string unitStr = _currentUnitId.ToString();
+        string unitStr = unitId.ToString();
+        string trackStr = (boundCharTrackName ?? "").Trim();
         TrackAsset bestEyeTrack = null;
         int bestEyeScore = int.MinValue;
         TrackAsset bestMouthTrack = null;
@@ -582,9 +840,10 @@ public partial class MysekaiViewer
 
             string tn = (track.name ?? "").Trim();
             int score = clipCount;
-            if (tn == unitStr) score += 1000;
-            else if (!string.IsNullOrEmpty(boundCharTrackName) && tn == boundCharTrackName) score += 600;
-            else if (!int.TryParse(tn, out _)) score += 300; // generic single-character track
+            // Exact match to the bound animation track name takes top priority (essential for 2P/4P custom casts!)
+            if (!string.IsNullOrEmpty(trackStr) && tn == trackStr) score += 1200;
+            else if (tn == unitStr) score += 800;
+            else if (!int.TryParse(tn, out _)) score += 300;
 
             if (isEye && score > bestEyeScore)
             {
@@ -611,13 +870,13 @@ public partial class MysekaiViewer
                 int openIdx = ConvertToInt(GetFieldOrPropValue(item, "OpenEyeIndex"), 1);
                 int closeIdx = ConvertToInt(GetFieldOrPropValue(item, "CloseEyeIndex"), -1);
                 bool blink = ConvertToInt(GetFieldOrPropValue(item, "BlinkEnabled"), 0) != 0;
-                _fixtureEyeCues.Add(new EyeCue
+                eyeCues.Add(new EyeCue
                 {
                     time = clip.start,
                     preset = new EyePreset { openIdx = openIdx, closeIdx = closeIdx, blinkEnabled = blink },
                 });
             }
-            _fixtureEyeCues.Sort((a, b) => a.time.CompareTo(b.time));
+            eyeCues.Sort((a, b) => a.time.CompareTo(b.time));
         }
 
         if (bestMouthTrack != null)
@@ -632,17 +891,17 @@ public partial class MysekaiViewer
                 if (item == null) continue;
                 int closeIdx = ConvertToInt(GetFieldOrPropValue(item, "CloseLipSyncIndex"), 1);
                 int openIdx = ConvertToInt(GetFieldOrPropValue(item, "OpenLipSyncIndex"), closeIdx);
-                _fixtureMouthCues.Add(new MouthCue
+                mouthCues.Add(new MouthCue
                 {
                     time = clip.start,
                     preset = new MouthPreset { closeIdx = closeIdx, openIdx = openIdx },
                 });
             }
-            _fixtureMouthCues.Sort((a, b) => a.time.CompareTo(b.time));
+            mouthCues.Sort((a, b) => a.time.CompareTo(b.time));
         }
 
-        if (_fixtureEyeCues.Count > 0 || _fixtureMouthCues.Count > 0)
-            Debug.Log($"[MysekaiViewer] Loaded fixture facial cues: eye={_fixtureEyeCues.Count}, mouth={_fixtureMouthCues.Count}");
+        if (eyeCues.Count > 0 || mouthCues.Count > 0)
+            Debug.Log($"[MysekaiViewer] Loaded fixture facial cues (unit={unitId}, track='{trackStr}'): eye={eyeCues.Count}, mouth={mouthCues.Count}");
     }
 
     private void UpdateFixtureFacialCues(double directorTime)
@@ -652,10 +911,8 @@ public partial class MysekaiViewer
             int idx = -1;
             for (int i = 0; i < _fixtureEyeCues.Count; i++)
             {
-                if (_fixtureEyeCues[i].time <= directorTime + 0.005)
-                    idx = i;
-                else
-                    break;
+                if (_fixtureEyeCues[i].time <= directorTime + 0.005) idx = i;
+                else break;
             }
             if (idx >= 0 && idx != _lastEyeCueIdx)
             {
@@ -672,16 +929,52 @@ public partial class MysekaiViewer
             int idx = -1;
             for (int i = 0; i < _fixtureMouthCues.Count; i++)
             {
-                if (_fixtureMouthCues[i].time <= directorTime + 0.005)
-                    idx = i;
-                else
-                    break;
+                if (_fixtureMouthCues[i].time <= directorTime + 0.005) idx = i;
+                else break;
             }
             if (idx >= 0 && idx != _lastMouthCueIdx)
             {
                 _lastMouthCueIdx = idx;
                 _activeMouth = _fixtureMouthCues[idx].preset;
                 ApplyMouthIndex(_activeMouth.closeIdx);
+            }
+        }
+
+        for (int c = 0; c < _companions.Count; c++)
+        {
+            var comp = _companions[c];
+            if (comp == null) continue;
+            if (comp.eyeCues.Count > 0)
+            {
+                int idx = -1;
+                for (int i = 0; i < comp.eyeCues.Count; i++)
+                {
+                    if (comp.eyeCues[i].time <= directorTime + 0.005) idx = i;
+                    else break;
+                }
+                if (idx >= 0 && idx != comp.lastEyeCueIdx)
+                {
+                    comp.lastEyeCueIdx = idx;
+                    comp.activeEye = comp.eyeCues[idx].preset;
+                    comp.isBlinking = false;
+                    comp.blinkTimer = UnityEngine.Random.Range(2.4f, 4.6f);
+                    ApplyEyeIndexToList(comp.eyeMats, comp.activeEye.openIdx);
+                }
+            }
+            if (comp.mouthCues.Count > 0)
+            {
+                int idx = -1;
+                for (int i = 0; i < comp.mouthCues.Count; i++)
+                {
+                    if (comp.mouthCues[i].time <= directorTime + 0.005) idx = i;
+                    else break;
+                }
+                if (idx >= 0 && idx != comp.lastMouthCueIdx)
+                {
+                    comp.lastMouthCueIdx = idx;
+                    comp.activeMouth = comp.mouthCues[idx].preset;
+                    ApplyMouthIndexToList(comp.mouthMats, comp.activeMouth.closeIdx);
+                }
             }
         }
     }
@@ -696,12 +989,16 @@ public partial class MysekaiViewer
             {
                 _lastEyeCueIdx = -1;
                 _lastMouthCueIdx = -1;
+                for (int i = 0; i < _companions.Count; i++)
+                {
+                    _companions[i].lastEyeCueIdx = -1;
+                    _companions[i].lastMouthCueIdx = -1;
+                }
                 _fixtureDirector.time = 0.0;
                 _fixtureDirector.Evaluate();
                 UpdateFixtureFacialCues(0.0);
                 return;
             }
-            // Keep furniture intact and hold the final pose until the user clicks Replay, Clear Furniture, or another motion.
             _fixtureDirector.time = _fixtureDuration;
             _fixtureDirector.Evaluate();
         }
@@ -710,7 +1007,7 @@ public partial class MysekaiViewer
 
     private void ClearActiveFixture(bool returnToIdle)
     {
-        bool hadFixture = _fixtureRoot != null || _fixtureActive;
+        bool hadFixture = _fixtureRoot != null || _fixtureActive || _companions.Count > 0;
         _fixtureActive = false;
         _fixtureHasChibiTrack = false;
         _fixtureHoldTimer = 0f;
@@ -729,13 +1026,34 @@ public partial class MysekaiViewer
             Destroy(_syntheticTimeline);
             _syntheticTimeline = null;
         }
+        for (int i = 0; i < _companions.Count; i++)
+        {
+            var comp = _companions[i];
+            if (comp == null) continue;
+            comp.skirtSolver.Clear();
+            if (comp.root != null) Destroy(comp.root);
+        }
+        _companions.Clear();
+
         if (_fixtureRoot != null)
         {
             Destroy(_fixtureRoot);
             _fixtureRoot = null;
         }
+        foreach (string key in _companionBundleKeys)
+        {
+            if (_chibiBundleKeys.Contains(key)) continue;
+            if (_loadedBundles.TryGetValue(key, out var ab) && ab != null)
+            {
+                try { ab.Unload(true); } catch { }
+            }
+            _loadedBundles.Remove(key);
+        }
+        _companionBundleKeys.Clear();
+
         foreach (string key in _fixtureBundleKeys)
         {
+            if (_chibiBundleKeys.Contains(key)) continue;
             if (_loadedBundles.TryGetValue(key, out var ab) && ab != null)
             {
                 try { ab.Unload(true); } catch { }

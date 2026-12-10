@@ -102,7 +102,7 @@ STUDIO_SPECS: list[dict[str, Any]] = [
     {
         "key": "mysekai",
         "label": "MySEKAI Chibi Viewer",
-        "desc": "All 31 SD chibi models, idle/move/emote motions, facial presets, and 204 interactive furniture models & timelines.",
+        "desc": "All SD chibi models, idle/move/emote motions, facial presets, and interactive furniture models & timelines.",
         "prefixes": (
             "mysekai/character/",
             "mysekai/character_motion",
@@ -206,7 +206,7 @@ def compute_bulk_download_summary(abcache: AbcacheIndex) -> dict[str, Any]:
     all_entry = _entry(
         "all",
         "Everything (100% Offline)",
-        "Deduplicated union of all 6 studios + master databases. Shared costumes, stages & audio are downloaded once.",
+        "All 6 studios + Master databases",
         sorted(union_set),
     )
 

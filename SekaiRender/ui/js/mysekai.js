@@ -24,6 +24,8 @@
     interactions: null,
     activeActionId: "",
     activeFixtureLabel: "",
+    activeFixtureItem: null,
+    partnerUnits: [], // Companion unitIds (length = maxSlots - 1, 0 = empty/solo)
     backdrop: "light",
     cameraPreset: "front",
     autoRotate: false,
@@ -277,13 +279,21 @@
           thumbWrap.appendChild(badge);
         }
 
+        if ((it.maxSlots || 1) >= 2) {
+          const sBadge = document.createElement("span");
+          sBadge.className = "ms-slots-badge";
+          sBadge.textContent = `${it.maxSlots}P`;
+          thumbWrap.appendChild(sBadge);
+        }
+
         const title = document.createElement("div");
         title.className = "ms-fixture-title";
         title.textContent = it.label || it.fixtureName;
 
         const sub = document.createElement("div");
         sub.className = "ms-fixture-sub";
-        sub.textContent = it.isOfficial ? "Auto-spawn · Official" : "Auto-spawn · Shared Rig";
+        const slotTag = (it.maxSlots || 1) >= 2 ? ` · ${it.maxSlots}P` : "";
+        sub.textContent = (it.isOfficial ? "Auto-spawn · Official" : "Auto-spawn · Shared Rig") + slotTag;
 
         card.appendChild(thumbWrap);
         card.appendChild(title);
@@ -355,10 +365,142 @@
     }
   }
 
+  function formatChibiOptionLabel(ch) {
+    if (!ch) return "";
+    if (ch.characterId >= 21 && ch.unit && ch.unit !== "piapro") {
+      return `${ch.shortName || ch.name} (${UNIT_SHORT[ch.unit] || ch.unitLabel})`;
+    }
+    return ch.name || ch.shortName || `Unit ${ch.unitId}`;
+  }
+
+  function renderPartnerBar() {
+    const bar = $("msPartnerBar");
+    if (!bar) return;
+    const item = ms.activeFixtureItem;
+    const maxSlots = item ? Number(item.maxSlots || 1) : 1;
+    if (!item || maxSlots < 2 || ms.tab !== "furniture") {
+      bar.classList.add("hidden");
+      bar.innerHTML = "";
+      return;
+    }
+
+    bar.classList.remove("hidden");
+    bar.innerHTML = "";
+
+    const head = document.createElement("div");
+    head.className = "ms-partner-head";
+    head.innerHTML = `<span class="ms-partner-badge">${maxSlots}P CAST</span><span class="ms-partner-title"></span>`;
+    head.querySelector(".ms-partner-title").textContent = item.label || item.fixtureName;
+
+    const actions = document.createElement("div");
+    actions.className = "ms-partner-actions";
+    const btnOfficial = document.createElement("button");
+    btnOfficial.type = "button";
+    btnOfficial.className = "btn btn-xs btn-ghost";
+    btnOfficial.textContent = "Official";
+    btnOfficial.title = "Reset companion slots to the official pair/group";
+    btnOfficial.addEventListener("click", () => {
+      ms.partnerUnits = Array.isArray(item.defaultPartners) ? item.defaultPartners.slice(0, maxSlots - 1) : [];
+      renderPartnerBar();
+      playFurnitureInteraction(item, true);
+    });
+
+    const btnRandom = document.createElement("button");
+    btnRandom.type = "button";
+    btnRandom.className = "btn btn-xs btn-ghost";
+    btnRandom.textContent = "Random";
+    btnRandom.title = "Pick random companion character(s)";
+    btnRandom.addEventListener("click", () => {
+      const pool = ms.chibis.map((c) => c.unitId).filter((u) => u !== ms.unitId);
+      const picked = [];
+      for (let i = 0; i < maxSlots - 1; i++) {
+        const avail = pool.filter((u) => !picked.includes(u));
+        const src = avail.length > 0 ? avail : pool;
+        if (src.length > 0) picked.push(src[Math.floor(Math.random() * src.length)]);
+      }
+      ms.partnerUnits = picked;
+      renderPartnerBar();
+      playFurnitureInteraction(item, true);
+    });
+
+    actions.appendChild(btnOfficial);
+    actions.appendChild(btnRandom);
+    head.appendChild(actions);
+    bar.appendChild(head);
+
+    const slotsRow = document.createElement("div");
+    slotsRow.className = "ms-partner-slots";
+
+    // Slot 1: current primary chibi
+    const primaryCh = ms.chibiByUnit[ms.unitId];
+    const slot1 = document.createElement("div");
+    slot1.className = "ms-partner-slot is-primary";
+    slot1.title = "Slot 1 is your active chibi (change from the character strip above)";
+    slot1.innerHTML = `<span class="ms-slot-tag">P1</span>${
+      primaryCh ? `<img class="ms-slot-avatar" src="${charThumbUrl(primaryCh.characterId)}" alt="" />` : ""
+    }<span class="ms-slot-name"></span>`;
+    slot1.querySelector(".ms-slot-name").textContent = primaryCh ? formatChibiOptionLabel(primaryCh) : `Unit ${ms.unitId}`;
+    slotsRow.appendChild(slot1);
+
+    // Slots 2..maxSlots: customizable companion selectors
+    for (let s = 0; s < maxSlots - 1; s++) {
+      const curUid = Number(ms.partnerUnits[s] || 0);
+      const curCh = curUid > 0 ? ms.chibiByUnit[curUid] : null;
+      const slotEl = document.createElement("div");
+      slotEl.className = "ms-partner-slot";
+
+      const tag = document.createElement("span");
+      tag.className = "ms-slot-tag";
+      tag.textContent = `P${s + 2}`;
+      slotEl.appendChild(tag);
+
+      if (curCh) {
+        const av = document.createElement("img");
+        av.className = "ms-slot-avatar";
+        av.src = charThumbUrl(curCh.characterId);
+        av.alt = "";
+        slotEl.appendChild(av);
+      }
+
+      const sel = document.createElement("select");
+      sel.className = "select-field ms-slot-select";
+      sel.setAttribute("aria-label", `Partner Slot ${s + 2}`);
+
+      const soloOpt = document.createElement("option");
+      soloOpt.value = "0";
+      soloOpt.textContent = s === 0 ? "None (Solo 1P)" : "Empty";
+      if (curUid === 0) soloOpt.selected = true;
+      sel.appendChild(soloOpt);
+
+      for (const ch of ms.chibis) {
+        const opt = document.createElement("option");
+        opt.value = String(ch.unitId);
+        opt.textContent = formatChibiOptionLabel(ch);
+        if (ch.unitId === curUid) opt.selected = true;
+        sel.appendChild(opt);
+      }
+
+      const slotIdx = s;
+      sel.addEventListener("change", () => {
+        ms.partnerUnits[slotIdx] = Number(sel.value) || 0;
+        renderPartnerBar();
+        playFurnitureInteraction(item, true);
+      });
+
+      slotEl.appendChild(sel);
+      slotsRow.appendChild(slotEl);
+    }
+
+    bar.appendChild(slotsRow);
+  }
+
   async function selectChibi(unitId) {
     ms.unitId = Number(unitId) || 1;
     ms.activeActionId = "";
     ms.activeFixtureLabel = "";
+    ms.activeFixtureItem = null;
+    ms.partnerUnits = [];
+    renderPartnerBar();
     updateChibiHeader();
     updateActiveStatusPill("Loading chibi...", false);
 
@@ -397,6 +539,9 @@
   async function playChibiMotion(item) {
     ms.activeActionId = item.id;
     ms.activeFixtureLabel = "";
+    ms.activeFixtureItem = null;
+    ms.partnerUnits = [];
+    renderPartnerBar();
     highlightActiveCard();
     updateActiveStatusPill(item.label, false);
 
@@ -411,17 +556,35 @@
     }
   }
 
-  async function playFurnitureInteraction(item) {
+  async function playFurnitureInteraction(item, keepPartners = false) {
     ms.activeActionId = item.id;
     ms.activeFixtureLabel = item.label || item.fixtureName;
+    ms.activeFixtureItem = item;
+    const maxSlots = Number(item.maxSlots || 1);
+    if (maxSlots >= 2) {
+      if (!keepPartners || ms.partnerUnits.length !== maxSlots - 1) {
+        ms.partnerUnits = Array.isArray(item.defaultPartners)
+          ? item.defaultPartners.slice(0, maxSlots - 1)
+          : [];
+      }
+    } else {
+      ms.partnerUnits = [];
+    }
+    renderPartnerBar();
     highlightActiveCard();
-    updateActiveStatusPill(`Spawning: ${ms.activeFixtureLabel}...`, true);
+
+    const companionUnitIds = maxSlots >= 2
+      ? ms.partnerUnits.map((u) => Number(u) || 0).filter((u) => u > 0)
+      : [];
+    const castLabel = companionUnitIds.length > 0 ? ` (${1 + companionUnitIds.length}P)` : "";
+    updateActiveStatusPill(`Spawning: ${ms.activeFixtureLabel}${castLabel}...`, true);
 
     const res = await apiCall("mysekai_play_fixture", {
       fixtureName: item.fixtureName,
       fixtureBundle: item.fixtureBundle,
       timelineBundle: item.timelineBundle,
       timelineName: item.timelineName || "",
+      companionUnitIds,
       loop: false,
     });
     if (!res || !res.ok) {
@@ -429,7 +592,7 @@
       updateActiveStatusPill("Idle", false);
       return;
     }
-    updateActiveStatusPill(`Furniture: ${ms.activeFixtureLabel}`, true);
+    updateActiveStatusPill(`Furniture: ${ms.activeFixtureLabel}${castLabel}`, true);
   }
 
   async function clearActiveFurniture() {
@@ -479,6 +642,7 @@
         for (const b of document.querySelectorAll("#msTabGroup .seg")) {
           b.classList.toggle("active", b === btn);
         }
+        renderPartnerBar();
         renderInteractionsPane();
       });
     }
