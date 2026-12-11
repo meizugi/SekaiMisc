@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import concurrent.futures
 import json
+import os
+import sys
 import threading
 import warnings
 from typing import Callable
@@ -26,7 +28,9 @@ warnings.filterwarnings("ignore", category=UserWarning, module=r"UnityPy(\.|$)")
 
 ProgressCallback = Callable[[dict], None]
 
-WIN64_BUNDLES_DIR = DATA_DIR / "bundles_win64"
+_IS_LINUX = sys.platform.startswith("linux")
+_TARGET_PLATFORM = BuildTarget.StandaloneLinux64 if _IS_LINUX else BuildTarget.StandaloneWindows64
+WIN64_BUNDLES_DIR = DATA_DIR / ("bundles_linux64" if _IS_LINUX else "bundles_win64")
 RETARGET_STATE_PATH = WIN64_BUNDLES_DIR / ".retarget_state.json"
 RETARGET_VERSION = 3
 
@@ -104,8 +108,8 @@ def _retarget_one(rel: str) -> tuple[str, int, int]:
     for sub in bf.files.values():
         if hasattr(sub, "_m_target_platform") or hasattr(sub, "target_platform"):
             sub.unity_version = UNITY_FALLBACK_VERSION
-            sub._m_target_platform = int(BuildTarget.StandaloneWindows64)
-            sub.target_platform = BuildTarget.StandaloneWindows64
+            sub._m_target_platform = int(_TARGET_PLATFORM)
+            sub.target_platform = _TARGET_PLATFORM
             if hasattr(sub, "mark_changed"):
                 sub.mark_changed()
             else:

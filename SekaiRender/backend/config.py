@@ -32,9 +32,13 @@ def _is_dir_writable(path: Path) -> bool:
 
 def _resolve_runtime_roots() -> tuple[Path, Path]:
     """Use APP_ROOT/data and APP_ROOT/output when writable (portable or per-user install),
-    falling back to %LocalAppData%/SekaiRender if installed into a read-only folder (e.g. Program Files)."""
+    falling back to %LocalAppData%/SekaiRender (Windows) or $XDG_DATA_HOME/SekaiRender (Linux)."""
     if IS_FROZEN and not _is_dir_writable(APP_ROOT / "data"):
-        base = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local")) / "SekaiRender"
+        if os.name == "nt":
+            base = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local")) / "SekaiRender"
+        else:
+            xdg = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+            base = Path(xdg) / "SekaiRender"
         return base / "data", base / "output"
     return APP_ROOT / "data", APP_ROOT / "output"
 
@@ -54,20 +58,39 @@ APP_SETTINGS_PATH = DATA_DIR / "app_settings.json"
 TOOLS_DIR = APP_ROOT / "tools"
 RECOVER_3DMV_DLL = TOOLS_DIR / "Recover3DMV" / "bin" / "Release" / "net10.0" / "Recover3DMV.dll"
 PATCH_PROJECT_PY = TOOLS_DIR / "patch_project.py"
-VGMSTREAM_CLI_EXE = TOOLS_DIR / "vgmstream" / "vgmstream-cli.exe"
+VGMSTREAM_CLI_EXE = TOOLS_DIR / "vgmstream" / ("vgmstream-cli.exe" if os.name == "nt" else "vgmstream-cli")
+
+
+def find_vgmstream_cli() -> Path | None:
+    """Locate bundled vgmstream-cli first, falling back to SEKAI_VGMSTREAM_CLI or PATH."""
+    env_p = os.environ.get("SEKAI_VGMSTREAM_CLI")
+    if env_p and Path(env_p).is_file():
+        return Path(env_p).resolve()
+    if VGMSTREAM_CLI_EXE.is_file():
+        return VGMSTREAM_CLI_EXE.resolve()
+    found = shutil.which("vgmstream-cli")
+    return Path(found).resolve() if found else None
 
 
 def find_standalone_player() -> Path | None:
-    """Locate the compiled standalone Windows Unity Player (SekaiMvPlayer.exe)."""
+    """Locate the compiled standalone Unity Player (SekaiMvPlayer.exe on Windows, SekaiMvPlayer.x86_64 on Linux)."""
     candidates: list[Path] = []
     env_p = os.environ.get("SEKAI_PLAYER_EXE")
     if env_p:
         candidates.append(Path(env_p))
-    candidates.extend([
-        APP_ROOT / "player" / "SekaiMvPlayer.exe",
-        APP_ROOT / "dist" / "player" / "SekaiMvPlayer.exe",
-        APP_ROOT / "SekaiMvPlayer.exe",
-    ])
+    if os.name == "nt":
+        candidates.extend([
+            APP_ROOT / "player" / "SekaiMvPlayer.exe",
+            APP_ROOT / "dist" / "player" / "SekaiMvPlayer.exe",
+            APP_ROOT / "SekaiMvPlayer.exe",
+        ])
+    else:
+        candidates.extend([
+            APP_ROOT / "player" / "SekaiMvPlayer.x86_64",
+            APP_ROOT / "dist" / "player_linux" / "SekaiMvPlayer.x86_64",
+            APP_ROOT / "dist" / "player" / "SekaiMvPlayer.x86_64",
+            APP_ROOT / "SekaiMvPlayer.x86_64",
+        ])
     for c in candidates:
         if c.is_file():
             return c.resolve()
@@ -79,13 +102,14 @@ def use_standalone_player() -> bool:
 
 
 def find_ffmpeg_exe() -> str:
-    """Locate bundled portable ffmpeg.exe first, falling back to PATH."""
+    """Locate bundled portable ffmpeg first, falling back to PATH."""
     env_p = os.environ.get("SEKAI_FFMPEG_EXE")
     if env_p and Path(env_p).is_file():
         return str(Path(env_p).resolve())
+    exe_name = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
     for c in (
-        APP_ROOT / "tools" / "ffmpeg" / "ffmpeg.exe",
-        APP_ROOT / "ffmpeg.exe",
+        APP_ROOT / "tools" / "ffmpeg" / exe_name,
+        APP_ROOT / exe_name,
     ):
         if c.is_file():
             return str(c.resolve())

@@ -56,7 +56,22 @@ def main() -> int:
     if args.preview_port > 0:
         return run_http_preview(api, ui_dir, args.preview_port)
 
-    import webview
+    if sys.platform.startswith("linux"):
+        # Prevent WebKitGTK blank-window compositing bugs on some NVIDIA / Wayland setups
+        os.environ.setdefault("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
+
+    try:
+        import webview
+    except Exception as exc:
+        if sys.platform.startswith("linux"):
+            print(
+                f"[SekaiRender] Native WebView unavailable ({exc}).\n"
+                "Install WebKitGTK (e.g. Mint/Ubuntu: sudo apt install python3-gi gir1.2-webkit2-4.1) "
+                "or run with --preview-port 8765 to open in your browser.",
+                file=sys.stderr,
+            )
+            return 1
+        raise
 
     settings = load_app_settings()
     bg = "#0b101b" if settings.get("theme") == "dark" else "#eef3f8"

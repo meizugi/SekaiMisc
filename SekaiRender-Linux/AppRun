@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -euo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+export WEBKIT_DISABLE_DMABUF_RENDERER="${WEBKIT_DISABLE_DMABUF_RENDERER:-1}"
+export SEKAI_PLAYER_EXE="${SEKAI_PLAYER_EXE:-$HERE/usr/bin/player/SekaiMvPlayer.x86_64}"
+exec "$HERE/usr/bin/SekaiRender" "$@"

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=SekaiRender
+Comment=Project SEKAI (JP) 3DMV, Gacha, Story, Costume, MySEKAI & Virtual Live Studio
+Exec=SekaiRender.sh
+Icon=sekairender
+Terminal=false
+Categories=AudioVideo;Graphics;Game;
+StartupWMClass=SekaiRender

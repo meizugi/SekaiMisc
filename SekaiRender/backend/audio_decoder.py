@@ -12,18 +12,16 @@ from pathlib import Path
 
 import UnityPy
 
-from .config import AUDIO_DIR, BUNDLES_DIR, UNITY_FALLBACK_VERSION, VGMSTREAM_CLI_EXE
+from .config import AUDIO_DIR, BUNDLES_DIR, UNITY_FALLBACK_VERSION, VGMSTREAM_CLI_EXE, find_vgmstream_cli
 
 UnityPy.config.FALLBACK_UNITY_VERSION = UNITY_FALLBACK_VERSION
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
 
 
 def _find_vgmstream_cli() -> str:
-    if VGMSTREAM_CLI_EXE.is_file():
-        return str(VGMSTREAM_CLI_EXE)
-    found = shutil.which("vgmstream-cli")
+    found = find_vgmstream_cli()
     if found:
-        return found
+        return str(found)
     raise FileNotFoundError(
         f"vgmstream-cli not found at {VGMSTREAM_CLI_EXE} or on PATH. "
         "Project SEKAI uses CRI HCA v3.0, which FFmpeg's built-in HCA decoder misparses into static noise."

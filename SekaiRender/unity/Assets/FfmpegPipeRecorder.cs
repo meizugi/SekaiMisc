@@ -79,6 +79,8 @@ public sealed class FfmpegPipeRecorder : IDisposable
             return "h264_amf";
         if (envOverride == "qsv" || envOverride == "h264_qsv")
             return "h264_qsv";
+        if (envOverride == "vaapi" || envOverride == "h264_vaapi")
+            return "h264_vaapi";
 
         lock (_probeLock)
         {
@@ -91,6 +93,7 @@ public sealed class FfmpegPipeRecorder : IDisposable
                 ("h264_nvenc_basic", "-c:v h264_nvenc -rc vbr -cq 18 -b:v 0"),
                 ("h264_amf", "-c:v h264_amf -rc cqp -qp_i 18 -qp_p 18 -quality quality"),
                 ("h264_qsv", "-c:v h264_qsv -global_quality 18 -preset medium"),
+                ("h264_vaapi", "-vaapi_device /dev/dri/renderD128 -vf format=nv12,hwupload -c:v h264_vaapi -qp 20"),
             };
 
             string chosen = "libx264";
@@ -168,6 +171,12 @@ public sealed class FfmpegPipeRecorder : IDisposable
                 return string.Format(
                     CultureInfo.InvariantCulture,
                     "-c:v h264_qsv -global_quality {0} -preset medium -pix_fmt yuv420p",
+                    hwQ
+                );
+            case "h264_vaapi":
+                return string.Format(
+                    CultureInfo.InvariantCulture,
+                    "-vaapi_device /dev/dri/renderD128 -vf format=nv12,hwupload -c:v h264_vaapi -qp {0}",
                     hwQ
                 );
             default:

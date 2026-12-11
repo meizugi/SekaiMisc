@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import ctypes
-import ctypes.wintypes as wt
 import os
 import socket
 import threading
 from typing import Any, Callable
+
+if os.name == "nt":
+    import ctypes.wintypes as wt
+else:
+    wt = None  # type: ignore[assignment]
 
 # Win32 window styling constants for pixel-exact docked borderless viewports
 GWL_STYLE = -16

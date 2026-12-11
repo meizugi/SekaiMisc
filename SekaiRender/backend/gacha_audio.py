@@ -20,7 +20,7 @@ from pathlib import Path
 import numpy as np
 import UnityPy
 
-from .config import AUDIO_DIR, BUNDLES_DIR, UNITY_FALLBACK_VERSION, VGMSTREAM_CLI_EXE, ensure_dirs
+from .config import AUDIO_DIR, BUNDLES_DIR, UNITY_FALLBACK_VERSION, VGMSTREAM_CLI_EXE, ensure_dirs, find_vgmstream_cli
 
 UnityPy.config.FALLBACK_UNITY_VERSION = UNITY_FALLBACK_VERSION
 
@@ -53,11 +53,12 @@ def _extract_acb_from_bundle(bundle_path: Path, out_dir: Path) -> Path:
 
 
 def _decode_cue_stereo(acb_path: Path, subsong_idx: int, tmp_dir: Path, tag: str) -> np.ndarray:
-    if not VGMSTREAM_CLI_EXE.is_file():
-        raise FileNotFoundError(f"vgmstream-cli.exe not found at {VGMSTREAM_CLI_EXE}")
+    vgm_cli = find_vgmstream_cli()
+    if not vgm_cli:
+        raise FileNotFoundError(f"vgmstream-cli not found at {VGMSTREAM_CLI_EXE} or on PATH")
     wav_path = tmp_dir / f"{tag}.wav"
     res = subprocess.run(
-        [str(VGMSTREAM_CLI_EXE), "-s", str(subsong_idx), "-l", "1", "-f", "0", "-o", str(wav_path), str(acb_path)],
+        [str(vgm_cli), "-s", str(subsong_idx), "-l", "1", "-f", "0", "-o", str(wav_path), str(acb_path)],
         capture_output=True,
         text=True,
         creationflags=_NO_WINDOW,

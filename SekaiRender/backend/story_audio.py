@@ -11,7 +11,7 @@ from pathlib import Path
 
 import UnityPy
 
-from .config import AUDIO_DIR, BUNDLES_DIR, UNITY_FALLBACK_VERSION, VGMSTREAM_CLI_EXE
+from .config import AUDIO_DIR, BUNDLES_DIR, UNITY_FALLBACK_VERSION, VGMSTREAM_CLI_EXE, find_vgmstream_cli
 
 UnityPy.config.FALLBACK_UNITY_VERSION = UNITY_FALLBACK_VERSION
 warnings.filterwarnings("ignore", category=UserWarning, module=r"UnityPy(\.|$)")
@@ -24,8 +24,9 @@ def decode_story_audio_bundle(bundle_rel: str, out_dir: Path) -> dict[str, str]:
     src = BUNDLES_DIR / bundle_rel
     if not src.is_file():
         return {}
-    if not VGMSTREAM_CLI_EXE.is_file():
-        raise FileNotFoundError(f"vgmstream-cli.exe missing at {VGMSTREAM_CLI_EXE}")
+    vgm_cli = find_vgmstream_cli()
+    if not vgm_cli:
+        raise FileNotFoundError(f"vgmstream-cli missing at {VGMSTREAM_CLI_EXE} and not found on PATH")
 
     out_dir.mkdir(parents=True, exist_ok=True)
     marker = out_dir / ".decoded_cues.json"
@@ -57,7 +58,7 @@ def decode_story_audio_bundle(bundle_rel: str, out_dir: Path) -> dict[str, str]:
         # Decode all subsongs in one single vgmstream-cli call using cue stream name (?n)
         out_pat = str(out_dir / "?n.wav")
         proc = subprocess.run(
-            [str(VGMSTREAM_CLI_EXE), "-S", "0", "-o", out_pat, str(acb)],
+            [str(vgm_cli), "-S", "0", "-o", out_pat, str(acb)],
             capture_output=True,
             text=True,
             creationflags=_NO_WINDOW,
@@ -66,7 +67,7 @@ def decode_story_audio_bundle(bundle_rel: str, out_dir: Path) -> dict[str, str]:
             # Fallback single-stream decode (e.g. single BGM track)
             single_wav = out_dir / f"{acb.stem}.wav"
             p2 = subprocess.run(
-                [str(VGMSTREAM_CLI_EXE), "-o", str(single_wav), str(acb)],
+                [str(vgm_cli), "-o", str(single_wav), str(acb)],
                 capture_output=True,
                 text=True,
                 creationflags=_NO_WINDOW,

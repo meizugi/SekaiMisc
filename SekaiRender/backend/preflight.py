@@ -14,11 +14,16 @@ import os
 import platform
 import re
 import shutil
+import subprocess
 import sys
 import webbrowser
-from ctypes import wintypes
 from pathlib import Path
 from typing import Any
+
+if os.name == "nt":
+    from ctypes import wintypes
+else:
+    wintypes = None  # type: ignore[assignment]
 
 from .config import (
     ABCACHE_PATH,
@@ -29,6 +34,7 @@ from .config import (
     VGMSTREAM_CLI_EXE,
     find_ffmpeg_exe,
     find_standalone_player,
+    find_vgmstream_cli,
 )
 
 WEBVIEW2_DOWNLOAD_URL = "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
@@ -117,9 +123,34 @@ def _parse_gl_version(ver_str: str) -> tuple[int, int]:
 
 
 def check_opengl_driver() -> dict[str, Any]:
-    """Probe the real Win32 OpenGL driver (vendor, renderer, version) via a tiny hidden dummy window."""
+    """Probe the desktop OpenGL driver (WGL on Windows, glxinfo on Linux)."""
     if os.name != "nt":
-        return {"ok": True, "vendor": "", "renderer": "", "version": "", "major": 0, "minor": 0, "isSoftware": False, "detail": "Skipped (non-Windows)"}
+        glxinfo = shutil.which("glxinfo")
+        if glxinfo:
+            try:
+                res = subprocess.run([glxinfo, "-B"], capture_output=True, text=True, timeout=5)
+                if res.returncode == 0:
+                    vendor = renderer = version = ""
+                    for line in res.stdout.splitlines():
+                        ls = line.strip()
+                        if ls.startswith("OpenGL vendor string:"):
+                            vendor = ls.split(":", 1)[1].strip()
+                        elif ls.startswith("OpenGL renderer string:"):
+                            renderer = ls.split(":", 1)[1].strip()
+                        elif ls.startswith("OpenGL core profile version string:") or (
+                            not version and ls.startswith("OpenGL version string:")
+                        ):
+                            version = ls.split(":", 1)[1].strip()
+                    maj, mn = _parse_gl_version(version)
+                    is_sw = any(k in renderer.lower() for k in ("llvmpipe", "softpipe", "swrast"))
+                    ok = (maj > 4 or (maj == 4 and mn >= 3)) and not is_sw
+                    detail = f"{renderer or 'OpenGL'} ({version or 'unknown'})"
+                    if is_sw:
+                        detail += " — software renderer detected; install Mesa/NVIDIA GPU drivers for smooth 3D playback."
+                    return {"ok": ok, "vendor": vendor, "renderer": renderer, "version": version, "major": maj, "minor": mn, "isSoftware": is_sw, "detail": detail}
+            except Exception:
+                pass
+        return {"ok": True, "vendor": "", "renderer": "", "version": "", "major": 0, "minor": 0, "isSoftware": False, "detail": "OpenGL probe skipped (glxinfo not installed)"}
 
     class PIXELFORMATDESCRIPTOR(ctypes.Structure):
         _fields_ = [
@@ -314,16 +345,18 @@ def check_bundled_files() -> dict[str, Any]:
         blockers.append(f"UI files missing under {UI_DIR} (reinstall SekaiRender).")
 
     player_exe = find_standalone_player()
+    player_label = "player/SekaiMvPlayer.exe" if os.name == "nt" else "player/SekaiMvPlayer.x86_64"
     if player_exe is None and IS_FROZEN:
-        warnings.append("Standalone Unity player (player/SekaiMvPlayer.exe) is missing — antivirus may have quarantined it.")
+        warnings.append(f"Standalone Unity player ({player_label}) is missing.")
 
     ffmpeg_exe = find_ffmpeg_exe()
     ffmpeg_ok = Path(ffmpeg_exe).is_file() or (shutil.which(ffmpeg_exe) is not None)
     if not ffmpeg_ok:
-        warnings.append("FFmpeg (tools/ffmpeg/ffmpeg.exe) was not found — MP4 export will fail.")
+        warnings.append("FFmpeg was not found (install ffmpeg or place it in tools/ffmpeg/) — MP4 export will fail.")
 
-    if not VGMSTREAM_CLI_EXE.is_file():
-        warnings.append("vgmstream-cli.exe was not found — song audio decoding will be unavailable.")
+    vgm_cli = find_vgmstream_cli()
+    if vgm_cli is None:
+        warnings.append("vgmstream-cli was not found — song audio decoding will be unavailable.")
 
     if not _is_writable_dir(DATA_DIR):
         warnings.append(f"Data directory is not writable: {DATA_DIR}")
@@ -336,7 +369,7 @@ def check_bundled_files() -> dict[str, Any]:
         "warnings": warnings,
         "playerFound": player_exe is not None,
         "ffmpegFound": ffmpeg_ok,
-        "vgmstreamFound": VGMSTREAM_CLI_EXE.is_file(),
+        "vgmstreamFound": vgm_cli is not None,
         "abcacheFound": ABCACHE_PATH.is_file(),
     }
 

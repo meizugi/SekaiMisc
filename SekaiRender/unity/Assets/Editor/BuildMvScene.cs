@@ -91,13 +91,24 @@ public static class BuildMvScene
     [MenuItem("Sekai 3DMV/Build Standalone Player (Win64 OpenGLCore)")]
     public static void BuildStandalonePlayer()
     {
+        BuildStandaloneTarget(BuildTarget.StandaloneWindows64, Path.Combine("dist", "player", "SekaiMvPlayer.exe"));
+    }
+
+    [MenuItem("Sekai 3DMV/Build Standalone Player (Linux64 OpenGLCore)")]
+    public static void BuildStandaloneLinuxPlayer()
+    {
+        BuildStandaloneTarget(BuildTarget.StandaloneLinux64, Path.Combine("dist", "player_linux", "SekaiMvPlayer.x86_64"));
+    }
+
+    private static void BuildStandaloneTarget(BuildTarget target, string defaultRelOut)
+    {
         BuildShaderRegistry();
         BuildAndSave();
 
         string outExe = Environment.GetEnvironmentVariable("SEKAI_PLAYER_OUT");
         if (string.IsNullOrEmpty(outExe))
         {
-            outExe = Path.GetFullPath(Path.Combine(Application.dataPath, "..", "..", "..", "dist", "player", "SekaiMvPlayer.exe"));
+            outExe = Path.GetFullPath(Path.Combine(Application.dataPath, "..", "..", "..", defaultRelOut));
         }
         Directory.CreateDirectory(Path.GetDirectoryName(outExe)!);
 
@@ -110,18 +121,18 @@ public static class BuildMvScene
         PlayerSettings.resizableWindow = true;
         PlayerSettings.SetScriptingBackend(BuildTargetGroup.Standalone, ScriptingImplementation.Mono2x);
         PlayerSettings.stripEngineCode = false;
-        PlayerSettings.SetUseDefaultGraphicsAPIs(BuildTarget.StandaloneWindows64, false);
-        PlayerSettings.SetGraphicsAPIs(BuildTarget.StandaloneWindows64, new[] { GraphicsDeviceType.OpenGLCore });
+        PlayerSettings.SetUseDefaultGraphicsAPIs(target, false);
+        PlayerSettings.SetGraphicsAPIs(target, new[] { GraphicsDeviceType.OpenGLCore });
 
         var opts = new BuildPlayerOptions
         {
             scenes = new[] { ScenePath },
             locationPathName = outExe,
-            target = BuildTarget.StandaloneWindows64,
+            target = target,
             options = BuildOptions.CompressWithLz4,
         };
 
-        Debug.Log($"[BuildMvScene] Building StandaloneWindows64 Player -> {outExe}");
+        Debug.Log($"[BuildMvScene] Building {target} Player -> {outExe}");
         BuildReport report = BuildPipeline.BuildPlayer(opts);
         BuildSummary summary = report.summary;
         Debug.Log($"[BuildMvScene] Build result={summary.result}, errors={summary.totalErrors}, warnings={summary.totalWarnings}, size={summary.totalSize / (1024.0 * 1024.0):F1} MB, time={summary.totalTime.TotalSeconds:F1}s");

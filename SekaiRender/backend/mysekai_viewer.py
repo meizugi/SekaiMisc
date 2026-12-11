@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import ctypes
-import ctypes.wintypes as wt
 import json
 import os
 import subprocess
@@ -11,6 +10,11 @@ import threading
 import time
 import urllib.request
 from typing import Any, Callable
+
+if os.name == "nt":
+    import ctypes.wintypes as wt
+else:
+    wt = None  # type: ignore[assignment]
 
 from .bundle_retarget import WIN64_BUNDLES_DIR, ensure_win64_bundles
 from .config import BUNDLES_DIR, DATA_DIR, OUTPUT_DIR, ensure_dirs, find_standalone_player

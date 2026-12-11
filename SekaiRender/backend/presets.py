@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -236,12 +238,21 @@ def list_renders(limit: int = 20) -> list[dict[str, Any]]:
     ]
 
 
+def _open_path_in_os(target: Path) -> None:
+    if os.name == "nt":
+        os.startfile(str(target))
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", str(target)])
+    else:
+        subprocess.Popen(["xdg-open", str(target)])
+
+
 def open_render_file(filename: str) -> dict[str, Any]:
     safe_name = Path(filename).name
     target = (OUTPUT_DIR / safe_name).resolve()
     if target.parent != OUTPUT_DIR.resolve() or not target.is_file():
         return {"ok": False, "error": "File not found in output directory.", "renders": list_renders()}
-    os.startfile(str(target))
+    _open_path_in_os(target)
     return {"ok": True}
 
 
@@ -262,7 +273,7 @@ def delete_render_file(filename: str) -> dict[str, Any]:
 
 def open_output_folder() -> dict[str, Any]:
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    os.startfile(str(OUTPUT_DIR))
+    _open_path_in_os(OUTPUT_DIR)
     return {"ok": True}
 
 
