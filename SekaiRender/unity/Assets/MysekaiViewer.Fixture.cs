@@ -159,6 +159,7 @@ public partial class MysekaiViewer
             int boundFixIdx = 0;
             double maxAnimEnd = 0.0;
             var charTracks = new List<AnimationTrack>();
+            bool hasExactCharTrack = HasExactCharacterAnimatorTrack(chosen);
 
             foreach (var track in chosen.GetOutputTracks())
             {
@@ -167,6 +168,11 @@ public partial class MysekaiViewer
 
                 if (track is AnimationTrack animTrack)
                 {
+                    if (IsSecondaryCharacterHelperTrack(tn, hasExactCharTrack))
+                    {
+                        try { track.muted = true; } catch { }
+                        continue;
+                    }
                     bool hasRealClip = false;
                     foreach (var clip in track.GetClips())
                     {
@@ -824,11 +830,13 @@ public partial class MysekaiViewer
             int matchedRequestedUnits = 0;
             double maxEnd = 0.0;
 
+            bool tlHasExactCharTrack = HasExactCharacterAnimatorTrack(tl);
             foreach (var track in tl.GetOutputTracks())
             {
                 if (!(track is AnimationTrack)) continue;
                 string tn = (track.name ?? "").Trim();
                 if (tn.IndexOf("Fixture", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                if (IsSecondaryCharacterHelperTrack(tn, tlHasExactCharTrack)) continue;
 
                 int trackClips = 0;
                 foreach (var clip in track.GetClips())
@@ -906,15 +914,47 @@ public partial class MysekaiViewer
         return allTls.Length > 0 ? allTls[0] : null;
     }
 
+    private static bool HasExactCharacterAnimatorTrack(TimelineAsset tl)
+    {
+        if (tl == null) return false;
+        foreach (var track in tl.GetOutputTracks())
+        {
+            if (!(track is AnimationTrack)) continue;
+            string tn = (track.name ?? "").Trim();
+            if (!string.Equals(tn, "CharacterAnimator", StringComparison.OrdinalIgnoreCase)) continue;
+            foreach (var clip in track.GetClips())
+            {
+                if (clip?.asset is AnimationPlayableAsset apa && apa.clip != null && !string.IsNullOrEmpty(apa.clip.name))
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool IsSecondaryCharacterHelperTrack(string trackName, bool hasExactCharacterAnimator)
+    {
+        if (!hasExactCharacterAnimator) return false;
+        string tn = (trackName ?? "").Trim();
+        if (string.Equals(tn, "CharacterAnimator", StringComparison.OrdinalIgnoreCase)) return false;
+        if (int.TryParse(tn, out _)) return false;
+        // Redundant idle-bookend / override tracks accompanying a single CharacterAnimator track
+        // (e.g. "CharacterAnimator (1)", "Override 0", "" on mdl_ext0030_fixture_bakerystall1)
+        return string.IsNullOrEmpty(tn)
+            || tn.StartsWith("CharacterAnimator", StringComparison.OrdinalIgnoreCase)
+            || tn.StartsWith("Override", StringComparison.OrdinalIgnoreCase);
+    }
+
     private static int CountRealCharAnimationTracks(TimelineAsset tl)
     {
         if (tl == null) return 0;
         int count = 0;
+        bool hasExact = HasExactCharacterAnimatorTrack(tl);
         foreach (var track in tl.GetOutputTracks())
         {
             if (!(track is AnimationTrack)) continue;
             string tn = track.name ?? "";
             if (tn.IndexOf("Fixture", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+            if (IsSecondaryCharacterHelperTrack(tn, hasExact)) continue;
             foreach (var clip in track.GetClips())
             {
                 if (clip?.asset is AnimationPlayableAsset apa && apa.clip != null && !string.IsNullOrEmpty(apa.clip.name))

@@ -5,7 +5,7 @@ Shader "Sekai/Desktop/FixtureCutout"
         _MainTex ("Texture", 2D) = "white" {}
         _Color ("Color", Color) = (1, 1, 1, 1)
         _Cutoff ("Alpha Cutoff", Range(0.0, 1.0)) = 0.5
-        _Cull ("Cull Mode", Float) = 0
+        _Cull ("Cull Mode", Float) = 2
     }
     SubShader
     {

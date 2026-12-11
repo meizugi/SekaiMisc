@@ -299,8 +299,41 @@ public partial class MysekaiViewer
                     if (fresh.HasProperty("_Smoothness")) fresh.SetFloat("_Smoothness", 0.12f);
                     if (fresh.HasProperty("_SpecColor")) fresh.SetColor("_SpecColor", new Color(0.12f, 0.12f, 0.12f, 1f));
 
-                    if (orig.HasProperty("_Cull") && fresh.HasProperty("_Cull"))
-                        fresh.SetFloat("_Cull", orig.GetFloat("_Cull"));
+                    // Recover serialized _Cull and _Cutoff even when orig.shader fell back to Hidden/InternalErrorShader
+                    // (Unity preserves m_SavedProperties.m_Floats on the Material, but HasProperty returns false on InternalErrorShader).
+                    float origCull = (mn.EndsWith("_tree") || mn.Contains("_leaf") || mn.Contains("_foliage") || mn.Contains("_vine") || mn.EndsWith("_flat")) ? 0f : 2f;
+                    float origCutoff = 0.45f;
+                    if (orig.HasProperty("_Cull"))
+                    {
+                        origCull = orig.GetFloat("_Cull");
+                        if (orig.HasProperty("_Cutoff"))
+                        {
+                            float c = orig.GetFloat("_Cutoff");
+                            if (c > 0.05f && c < 0.95f) origCutoff = c;
+                        }
+                    }
+                    else if (cutoutSh != null)
+                    {
+                        Shader savedSh = orig.shader;
+                        try
+                        {
+                            orig.shader = cutoutSh;
+                            if (orig.HasProperty("_Cull"))
+                                origCull = orig.GetFloat("_Cull");
+                            if (orig.HasProperty("_Cutoff"))
+                            {
+                                float c = orig.GetFloat("_Cutoff");
+                                if (c > 0.05f && c < 0.95f) origCutoff = c;
+                            }
+                        }
+                        finally
+                        {
+                            orig.shader = savedSh;
+                        }
+                    }
+
+                    if (fresh.HasProperty("_Cull"))
+                        fresh.SetFloat("_Cull", origCull);
 
                     if (isTransparent)
                     {
@@ -314,14 +347,7 @@ public partial class MysekaiViewer
                     }
                     else if (isCutout)
                     {
-                        float cutoff = 0.45f;
-                        if (orig.HasProperty("_Cutoff"))
-                        {
-                            float c = orig.GetFloat("_Cutoff");
-                            if (c > 0.05f && c < 0.95f) cutoff = c;
-                        }
-                        if (fresh.HasProperty("_Cutoff")) fresh.SetFloat("_Cutoff", cutoff);
-                        if (fresh.HasProperty("_Cull")) fresh.SetFloat("_Cull", 0f);
+                        if (fresh.HasProperty("_Cutoff")) fresh.SetFloat("_Cutoff", origCutoff);
                         fresh.renderQueue = (int)RenderQueue.AlphaTest;
                     }
                     else
