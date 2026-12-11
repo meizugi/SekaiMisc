@@ -590,8 +590,13 @@
             </div>
           </div>
           <div class="cv-stage-head-actions">
-            <span id="msActiveActionPill" class="ms-active-pill" title="Current playing animation">Idle</span>
-            <button id="btnMsClearFixture" class="btn btn-sm btn-ghost hidden" type="button" title="Remove spawned furniture and return chibi to Idle">Clear Furniture</button>
+            <label class="check-chip" title="Save Snap PNG with a transparent background (no backdrop or floor shadow) for thumbnails and edits">
+              <input id="msSnapTransparent" type="checkbox" />
+              <span>Transparent BG</span>
+            </label>
+            <button id="btnMsSnapshot" class="btn btn-sm btn-ghost" type="button" title="Save 1920x1080 PNG to output/">Snap PNG</button>
+            <button id="btnMsDockToggle" class="btn btn-sm btn-ghost" type="button" title="Pop the 3D viewport out into a separate resizable window or dock it back">Pop Out</button>
+            <button id="btnMsOpenOut" class="btn btn-sm btn-ghost" type="button" title="Open output folder for saved PNG snapshots">Open Folder</button>
           </div>
         </div>
 
@@ -622,8 +627,9 @@
             <div class="seg-group">
               <button id="btnMsSpin" class="seg" type="button">Spin</button>
               <button id="btnMsReplay" class="seg" type="button" title="Replay current furniture interaction or animation">Replay</button>
+              <button id="btnMsClearFixture" class="seg hidden" type="button" title="Remove spawned furniture and return chibi to Idle">Clear Furniture</button>
             </div>
-            <span class="cv-hint-line">Left-drag: Orbit · Right-drag: Pan · Scroll: Zoom · Double-click: Reset</span>
+            <span id="msActiveActionPill" class="ms-active-pill" title="Current playing animation">Idle</span>
           </div>
         </div>
       </section>

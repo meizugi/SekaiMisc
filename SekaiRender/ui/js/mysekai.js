@@ -30,6 +30,7 @@
     backdrop: "light",
     cameraPreset: "front",
     autoRotate: false,
+    docked: true,
     loadingGen: 0,
     thumbTimer: 0,
     thumbFlushing: false,
@@ -64,7 +65,7 @@
     const visible = !forceHide && state.appMode === "mysekai" && !isAnyBlockingModalOpen() && !document.hidden;
     const rect = visible ? getViewportRect() : null;
     try {
-      await apiCall("mysekai_sync_bounds", rect, visible);
+      await apiCall("mysekai_sync_bounds", rect, visible, ms.docked);
     } catch {
       // ignore if viewer not started yet
     }
@@ -708,6 +709,34 @@
     if (clearBtn) {
       clearBtn.addEventListener("click", clearActiveFurniture);
     }
+
+    // Snap PNG (with Transparent BG option), Pop Out / Dock Left, and Open Folder
+    $("btnMsSnapshot")?.addEventListener("click", async () => {
+      const transparent = Boolean($("msSnapTransparent")?.checked);
+      const res = await apiCall("mysekai_snapshot", transparent);
+      if (res && res.ok) {
+        setProgress(100, `Saved PNG -> output/${res.filename}`);
+        S.refreshRenders?.(true);
+      } else {
+        setProgress(0, `Snapshot failed: ${(res && res.error) || "unknown"}`);
+      }
+    });
+
+    $("btnMsDockToggle")?.addEventListener("click", async () => {
+      ms.docked = !ms.docked;
+      $("btnMsDockToggle").textContent = ms.docked ? "Pop Out" : "Dock Left";
+      const statusEl = $("msViewportStatus");
+      if (statusEl) {
+        statusEl.textContent = ms.docked
+          ? "MySEKAI 3D Viewport active — drag to orbit, right-drag to pan, scroll to zoom."
+          : "3D Viewport popped out in a separate resizable window — click 'Dock Left' to snap it back.";
+      }
+      await syncViewportVisibility(false);
+    });
+
+    $("btnMsOpenOut")?.addEventListener("click", async () => {
+      await apiCall("open_output_folder");
+    });
 
     // Camera presets
     for (const btn of document.querySelectorAll("#msCameraPresetGroup .seg")) {

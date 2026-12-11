@@ -215,8 +215,8 @@ public partial class MysekaiViewer
         {
             if (rend == null) continue;
             string goName = rend.gameObject.name.ToLowerInvariant();
-            // Hide baked planar drop-shadow quads / collision markers that rely on custom mobile shadow shader
-            if (goName.Contains("shadow") || goName.Contains("collider") || goName.Contains("grid"))
+            // Hide baked planar drop-shadow quads, floor-cutout stencil masks, and collision/grid markers
+            if (goName.Contains("shadow") || goName.Contains("collider") || goName.Contains("grid") || goName.Contains("stencil"))
             {
                 rend.enabled = false;
                 continue;
@@ -235,7 +235,7 @@ public partial class MysekaiViewer
                     continue;
                 }
                 string mn = (orig.name ?? "").ToLowerInvariant();
-                if (mn.Contains("_shadow"))
+                if (mn.Contains("_shadow") || mn.Contains("_stencil"))
                 {
                     disableRenderer = true;
                     break;

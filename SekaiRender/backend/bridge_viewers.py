@@ -96,16 +96,25 @@ class BridgeViewersMixin:
     def mysekai_backdrop(self, backdrop: str) -> dict[str, Any]:
         return self.mysekai_viewer.set_backdrop(str(backdrop or "light"))
 
-    def mysekai_sync_bounds(self, rect: dict[str, Any] | None, visible: bool) -> dict[str, Any]:
+    def mysekai_sync_bounds(
+        self,
+        rect: dict[str, Any] | None,
+        visible: bool,
+        docked: bool | None = None,
+    ) -> dict[str, Any]:
         if rect and isinstance(rect, dict):
             return self.mysekai_viewer.set_viewport_bounds(
                 int(rect.get("x", 0)),
                 int(rect.get("y", 0)),
                 int(rect.get("width", 640)),
                 int(rect.get("height", 720)),
-                bool(visible),
+                visible=bool(visible),
+                docked=docked,
             )
-        return self.mysekai_viewer.set_viewport_bounds(0, 0, 640, 720, bool(visible))
+        return self.mysekai_viewer.set_viewport_bounds(0, 0, 640, 720, visible=bool(visible), docked=docked)
+
+    def mysekai_snapshot(self, transparent: bool = False) -> dict[str, Any]:
+        return self.mysekai_viewer.take_snapshot(transparent=bool(transparent))
 
     def mysekai_replay(self) -> dict[str, Any]:
         return self.mysekai_viewer.replay()

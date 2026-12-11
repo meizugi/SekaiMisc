@@ -13,7 +13,7 @@ import urllib.request
 from typing import Any, Callable
 
 from .bundle_retarget import WIN64_BUNDLES_DIR, ensure_win64_bundles
-from .config import BUNDLES_DIR, DATA_DIR, ensure_dirs, find_standalone_player
+from .config import BUNDLES_DIR, DATA_DIR, OUTPUT_DIR, ensure_dirs, find_standalone_player
 from .win32_dock import (
     GWL_EXSTYLE as _GWL_EXSTYLE,
     GWL_STYLE as _GWL_STYLE,
@@ -31,6 +31,7 @@ from .win32_dock import (
     WS_EX_TOOLWINDOW as _WS_EX_TOOLWINDOW,
     WS_MAXIMIZEBOX as _WS_MAXIMIZEBOX,
     WS_MINIMIZEBOX as _WS_MINIMIZEBOX,
+    WS_OVERLAPPEDWINDOW as _WS_OVERLAPPEDWINDOW,
     WS_POPUP as _WS_POPUP,
     WS_SYSMENU as _WS_SYSMENU,
     WS_THICKFRAME as _WS_THICKFRAME,
@@ -58,12 +59,15 @@ class MysekaiViewerController:
         self._unity_hwnd: int = 0
         self._window_ref: Any = None
         self._visible: bool = False
+        self._docked: bool = True
+        self._applied_docked: bool | None = None
         self._last_rect: tuple[int, int, int, int] = (0, 0, 640, 720)
         self._last_parent_origin: tuple[int, int] | None = None
         self._sync_stop = threading.Event()
         self._sync_thread: threading.Thread | None = None
         self._shared_ready: bool = False
         self._active_unit_id: int = 0
+        self._last_char_label: str = "chibi"
 
     def attach_window(self, window: Any) -> None:
         self._window_ref = window
@@ -139,6 +143,8 @@ class MysekaiViewerController:
                 return {"ok": False, "error": err}
             self._shared_ready = True
             self._active_unit_id = unit_id
+            safe_slug = "".join(c if c.isalnum() else "_" for c in str(ch.get("shortName") or f"u{unit_id}")).strip("_").lower()
+            self._last_char_label = safe_slug or f"u{unit_id}"
 
             # Ensure motion catalog rescans character_motion now that it's downloaded
             if (BUNDLES_DIR / "mysekai/character_motion").is_file():
@@ -186,7 +192,7 @@ class MysekaiViewerController:
             env = os.environ.copy()
             env["SEKAI_MV_CONFIG"] = str(MYSEKAI_CONFIG_PATH.resolve())
 
-            can_dock = os.name == "nt" and _get_pywebview_hwnd(self._window_ref) != 0
+            can_dock = os.name == "nt" and self._docked and _get_pywebview_hwnd(self._window_ref) != 0
             cmd = [
                 str(player_exe),
                 "-force-glcore",
@@ -363,13 +369,43 @@ class MysekaiViewerController:
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
 
-    def set_viewport_bounds(self, x: int, y: int, width: int, height: int, visible: bool = True) -> dict[str, Any]:
+    def take_snapshot(self, transparent: bool = False) -> dict[str, Any]:
+        """Save a 1920x1080 PNG snapshot of the live MySEKAI 3D viewport to output/."""
+        with self._lock:
+            if not self.is_running():
+                return {"ok": False, "error": "MySEKAI viewport is not running."}
+            ensure_dirs()
+            tag = "_transparent" if transparent else ""
+            out_path = OUTPUT_DIR / f"mysekai_{self._last_char_label}_{int(time.time())}{tag}.png"
+            try:
+                res = self._http_call(
+                    "/screenshot",
+                    {"outputPath": str(out_path.resolve()), "width": 1920, "height": 1080, "transparent": bool(transparent)},
+                    timeout=15.0,
+                )
+                if res.get("ok") and out_path.is_file():
+                    return {"ok": True, "outputPath": str(out_path.resolve()), "filename": out_path.name}
+                return {"ok": False, "error": res.get("error", "snapshot failed")}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+    def set_viewport_bounds(
+        self,
+        x: int,
+        y: int,
+        width: int,
+        height: int,
+        visible: bool = True,
+        docked: bool | None = None,
+    ) -> dict[str, Any]:
         with self._lock:
             self._last_rect = (int(x), int(y), max(120, int(width)), max(120, int(height)))
             self._visible = bool(visible)
+            if docked is not None:
+                self._docked = bool(docked)
             if self.is_running() and os.name == "nt":
                 self._apply_dock_geometry_unlocked()
-            return {"ok": True}
+            return {"ok": True, "docked": self._docked, "visible": self._visible, "running": self.is_running()}
 
     def _apply_dock_geometry_unlocked(self) -> None:
         if os.name != "nt" or _USER32 is None or not self.is_running():
@@ -380,7 +416,42 @@ class MysekaiViewerController:
         if not hwnd:
             return
         parent_hwnd = _get_pywebview_hwnd(self._window_ref)
-        if not parent_hwnd or not _USER32.IsWindow(parent_hwnd):
+        want_dock = bool(self._docked and parent_hwnd != 0 and _USER32.IsWindow(parent_hwnd))
+        mode_changed = (self._applied_docked is None) or (self._applied_docked != want_dock)
+
+        if not want_dock:
+            if mode_changed:
+                cur_rc = wt.RECT()
+                has_rc = bool(_USER32.GetWindowRect(hwnd, ctypes.byref(cur_rc)))
+                pop_x = max(40, int(cur_rc.left) + 48) if has_rc else 120
+                pop_y = max(40, int(cur_rc.top) + 32) if has_rc else 80
+                pop_w = max(760, int(cur_rc.right - cur_rc.left)) if has_rc else 820
+                pop_h = max(780, int(cur_rc.bottom - cur_rc.top)) if has_rc else 840
+
+                _USER32.ShowWindow(hwnd, _SW_HIDE)
+                style = _USER32.GetWindowLongPtrW(hwnd, _GWL_STYLE)
+                new_style = (style & ~_WS_POPUP) | _WS_OVERLAPPEDWINDOW
+                _USER32.SetWindowLongPtrW(hwnd, _GWL_STYLE, new_style)
+                ex = _USER32.GetWindowLongPtrW(hwnd, _GWL_EXSTYLE)
+                _USER32.SetWindowLongPtrW(hwnd, _GWL_EXSTYLE, (ex & ~_WS_EX_TOOLWINDOW) | _WS_EX_APPWINDOW)
+                _USER32.SetWindowLongPtrW(hwnd, _GWLP_HWNDPARENT, 0)
+                _USER32.SetWindowTextW(hwnd, "SekaiRender — MySEKAI Chibi Viewer")
+                self._applied_docked = False
+                if self._visible:
+                    _USER32.SetWindowPos(
+                        hwnd,
+                        _HWND_TOP,
+                        pop_x,
+                        pop_y,
+                        pop_w,
+                        pop_h,
+                        _SWP_FRAMECHANGED | _SWP_SHOWWINDOW,
+                    )
+                    _USER32.ShowWindow(hwnd, _SW_SHOW)
+            elif not self._visible:
+                _USER32.ShowWindow(hwnd, _SW_HIDE)
+            else:
+                _USER32.ShowWindow(hwnd, _SW_SHOW)
             return
 
         if not self._visible or _USER32.IsIconic(parent_hwnd):
@@ -396,6 +467,7 @@ class MysekaiViewerController:
         if new_ex != ex:
             _USER32.SetWindowLongPtrW(hwnd, _GWL_EXSTYLE, new_ex)
         _USER32.SetWindowLongPtrW(hwnd, _GWLP_HWNDPARENT, parent_hwnd)
+        self._applied_docked = True
 
         self._last_parent_origin = get_client_origin(parent_hwnd)
         cx, cy, cw, ch = self._last_rect
@@ -415,7 +487,7 @@ class MysekaiViewerController:
             stop_event=self._sync_stop,
             is_running=self.is_running,
             get_window_ref=lambda: self._window_ref,
-            is_docked=lambda: True,
+            is_docked=lambda: self._docked,
             get_last_origin=lambda: self._last_parent_origin,
             on_reposition=self._apply_dock_geometry_unlocked,
             on_parent_closed=self._terminate_unlocked,
@@ -439,6 +511,7 @@ class MysekaiViewerController:
             self._proc = None
         self._unity_hwnd = 0
         self._ipc_port = 0
+        self._applied_docked = None
 
     def stop(self) -> dict[str, Any]:
         with self._lock:
