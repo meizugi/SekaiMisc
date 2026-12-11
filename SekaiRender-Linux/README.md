@@ -1,6 +1,7 @@
 # SekaiRender for Linux (x86_64)
 
 > **Experimental Build:** Linux support is currently experimental and needs testers. It will not be maintained frequently, and the GitHub Releases page will primarily only publish Windows updates.
+> **Latest Experimental Linux Release:** [SekaiRender `v1.5.6` for Linux (x86_64 `.tar.gz` & `.AppImage`)](https://github.com/meizugi/SekaiMisc/releases/tag/v1.5.6)
 
 Thin Linux launcher, packager, and CI workflow for **SekaiRender**. All application source code (`app.py`, `backend/`, `ui/`, `unity/`) lives in [`../SekaiRender`](../SekaiRender) with zero duplicated code.
 
@@ -10,7 +11,7 @@ Tested target baseline: **`glibc >= 2.35`** (compatible with **Linux Mint 21/22*
 
 ## Quick Start (Prebuilt Release Archive)
 
-1. Download **`SekaiRender-Linux-x86_64-<ver>.tar.gz`** (or **`.AppImage`**) from [GitHub Releases](https://github.com/meizugi/SekaiMisc/releases).
+1. Download **`SekaiRender-Linux-x86_64-1.5.6.tar.gz`** (or **`SekaiRender-x86_64-1.5.6.AppImage`**) from the [latest Linux release (`v1.5.6`)](https://github.com/meizugi/SekaiMisc/releases/tag/v1.5.6) (or check [all GitHub Releases](https://github.com/meizugi/SekaiMisc/releases)).
 2. Install system WebView & OpenGL libraries (once):
    - **Linux Mint / Ubuntu / Debian:**
      ```bash
