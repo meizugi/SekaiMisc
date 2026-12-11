@@ -212,6 +212,8 @@ public partial class MysekaiViewer : MonoBehaviour
         public int lastEyeCueIdx = -1;
         public int lastMouthCueIdx = -1;
         public string boundTrackName;
+        public Vector3 anchorPos;
+        public Quaternion anchorRot = Quaternion.identity;
     }
 
     // Active interactive furniture state (auto-spawned on fixture click, auto-despawned when done or switching back)
@@ -222,11 +224,14 @@ public partial class MysekaiViewer : MonoBehaviour
     private readonly List<CompanionActor> _companions = new List<CompanionActor>();
     private readonly List<string> _companionBundleKeys = new List<string>();
     private bool _fixtureActive;
+    private bool _fixtureFinished;
     private bool _fixtureHasChibiTrack;
     private bool _fixtureLooping;
     private double _fixtureDuration;
     private float _fixtureHoldTimer;
     private float _fixtureAnchorRadius = 0.65f;
+    private Vector3 _primaryAnchorPos;
+    private Quaternion _primaryAnchorRot = Quaternion.identity;
     private readonly List<EyeCue> _fixtureEyeCues = new List<EyeCue>();
     private readonly List<MouthCue> _fixtureMouthCues = new List<MouthCue>();
     private int _lastEyeCueIdx = -1;

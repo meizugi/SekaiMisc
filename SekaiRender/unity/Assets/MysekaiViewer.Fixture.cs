@@ -287,6 +287,16 @@ public partial class MysekaiViewer
                 }
 
                 actorRoot.transform.SetPositionAndRotation(anchorPos, anchorRot);
+                if (ai == 0)
+                {
+                    _primaryAnchorPos = anchorPos;
+                    _primaryAnchorRot = anchorRot;
+                }
+                else
+                {
+                    _companions[ai - 1].anchorPos = anchorPos;
+                    _companions[ai - 1].anchorRot = anchorRot;
+                }
                 if (animTrack != null)
                 {
                     animTrack.trackOffset = TrackOffset.ApplyTransformOffsets;
@@ -312,6 +322,7 @@ public partial class MysekaiViewer
             _fixtureHoldTimer = 0f;
             _fixtureHasChibiTrack = boundChibiTracks > 0;
             _fixtureActive = true;
+            _fixtureFinished = false;
 
             _fixtureDirector.time = 0.0;
             _fixtureDirector.Play();
@@ -566,16 +577,25 @@ public partial class MysekaiViewer
     {
         if (_fixtureActive && _fixtureDirector != null)
         {
+            _fixtureFinished = false;
             _fixtureHoldTimer = 0f;
             _lastEyeCueIdx = -1;
             _lastMouthCueIdx = -1;
+            if (_chibiAnimator != null) _chibiAnimator.applyRootMotion = true;
+            if (_chibiRoot != null) _chibiRoot.transform.SetPositionAndRotation(_primaryAnchorPos, _primaryAnchorRot);
             for (int i = 0; i < _companions.Count; i++)
             {
-                _companions[i].lastEyeCueIdx = -1;
-                _companions[i].lastMouthCueIdx = -1;
+                var c = _companions[i];
+                c.lastEyeCueIdx = -1;
+                c.lastMouthCueIdx = -1;
+                if (c.animator != null) c.animator.applyRootMotion = true;
+                if (c.root != null) c.root.transform.SetPositionAndRotation(c.anchorPos, c.anchorRot);
             }
+            _fixtureDirector.timeUpdateMode = DirectorUpdateMode.GameTime;
             _fixtureDirector.time = 0.0;
             _fixtureDirector.Play();
+            if (_fixtureDirector.playableGraph.IsValid() && _fixtureDirector.playableGraph.GetRootPlayableCount() > 0)
+                _fixtureDirector.playableGraph.GetRootPlayable(0).SetSpeed(1.0);
             _fixtureDirector.Evaluate();
             UpdateFixtureFacialCues(0.0);
             ResetAllChibiCloth();
@@ -1200,8 +1220,10 @@ public partial class MysekaiViewer
     private void UpdateFixturePlayback(float dt)
     {
         if (!_fixtureActive || _fixtureDirector == null) return;
+        if (_fixtureFinished) return;
 
-        if (_fixtureDirector.time >= _fixtureDuration - 0.02)
+        double holdTime = Math.Max(0.0, _fixtureDuration - 0.12);
+        if (_fixtureDirector.time >= holdTime)
         {
             if (_fixtureLooping)
             {
@@ -1217,8 +1239,14 @@ public partial class MysekaiViewer
                 UpdateFixtureFacialCues(0.0);
                 return;
             }
-            _fixtureDirector.time = _fixtureDuration;
-            _fixtureDirector.Evaluate();
+            // Switch to Manual update mode strictly BEFORE clip.end so PlayableDirector stops
+            // advancing .time and never crosses clip.end into the un-animated bind pose (Hips.y = 0).
+            _fixtureFinished = true;
+            _fixtureDirector.timeUpdateMode = DirectorUpdateMode.Manual;
+            if (_fixtureDirector.playableGraph.IsValid() && _fixtureDirector.playableGraph.GetRootPlayableCount() > 0)
+                _fixtureDirector.playableGraph.GetRootPlayable(0).SetSpeed(0.0);
+            UpdateFixtureFacialCues(_fixtureDirector.time);
+            return;
         }
         UpdateFixtureFacialCues(_fixtureDirector.time);
     }
@@ -1227,6 +1255,7 @@ public partial class MysekaiViewer
     {
         bool hadFixture = _fixtureRoot != null || _fixtureActive || _companions.Count > 0;
         _fixtureActive = false;
+        _fixtureFinished = false;
         _fixtureHasChibiTrack = false;
         _fixtureHoldTimer = 0f;
         _fixtureEyeCues.Clear();

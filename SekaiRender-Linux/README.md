@@ -1,5 +1,7 @@
 # SekaiRender for Linux (x86_64)
 
+> **Experimental Build:** Linux support is currently experimental and needs testers. It will not be maintained frequently, and the GitHub Releases page will primarily only publish Windows updates.
+
 Thin Linux launcher, packager, and CI workflow for **SekaiRender**. All application source code (`app.py`, `backend/`, `ui/`, `unity/`) lives in [`../SekaiRender`](../SekaiRender) with zero duplicated code.
 
 Tested target baseline: **`glibc >= 2.35`** (compatible with **Linux Mint 21/22**, Ubuntu 22.04/24.04+, Debian 12+, Fedora, Arch, and SteamOS; supports both **X11** and **Wayland**).
