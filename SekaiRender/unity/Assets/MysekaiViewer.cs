@@ -76,6 +76,7 @@ public partial class MysekaiViewer : MonoBehaviour
         public string[] depBundles;
         public CompanionSpec[] companions;
         public int desiredSlots = 1;
+        public string surface; // "ground" (default), "low" (0.22m), "table" (0.35m)
         public bool loop;
     }
 
@@ -215,6 +216,7 @@ public partial class MysekaiViewer : MonoBehaviour
 
     // Active interactive furniture state (auto-spawned on fixture click, auto-despawned when done or switching back)
     private GameObject _fixtureRoot;
+    private GameObject _fixturePedestal;
     private PlayableDirector _fixtureDirector;
     private readonly List<string> _fixtureBundleKeys = new List<string>();
     private readonly List<CompanionActor> _companions = new List<CompanionActor>();
@@ -592,13 +594,15 @@ public partial class MysekaiViewer : MonoBehaviour
 
     private static void DisableProblematicChibiComponents(GameObject root)
     {
-        // Disable stubbed MagicaCloth or runtime MySEKAI NPC controllers so they never spam errors or fight Playables
+        // Disable stubbed runtime MySEKAI NPC controllers so they never spam errors or fight Playables.
+        // Keep real MagicaCloth v1.12.13 components (MagicaBoneCloth, MagicaBoneSpring, colliders) enabled!
         foreach (var mb in root.GetComponentsInChildren<MonoBehaviour>(true))
         {
             if (mb == null) continue;
             string tn = mb.GetType().FullName ?? mb.GetType().Name;
-            if (tn.IndexOf("Magica", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                tn.IndexOf("Mysekai", StringComparison.OrdinalIgnoreCase) >= 0 ||
+            if (tn.StartsWith("MagicaCloth.", StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (tn.IndexOf("Mysekai", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 tn.IndexOf("NPCAvatar", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 tn.IndexOf("Shadow", StringComparison.OrdinalIgnoreCase) >= 0)
             {
@@ -625,6 +629,7 @@ public partial class MysekaiViewer : MonoBehaviour
             _chibiRoot.transform.localPosition = Vector3.zero;
             _chibiRoot.transform.localRotation = Quaternion.identity;
         }
+        ResetAllChibiCloth();
 
         string eyeP = string.IsNullOrEmpty(cmd.eyePreset) ? "normal" : cmd.eyePreset;
         string mouthP = string.IsNullOrEmpty(cmd.mouthPreset) ? "normal01" : cmd.mouthPreset;

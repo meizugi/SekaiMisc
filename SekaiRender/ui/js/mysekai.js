@@ -26,6 +26,7 @@
     activeFixtureLabel: "",
     activeFixtureItem: null,
     partnerUnits: [], // Companion unitIds (length = maxSlots - 1, 0 = empty/solo)
+    fixtureSurface: "ground", // "ground" (0m), "low" (0.22m), "table" (0.35m)
     backdrop: "light",
     cameraPreset: "front",
     autoRotate: false,
@@ -378,7 +379,8 @@
     if (!bar) return;
     const item = ms.activeFixtureItem;
     const maxSlots = item ? Number(item.maxSlots || 1) : 1;
-    if (!item || maxSlots < 2 || ms.tab !== "furniture") {
+    const hasSurface = !!(item && item.hasSurfaceVariants);
+    if (!item || (maxSlots < 2 && !hasSurface) || ms.tab !== "furniture") {
       bar.classList.add("hidden");
       bar.innerHTML = "";
       return;
@@ -386,6 +388,37 @@
 
     bar.classList.remove("hidden");
     bar.innerHTML = "";
+
+    if (hasSurface) {
+      const surfRow = document.createElement("div");
+      surfRow.className = "ms-surface-row";
+      const lbl = document.createElement("span");
+      lbl.className = "ms-surface-label";
+      lbl.textContent = "PLACEMENT";
+      surfRow.appendChild(lbl);
+
+      const opts = [
+        { key: "ground", label: "Ground" },
+        { key: "low", label: "Low Table" },
+        { key: "table", label: "Table" },
+      ];
+      for (const opt of opts) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "btn btn-xs " + (ms.fixtureSurface === opt.key ? "btn-primary" : "btn-ghost");
+        btn.textContent = opt.label;
+        btn.addEventListener("click", () => {
+          if (ms.fixtureSurface === opt.key) return;
+          ms.fixtureSurface = opt.key;
+          renderPartnerBar();
+          playFurnitureInteraction(item, true);
+        });
+        surfRow.appendChild(btn);
+      }
+      bar.appendChild(surfRow);
+    }
+
+    if (maxSlots < 2) return;
 
     const head = document.createElement("div");
     head.className = "ms-partner-head";
@@ -557,9 +590,13 @@
   }
 
   async function playFurnitureInteraction(item, keepPartners = false) {
+    const prevAsset = ms.activeFixtureItem ? ms.activeFixtureItem.fixtureAsset : "";
     ms.activeActionId = item.id;
     ms.activeFixtureLabel = item.label || item.fixtureName;
     ms.activeFixtureItem = item;
+    if (!keepPartners || prevAsset !== item.fixtureAsset) {
+      ms.fixtureSurface = "ground";
+    }
     const maxSlots = Number(item.maxSlots || 1);
     if (maxSlots >= 2) {
       if (!keepPartners || ms.partnerUnits.length !== maxSlots - 1) {
@@ -585,6 +622,7 @@
       timelineBundle: item.timelineBundle,
       timelineName: item.timelineName || "",
       companionUnitIds,
+      surface: item.hasSurfaceVariants ? ms.fixtureSurface : "ground",
       loop: false,
     });
     if (!res || !res.ok) {

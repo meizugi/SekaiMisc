@@ -172,13 +172,16 @@ def check_app_update(timeout: float = 8.0) -> dict[str, Any]:
     manifest: dict[str, Any] = {}
     manifest_asset = by_name.get("update_manifest.json")
     if manifest_asset:
-        try:
-            manifest = _http_get_json(manifest_asset["browser_download_url"], timeout=timeout)
-        except Exception:
-            manifest = {}
+        for _attempt in range(2):
+            try:
+                manifest = _http_get_json(manifest_asset["browser_download_url"], timeout=max(timeout, 12.0))
+                break
+            except Exception:
+                manifest = {}
 
     local_player_hash = compute_local_player_hash()
     remote_player_hash = str(manifest.get("playerHash") or "").lower().strip()
+    player_hash_verified = bool(remote_player_hash and local_player_hash and remote_player_hash == local_player_hash)
     player_needs_update = bool(remote_player_hash and local_player_hash and remote_player_hash != local_player_hash)
 
     if ver_cmp == 0 and not player_needs_update:
@@ -229,7 +232,9 @@ def check_app_update(timeout: float = 8.0) -> dict[str, Any]:
     patch_size_bytes = 0
     block_error = ""
 
-    if patch_asset and not player_needs_update:
+    # Fail-closed: only select the fast app-only patch when local & remote playerHash are BOTH
+    # present and proven identical. If update_manifest.json failed to fetch, fall back safely to the installer.
+    if patch_asset and player_hash_verified:
         update_kind = "app_patch"
         download_url = str(patch_asset.get("browser_download_url") or "")
         asset_name = str(patch_asset.get("name") or "")

@@ -178,6 +178,28 @@ _MULTI_CHAR_FIXTURES: dict[str, tuple[int, tuple[int, ...]]] = {
     "mdl_ext0027_fixture_fountain1": (2, (30, 55)),
 }
 
+# Verified JP MySEKAI tabletop fixtures that ship three height-variant timelines
+# (-ground at y=0.00m, -low at y=0.22m, and normal table at y=0.35m).
+_TABLETOP_SURFACE_FIXTURE_ASSETS: frozenset[str] = frozenset({
+    "mdl_env0001_fixture_juice1",
+    "mdl_env0001_fixture_sandwichbox1",
+    "mdl_env0001_fixture_waterbottle1",
+    "mdl_env0004_fixture_tenkyugi1",
+    "mdl_ext0002_fixture_coffeemaker1",
+    "mdl_ext0002_fixture_toaster1",
+    "mdl_ext0003_fixture_hairdryer1",
+    "mdl_ext0006_fixture_manekineko1",
+    "mdl_ext0007_fixture_surprisebox1",
+    "mdl_ext0008_fixture_gameconsole1",
+    "mdl_ext0008_fixture_stuffeddog1medium",
+    "mdl_ext0009_fixture_makeupbox1",
+    "mdl_ext0009_fixture_perfume1",
+    "mdl_ext0010_fixture_teapot1",
+    "mdl_ext0018_fixture_succulents1",
+    "mdl_ext0022_fixture_fruitmilk1",
+    "mdl_ext0026_fixture_stuffedcat1medium",
+})
+
 
 def _cached_timeline_is_player_only(tl_bundle: str) -> bool:
     """If a non-official timeline bundle is already cached locally, verify it has at least one chibi clip/timeline."""
@@ -685,6 +707,7 @@ class MysekaiCatalog:
                 copy["maxSlots"] = 1
                 copy["defaultPartners"] = []
                 copy["defaultCast"] = []
+            copy["hasSurfaceVariants"] = it["fixtureAsset"] in _TABLETOP_SURFACE_FIXTURE_ASSETS
             furniture_items.append(copy)
         # Put this character's official furniture first even when Show All is enabled
         if show_all_furniture:

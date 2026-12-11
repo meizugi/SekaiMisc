@@ -321,6 +321,7 @@ class MysekaiViewerController:
                     "depBundles": dep_paths,
                     "companions": companions_payload,
                     "desiredSlots": 1 + len(companions_payload),
+                    "surface": str(req.get("surface") or "ground"),
                     "loop": bool(req.get("loop", False)),
                 }, timeout=25.0)
                 if on_progress:

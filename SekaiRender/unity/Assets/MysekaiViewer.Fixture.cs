@@ -81,7 +81,29 @@ public partial class MysekaiViewer
                 if (cs != null && cs.unitId > 0) requestedUnits.Add(cs.unitId);
         }
 
-        TimelineAsset chosen = LoadRequestedFixtureTimeline(tlAb, cmd.timelineName, _currentUnitId, _currentIsMale, desiredSlots, requestedUnits);
+        string requestedSurface = NormalizeSurfaceMode(cmd.surface);
+        bool hasHeightVariants = BundleHasHeightVariants(tlAb);
+        TimelineAsset chosen = LoadRequestedFixtureTimeline(
+            tlAb, cmd.timelineName, _currentUnitId, _currentIsMale, desiredSlots, requestedUnits,
+            requestedSurface, out string chosenAssetPath);
+
+        float fixtureElevY = 0f;
+        if (hasHeightVariants && chosen != null)
+        {
+            string cLower = (chosenAssetPath ?? "").ToLowerInvariant();
+            if (cLower.Contains("-ground"))
+                fixtureElevY = 0f;
+            else if (cLower.Contains("-low"))
+                fixtureElevY = 0.22f; // Measured Sega MySEKAI low table stackHeight (ext0001_table2 / env0001_table1)
+            else
+                fixtureElevY = 0.35f; // Measured Sega MySEKAI normal table stackHeight (ext0001_table1 / env0007_table1)
+        }
+
+        if (fixtureElevY > 0.001f)
+        {
+            _fixtureRoot.transform.localPosition = new Vector3(0f, fixtureElevY, 0f);
+            b = ComputeCombinedBounds(_fixtureRoot);
+        }
 
         // Some fixtures (e.g. mdl_mis0001_fixture_chair1, birthday cakes) ship AnimationClips (_S/_L/_E)
         // without a TimelineAsset. Synthesize a real TimelineAsset so they use the exact same
@@ -253,6 +275,8 @@ public partial class MysekaiViewer
                 else if (startLoc != null)
                 {
                     anchorPos = startLoc.position;
+                    // Tabletop fixtures are lifted by fixtureElevY, but chibis always stand on the floor (y = 0)
+                    if (fixtureElevY > 0.001f) anchorPos.y = 0f;
                     anchorRot = startLoc.rotation;
                 }
                 else
@@ -268,6 +292,16 @@ public partial class MysekaiViewer
                     animTrack.trackOffset = TrackOffset.ApplyTransformOffsets;
                     animTrack.position = anchorPos;
                     animTrack.rotation = anchorRot;
+                }
+            }
+
+            if (fixtureElevY > 0.001f)
+            {
+                _fixturePedestal = BuildStudioPedestal(b, fixtureElevY, primaryStartLoc);
+                if (_fixturePedestal != null)
+                {
+                    Bounds pedB = ComputeCombinedBounds(_fixturePedestal);
+                    if (pedB.size.sqrMagnitude > 0.001f) b.Encapsulate(pedB);
                 }
             }
 
@@ -304,36 +338,73 @@ public partial class MysekaiViewer
                 if (chibiBounds.size.sqrMagnitude > 0.001f)
                     frameBounds.Encapsulate(chibiBounds);
             }
-            else if (_companions.Count == 0 && primaryStartLoc != null && (b.size.y > 1.55f || Vector3.Distance(primaryStartLoc.position, b.center) > 1.15f))
-            {
-                Vector3 toCenter = b.center - primaryStartLoc.position;
-                toCenter.y = 0f;
-                faceYaw = toCenter.sqrMagnitude > 0.001f
-                    ? Mathf.Atan2(toCenter.x, toCenter.z) * Mathf.Rad2Deg
-                    : 0f;
-            }
             else
             {
                 double probeT = Math.Min(_fixtureDuration * 0.50, 3.6);
                 _fixtureDirector.time = probeT;
                 _fixtureDirector.Evaluate();
-                faceYaw = _companions.Count > 0 ? DetectGroupFacingYaw() : DetectChibiFacingYaw();
+
                 Bounds primaryB = ComputeCombinedBounds(_chibiRoot);
-                if (primaryB.size.sqrMagnitude > 0.001f) frameBounds.Encapsulate(primaryB);
+                Vector3 actorCenterSum = Vector3.zero;
+                int actorCenterCount = 0;
+                if (primaryB.size.sqrMagnitude > 0.001f)
+                {
+                    frameBounds.Encapsulate(primaryB);
+                    actorCenterSum += primaryB.center;
+                    actorCenterCount++;
+                }
                 for (int ci = 0; ci < _companions.Count; ci++)
                 {
                     if (_companions[ci]?.root == null) continue;
                     Bounds cb = ComputeCombinedBounds(_companions[ci].root);
-                    if (cb.size.sqrMagnitude > 0.001f) frameBounds.Encapsulate(cb);
+                    if (cb.size.sqrMagnitude > 0.001f)
+                    {
+                        frameBounds.Encapsulate(cb);
+                        actorCenterSum += cb.center;
+                        actorCenterCount++;
+                    }
                 }
+
+                if (_companions.Count == 0 && primaryStartLoc != null && (b.size.y > 1.55f || Vector3.Distance(primaryStartLoc.position, b.center) > 1.15f))
+                {
+                    Vector3 toCenter = b.center - primaryStartLoc.position;
+                    toCenter.y = 0f;
+                    faceYaw = toCenter.sqrMagnitude > 0.001f
+                        ? Mathf.Atan2(toCenter.x, toCenter.z) * Mathf.Rad2Deg
+                        : 0f;
+                }
+                else
+                {
+                    faceYaw = _companions.Count > 0 ? DetectGroupFacingYaw() : DetectChibiFacingYaw();
+                }
+
+                // Prevent tall/enclosed fixtures (mirrors, whiteboards, crane games, arcade cabinets, high-back couches)
+                // from placing the camera behind their solid back wall when the chibi faces into the fixture.
+                if (b.size.y >= 0.72f && actorCenterCount > 0)
+                {
+                    Vector3 avgActorPos = actorCenterSum / actorCenterCount;
+                    Vector3 actorSide = avgActorPos - b.center;
+                    actorSide.y = 0f;
+                    if (actorSide.magnitude >= 0.16f)
+                    {
+                        Vector3 camDir = Quaternion.Euler(0f, faceYaw, 0f) * Vector3.back;
+                        camDir.y = 0f;
+                        if (Vector3.Dot(camDir.normalized, actorSide.normalized) < -0.15f)
+                        {
+                            faceYaw = Mathf.Atan2(-actorSide.x, -actorSide.z) * Mathf.Rad2Deg;
+                        }
+                    }
+                }
+
                 _fixtureDirector.time = 0.0;
                 _fixtureDirector.Evaluate();
             }
 
+            ResetAllChibiCloth();
             bool snapCam = !string.IsNullOrEmpty(_cfg?.capturePath);
             FrameFixtureBounds(frameBounds, faceYaw, snapCam);
 
-            Debug.Log($"[MysekaiViewer] Playing fixture '{cmd.fixtureName}' timeline='{chosen.name}' dur={_fixtureDuration:F2}s actors={1 + _companions.Count} chibiTracks={boundChibiTracks} startLoc={(primaryStartLoc != null ? primaryStartLoc.name : "front_bounds")} faceYaw={faceYaw:F1}");
+            Debug.Log($"[MysekaiViewer] Playing fixture '{cmd.fixtureName}' timeline='{chosen.name}' surface='{requestedSurface}' elevY={fixtureElevY:F2} dur={_fixtureDuration:F2}s actors={1 + _companions.Count} chibiTracks={boundChibiTracks} startLoc={(primaryStartLoc != null ? primaryStartLoc.name : "front_bounds")} faceYaw={faceYaw:F1}");
         }
         else
         {
@@ -507,6 +578,7 @@ public partial class MysekaiViewer
             _fixtureDirector.Play();
             _fixtureDirector.Evaluate();
             UpdateFixtureFacialCues(0.0);
+            ResetAllChibiCloth();
             UpdateSkirtPhysics();
             Debug.Log("[MysekaiViewer] Replaying active furniture interaction from t=0.");
             return;
@@ -518,37 +590,171 @@ public partial class MysekaiViewer
         }
     }
 
-    private static TimelineAsset LoadRequestedFixtureTimeline(AssetBundle tlAb, string requestedName, int unitId, bool isMale, int desiredSlots, HashSet<int> requestedUnits)
+    private static string NormalizeSurfaceMode(string surface)
     {
+        string s = (surface ?? "").Trim().ToLowerInvariant();
+        if (s == "low" || s == "low_table" || s == "lowtable") return "low";
+        if (s == "table" || s == "high" || s == "normal") return "table";
+        return "ground";
+    }
+
+    private static bool BundleHasHeightVariants(AssetBundle tlAb)
+    {
+        if (tlAb == null) return false;
+        foreach (string ap in tlAb.GetAllAssetNames())
+        {
+            if (string.IsNullOrEmpty(ap) || !ap.EndsWith(".playable", StringComparison.OrdinalIgnoreCase)) continue;
+            string al = ap.ToLowerInvariant();
+            if (al.Contains("-ground") || al.Contains("-low"))
+                return true;
+        }
+        return false;
+    }
+
+    private static string RewriteTimelineNameForSurface(string reqLower, string surfaceMode)
+    {
+        if (string.IsNullOrEmpty(reqLower)) return reqLower;
+        string cleaned = reqLower.Replace("-ground", "").Replace("-low", "");
+        if (surfaceMode == "table") return cleaned;
+        string tag = surfaceMode == "low" ? "-low" : "-ground";
+        int idx = cleaned.IndexOf("_fixture_", StringComparison.Ordinal);
+        if (idx >= 0)
+        {
+            int afterFixture = cleaned.IndexOf('_', idx + "_fixture_".Length);
+            if (afterFixture > 0)
+                return cleaned.Substring(0, afterFixture) + tag + cleaned.Substring(afterFixture);
+        }
+        int lastUs = cleaned.LastIndexOf('_');
+        return lastUs > 0 ? cleaned.Substring(0, lastUs) + tag + cleaned.Substring(lastUs) : cleaned + tag;
+    }
+
+    private GameObject BuildStudioPedestal(Bounds fixtureBounds, float topY, Transform primaryStartLoc)
+    {
+        var ped = new GameObject("StudioTablePedestal");
+        ped.transform.SetParent(_stageRoot, false);
+
+        float cx = fixtureBounds.center.x;
+        float cz = fixtureBounds.center.z;
+        float halfX = Mathf.Clamp(fixtureBounds.extents.x + 0.14f, 0.22f, 0.56f);
+        float halfZ = Mathf.Clamp(fixtureBounds.extents.z + 0.14f, 0.20f, 0.44f);
+
+        // Keep front edge clear of chibi standing position so legs never clip into the studio table
+        if (primaryStartLoc != null)
+        {
+            float dz = Mathf.Abs(primaryStartLoc.position.z - cz);
+            if (dz > 0.16f)
+                halfZ = Mathf.Min(halfZ, Mathf.Max(0.14f, dz - 0.12f));
+        }
+
+        float topThick = 0.036f;
+        float width = halfX * 2f;
+        float depth = halfZ * 2f;
+
+        Shader sh = FindDesktopShader("Universal Render Pipeline/Simple Lit", "Universal Render Pipeline/Unlit", "Sprites/Default");
+        Color topCol = new Color(0.93f, 0.87f, 0.78f, 1f);
+        Color legCol = new Color(0.76f, 0.65f, 0.52f, 1f);
+        Material topMat = new Material(sh);
+        if (topMat.HasProperty("_BaseMap")) topMat.SetTexture("_BaseMap", Texture2D.whiteTexture);
+        if (topMat.HasProperty("_MainTex")) topMat.SetTexture("_MainTex", Texture2D.whiteTexture);
+        if (topMat.HasProperty("_BaseColor")) topMat.SetColor("_BaseColor", topCol);
+        if (topMat.HasProperty("_Color")) topMat.SetColor("_Color", topCol);
+        if (topMat.HasProperty("_Smoothness")) topMat.SetFloat("_Smoothness", 0.12f);
+        Material legMat = new Material(sh);
+        if (legMat.HasProperty("_BaseMap")) legMat.SetTexture("_BaseMap", Texture2D.whiteTexture);
+        if (legMat.HasProperty("_MainTex")) legMat.SetTexture("_MainTex", Texture2D.whiteTexture);
+        if (legMat.HasProperty("_BaseColor")) legMat.SetColor("_BaseColor", legCol);
+        if (legMat.HasProperty("_Color")) legMat.SetColor("_Color", legCol);
+        if (legMat.HasProperty("_Smoothness")) legMat.SetFloat("_Smoothness", 0.12f);
+
+        GameObject top = GameObject.CreatePrimitive(PrimitiveType.Cube);
+        top.name = "TableTop";
+        Destroy(top.GetComponent<Collider>());
+        top.transform.SetParent(ped.transform, false);
+        top.transform.localPosition = new Vector3(cx, topY - topThick * 0.5f, cz);
+        top.transform.localScale = new Vector3(width, topThick, depth);
+        var topRend = top.GetComponent<Renderer>();
+        if (topRend != null)
+        {
+            topRend.sharedMaterial = topMat;
+            topRend.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            topRend.receiveShadows = false;
+        }
+
+        float legH = Mathf.Max(0.02f, topY - topThick);
+        float legInsetX = Mathf.Max(0.04f, halfX - 0.045f);
+        float legInsetZ = Mathf.Max(0.04f, halfZ - 0.045f);
+        Vector2[] corners =
+        {
+            new Vector2(-legInsetX, -legInsetZ),
+            new Vector2( legInsetX, -legInsetZ),
+            new Vector2(-legInsetX,  legInsetZ),
+            new Vector2( legInsetX,  legInsetZ),
+        };
+        for (int i = 0; i < corners.Length; i++)
+        {
+            GameObject leg = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            leg.name = $"TableLeg_{i}";
+            Destroy(leg.GetComponent<Collider>());
+            leg.transform.SetParent(ped.transform, false);
+            leg.transform.localPosition = new Vector3(cx + corners[i].x, legH * 0.5f, cz + corners[i].y);
+            leg.transform.localScale = new Vector3(0.032f, legH, 0.032f);
+            var lr = leg.GetComponent<Renderer>();
+            if (lr != null)
+            {
+                lr.sharedMaterial = legMat;
+                lr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                lr.receiveShadows = false;
+            }
+        }
+        return ped;
+    }
+
+    private static TimelineAsset LoadRequestedFixtureTimeline(
+        AssetBundle tlAb, string requestedName, int unitId, bool isMale, int desiredSlots,
+        HashSet<int> requestedUnits, string surfaceMode, out string selectedPath)
+    {
+        selectedPath = "";
         if (tlAb == null) return null;
 
         string[] assetPaths = tlAb.GetAllAssetNames();
         var playablePaths = new List<string>();
+        bool hasHeightVariants = false;
         foreach (string ap in assetPaths)
         {
             if (!string.IsNullOrEmpty(ap) && ap.EndsWith(".playable", StringComparison.OrdinalIgnoreCase))
+            {
                 playablePaths.Add(ap);
+                string al = ap.ToLowerInvariant();
+                if (al.Contains("-ground") || al.Contains("-low"))
+                    hasHeightVariants = true;
+            }
         }
 
-        // 1. Exact AssetBundle path match for requested timelineName (only if it satisfies desiredSlots)
+        // 1. Exact AssetBundle path match for requested timelineName (rewritten to requested surface when height variants exist)
         if (!string.IsNullOrEmpty(requestedName))
         {
             string reqLower = requestedName.Trim().ToLowerInvariant();
-            string suffix = "/" + reqLower + ".playable";
-            string folderToken = "/" + reqLower + "/";
-            foreach (string ap in playablePaths)
+            string effectiveReq = hasHeightVariants ? RewriteTimelineNameForSurface(reqLower, surfaceMode) : reqLower;
+            string[] candidates = effectiveReq != reqLower ? new[] { effectiveReq, reqLower } : new[] { reqLower };
+            foreach (string cand in candidates)
             {
-                string al = ap.ToLowerInvariant();
-                if (al.EndsWith(suffix, StringComparison.Ordinal) || al.Contains(folderToken))
+                string suffix = "/" + cand + ".playable";
+                string folderToken = "/" + cand + "/";
+                foreach (string ap in playablePaths)
                 {
-                    var exact = tlAb.LoadAsset<TimelineAsset>(ap);
-                    if (exact != null)
+                    string al = ap.ToLowerInvariant();
+                    if (al.EndsWith(suffix, StringComparison.Ordinal) || al.Contains(folderToken))
                     {
-                        int exactCharTracks = CountRealCharAnimationTracks(exact);
-                        if (desiredSlots <= 1 || exactCharTracks >= desiredSlots)
+                        var exact = tlAb.LoadAsset<TimelineAsset>(ap);
+                        if (exact != null)
                         {
-                            Debug.Log($"[MysekaiViewer] Matched requested timeline by asset path ({exactCharTracks} slot(s)): {ap}");
-                            return exact;
+                            int exactCharTracks = CountRealCharAnimationTracks(exact);
+                            if (desiredSlots <= 1 || exactCharTracks >= desiredSlots)
+                            {
+                                selectedPath = ap;
+                                Debug.Log($"[MysekaiViewer] Matched requested timeline by asset path ({exactCharTracks} slot(s), surface={surfaceMode}): {ap}");
+                                return exact;
+                            }
                         }
                     }
                 }
@@ -628,6 +834,17 @@ public partial class MysekaiViewer
                 else if (al.Contains(otherGenderTag) || al.EndsWith(otherGenderEnd, StringComparison.Ordinal)) score -= 35;
             }
 
+            if (hasHeightVariants)
+            {
+                bool isGround = al.Contains("-ground");
+                bool isLow = al.Contains("-low");
+                bool isTable = !isGround && !isLow;
+                bool surfaceMatch = (surfaceMode == "ground" && isGround)
+                                 || (surfaceMode == "low" && isLow)
+                                 || (surfaceMode == "table" && isTable);
+                score += surfaceMatch ? 650 : -650;
+            }
+
             if (al.Contains("_ex01") || al.Contains("_all") || al.Contains("_000_f")) score += 20;
             if (al.Contains("wait_loop") || al.Contains("idle_loop") || tl.name.IndexOf("loop", StringComparison.OrdinalIgnoreCase) >= 0) score += 15;
             if (al.Contains("initialize") || tl.name.IndexOf("initialize", StringComparison.OrdinalIgnoreCase) >= 0) score -= 250;
@@ -643,7 +860,8 @@ public partial class MysekaiViewer
 
         if (best != null)
         {
-            Debug.Log($"[MysekaiViewer] Selected best timeline (desiredSlots={desiredSlots}, score={bestScore}): {bestPath}");
+            selectedPath = bestPath;
+            Debug.Log($"[MysekaiViewer] Selected best timeline (desiredSlots={desiredSlots}, surface={surfaceMode}, score={bestScore}): {bestPath}");
             return best;
         }
 
@@ -1035,6 +1253,11 @@ public partial class MysekaiViewer
         }
         _companions.Clear();
 
+        if (_fixturePedestal != null)
+        {
+            Destroy(_fixturePedestal);
+            _fixturePedestal = null;
+        }
         if (_fixtureRoot != null)
         {
             Destroy(_fixtureRoot);

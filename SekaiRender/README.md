@@ -1,92 +1,67 @@
-# SekaiRender (`v1.4.1`)
+# SekaiRender (`v1.5.5`)
 
-Standalone Windows desktop application (`SekaiRender.exe`) for offline **Project SEKAI: Colorful Stage! (JP)** rendering, story reading, 3D wardrobe inspection, and free-roam Virtual Live playback — running natively on Unity 2022.3 LTS (`OpenGLCore 4.5`) with zero Unity Editor required for end users.
+Standalone Windows desktop application (`SekaiRender.exe`) for **Project SEKAI: Colorful Stage! (JP)** 3D rendering, story playback, costume/chibi inspection, and free-roam Virtual Lives on Unity 2022.3 LTS (`OpenGLCore`).
 
-> **Game assets are not distributed in this repository.** Bundles, master databases, and audio are downloaded on demand from the anonymous JP CDN (or pre-downloaded via the built-in **Download All Assets** offline archive manager). Rebuilding the Unity player from scratch requires your own Project SEKAI JP APK and a local [ReSekai](https://github.com/ReSekai/ReSekai) checkout.
+> Game assets are not included in this repository. Bundles, master databases, and audio are downloaded on demand from the JP CDN or pre-cached via the built-in **Download All Assets** manager. Rebuilding the Unity player requires your own JP APK and a local [ReSekai](https://github.com/ReSekai/ReSekai) checkout.
 
----
+## Features (6 Studios)
 
-## Included Studios (5-in-1)
+- **3DMV Renderer:** Full JP 3DMV catalog, cast/costume/hair/accessory/color/cut-in customization, vocal selector, live 3D playback, and hardware-accelerated MP4 export (`NVENC` / `AMF` / `QSV` / `x264`).
+- **3D Gacha Renderer:** 3rd Anniversary gacha stage, 1/10-pull orb rarities, synced audio, live playback, and MP4 export.
+- **Live2D Story Reader:** Main, Event, Card Side Stories, and Area Conversations with Live2D models, JP voice/BGM/SE, official dialogue UI, live playback, and MP4 export.
+- **3D Costume Viewer:** Interactive orbit/pan/zoom wardrobe viewer for all 26 characters, `MATCHING SET` quick-equip, live outfit swapping, and PNG snapshot export.
+- **MySEKAI Chibi Viewer:** All 31 SD chibi models, idle/walk/run/solo/emote motions, interactive furniture with Ground / Low Table / Table placement, customizable 2P/4P multi-character interactions, and real-time chibi hair/cloth physics.
+- **Virtual Live Viewer:** Free-roam 3D playback across all 508 JP Virtual Lives (MC & Music stages, subtitles toggle, stage/director cameras, chapter scrubber).
+- **Offline Archive & Auto-Updater:** Download any single studio or **Everything (100% Offline)**, refresh CDN indexes in one click, and install GitHub Releases updates in-app.
 
-1. **3DMV Renderer (`3DMV`)**
-   - Full JP 3DMV catalog (`278+` 3DMVs + Solo Virtual Live versions + Cut-In scenes) with official song jackets, search, local/featured/Solo VL filters, and fast msgpack-cached startup.
-   - Full cast & position editor for all 26 characters (Main & Insert slots with optional linked-insert syncing), searchable Body (+ color variations), Accessory, and Hairstyle pickers, `MATCHING SET` quick-equip bar, and cast presets.
-   - Full props & stage effects (`MusicItemModel` instruments/handheld props, stage override textures, `CharacterAdjuster`, `HeightFog`, `WaterSurface`, `WaterEyePresetTable`, `CameraDecoration`, Depth of Field toggle, SpringBones).
-   - Official song vocal selector (SEKAI / Virtual Singer / Another Vocal) decoded cleanly from CRI HCA v3.0 via `vgmstream-cli`.
-   - **Watch Live 3D** (interactive 60 fps playback with seek/pause/mute/HUD) and deterministic **Export MP4** (720p/1080p/1440p, 30/60 fps, configurable CRF, audio-onset silent-intro trim, clip range).
+## Requirements (Build from Source)
 
-2. **3D Gacha Renderer (`Gacha`)**
-   - Official 3rd Anniversary 3D gacha stage, crystal orb pull animations (1-Pull & 10-Pull), customizable rarity per orb (2★ Blue / 3★ Gold / 4★ Rainbow / 3★→4★ Flip fakeout), exact wait-loop audio sync, SpringBones, and live playback or MP4 export.
+- Windows 10/11 (x64), OpenGL 4.5+ GPU, Edge WebView2
+- **Unity Editor 2022.3 LTS** (`2022.3.62f2`, StandaloneWindows64 / Mono2x)
+- **Python 3.11+** with [`uv`](https://github.com/astral-sh/uv)
+- **NSIS** (`makensis`, only needed for full Setup `.exe` packaging)
+- Bundled/PATH **`ffmpeg`** and **`vgmstream-cli`** (`tools/vgmstream/vgmstream-cli.exe`)
+- Local Project SEKAI JP APK + [ReSekai](https://github.com/ReSekai/ReSekai) project under `data/unity_project`
 
-3. **Live2D Story Reader (`Story`)**
-   - 3-category visual hub: **Main & Event Stories**, **Card Side Stories**, and **Area Conversations** (including collab areas such as Sanrio, Tamagotchi, Astro Fes, and Window SEKAI).
-   - Native Cubism 5.1.0 Live2D models, lip-synced JP voices, BGM/SE, official dialogue box/nameplate/log/3-dots UI, live interactive reader, and deterministic MP4 export.
+## Rebuild from Repo
 
-4. **3D Costume Viewer (`Costume`)**
-   - Interactive docked or pop-out 3D wardrobe viewport for all 26 characters with left-drag orbit, right-drag pan, scroll zoom, framing presets (`Full` / `Upper` / `Face` / `Back`), lighting/background swatches, turntable spin, SpringBones toggle, seamless mid-animation outfit swapping, `MATCHING SET` quick-equip bar, and transparent/opaque PNG snapshot capture.
-
-5. **Virtual Live Viewer (`Virtual Live`)**
-   - Browse all **508** JP Virtual Lives (Event After Lives, Birthday & Anniversary Lives, Paid Solo Virtual Lives, and 5th Anniv Special Messages).
-   - Per-chapter setlist inspector (`MC`, `MCTimeline`, and Classic & V2 `Music` stages with full instruments, stage decorations, override textures, spotlights, and effects).
-   - Free-roam 3D concert stage (`Drag` look, `WASD / Q / E` fly, `Shift` fast, `1–5` venue presets, `C` Stage/Director Camera toggle, `Space` pause/resume, forward/backward timeline scrubber, chapter drawer, authentic JP subtitles, and synced voice/BGM/song audio).
-
-### Built-In Offline & Maintenance Tools
-- **Download All Assets (`Offline Archive Manager`):** Accessible from the Mode Picker, top bar, or Settings. Shows exact file count and size for each of the 5 studios plus a deduplicated **Everything (100% Offline)** option (`~47 GB` raw bundles across all 5 studios), with cancel/resume support.
-- **1-Click CDN Index Refresh & Auto-Updater:** Checks JP CDN for newly released songs/costumes and checks GitHub Releases for delta app patches or full installers while keeping user settings, cache, presets, and rendered MP4s intact.
-- **Startup Preflight Check:** Verifies OpenGL 4.5+ GPU driver support, WebView2 runtime, and executable directory permissions on launch.
-
----
-
-## Requirements
-
-### For End Users (Portable / Installer Release)
-- **OS:** Windows 10 / 11 (64-bit)
-- **GPU:** DirectX 11 / OpenGL 4.5+ capable GPU with up-to-date graphics drivers
-- **Runtime:** Microsoft Edge WebView2 (pre-installed on Windows 11)
-- **Disk Space:** ~250 MB for the app + on-demand cache (or ~61 GB + retarget cache if downloading all 5 studios for full offline use)
-
-### For Developers Building from Source
-1. **Unity Editor 2022.3 LTS** (verified with `2022.3.62f2`, StandaloneWindows64 / Mono2x).
-2. **.NET 10 SDK** (for `Recover3DMV`).
-3. **Python 3.11+** managed via [`uv`](https://github.com/astral-sh/uv), **FFmpeg**, and **`vgmstream-cli`** (`tools/vgmstream/vgmstream-cli.exe`).
-4. **Your own Project SEKAI JP APK** (`v7.1.1`) and a local clone of **[ReSekai](https://github.com/ReSekai/ReSekai)**.
-
----
-
-## Developer Build & Run
-
-### 1. Python Environment
+### 1. Set up Python environment
 ```powershell
 uv venv
 uv pip install -r requirements.txt
 ```
 
-### 2. Patch & Build Standalone Unity Player (`dist/player/SekaiMvPlayer.exe`)
+### 2. Patch Unity project & build `SekaiMvPlayer.exe`
 ```powershell
 .venv\Scripts\python.exe tools/patch_project.py --project data/unity_project --strict
-& "E:\2022.3.62f2\Editor\Unity.exe" -batchmode -nographics -quit `
-  -projectPath "E:\Sekai-Modding\sekai_3dmv\data\unity_project" `
+& "E:\2022.3.62f2\Editor\Unity.exe" -batchmode -quit `
+  -projectPath "data/unity_project" `
   -executeMethod BuildMvScene.BuildStandalonePlayer
 ```
 
-### 3. Run Desktop App (Dev Mode)
+### 3. Run in dev mode
 ```powershell
 .venv\Scripts\python.exe app.py
-# Or preview UI in a browser without pywebview:
+# Or serve the UI in a browser without pywebview:
 .venv\Scripts\python.exe app.py --preview-port 8765
 ```
 
-### 4. Package Standalone Portable App (`dist/SekaiRender/SekaiRender.exe`)
+### 4. Package release artifacts
 ```powershell
+# Portable folder (dist/SekaiRender/SekaiRender.exe)
 .venv\Scripts\python.exe tools/build_standalone.py --minimal-data
+
+# Full GitHub release (app-update zip + NSIS Setup exe + update_manifest.json)
+.venv\Scripts\python.exe tools/build_release.py
+
+# Fast Python/UI-only patch release (when SekaiMvPlayer.exe is unchanged)
+.venv\Scripts\python.exe tools/build_release.py --patch-only
 ```
 
----
+## Layout
 
-## Directory Layout
-
-- `app.py` — Desktop app entrypoint (`pywebview` + startup preflight + local HTTP preview server).
-- `backend/` — Modular Python backend (`config`, `abcache_index`, `bulk_downloader`, `bundle_retarget`, `costume_catalog`, `costume_viewer`, `mv_catalog`, `story_catalog`, `story_launcher`, `vl_catalog`, `vl_launcher`, `master_db`, `downloader`, `audio_decoder`, `gacha_audio`, `presets`, `preflight`, `thumbnails`, `runner`, `updater`, `bridge`, `http_preview`).
-- `ui/` — Daylight / Stage Night ProSeka-themed frontend (`index.html`, `css/`, `js/`).
-- `unity/Assets/` — Unity C# viewers (`MvViewer*.cs`, `GachaViewer.cs`, `StoryViewer*.cs`, `CostumeViewer.cs`, `VirtualLiveViewer*.cs`, `SekaiShaderRegistry.cs`) and player build hooks (`Editor/BuildMvScene.cs`).
-- `tools/` — `Recover3DMV`, `patch_project.py`, `build_standalone.py`, `build_installer.py`, `build_release.py`, `sync_to_repo.py`, and script recovery list (`recovery_extra_types.txt`).
+- `app.py` — Desktop entrypoint (`pywebview`, preflight checks, local preview server)
+- `backend/` — Asset index, CDN downloader, bundle retargeter, audio decoder, studio catalogs/launchers, updater, JS bridge
+- `ui/` — Frontend (`index.html`, `css/`, `js/`)
+- `unity/Assets/` — Unity C# studio viewers and `Editor/BuildMvScene.cs`
+- `tools/` — Project patcher, standalone/installer/release builders, and repo sync script
