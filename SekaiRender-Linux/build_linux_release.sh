@@ -141,8 +141,8 @@ if [[ "$MAKE_APPIMAGE" -eq 1 ]]; then
     if [[ -f "$SHARED_DIR/ui/favicon.png" ]]; then
       cp "$SHARED_DIR/ui/favicon.png" "$APPDIR/sekairender.png"
     else
-      # Fallback minimal 1x1 PNG icon so appimagetool succeeds cleanly
-      python3 -c "from PIL import Image; Image.new('RGBA', (256, 256), (0, 171, 161, 255)).save('$APPDIR/sekairender.png')"
+      # Fallback clean teal icon via venv Python so appimagetool succeeds cleanly
+      "$PY_BIN" -c "from PIL import Image; Image.new('RGBA', (256, 256), (0, 171, 161, 255)).save('$APPDIR/sekairender.png')"
     fi
     APPIMAGE_OUT="$OUT_ROOT/SekaiRender-x86_64-${VERSION}.AppImage"
     APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 appimagetool --no-appstream "$APPDIR" "$APPIMAGE_OUT"
