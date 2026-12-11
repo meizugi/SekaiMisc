@@ -124,6 +124,23 @@ public partial class MysekaiViewer
 
         if (chosen != null)
         {
+            // Strip empty-track easeIn/easeOut fades on AnimationTracks before building the PlayableGraph:
+            // Sega authors easeIn/easeOut (0.25s-0.50s) on newer fixtures (Concert Hall marimba/timpani/piano/violin,
+            // bakery stall, table2) assuming a live base Idle AnimatorController underneath. Without one,
+            // Unity blends toward the un-animated bind pose (Hips.y = 0), making chibis sink/crouch into the floor.
+            foreach (var tr in chosen.GetOutputTracks())
+            {
+                if (!(tr is AnimationTrack)) continue;
+                foreach (var cl in tr.GetClips())
+                {
+                    if (cl == null) continue;
+                    if (!cl.hasBlendIn && cl.easeInDuration > 0.0)
+                        cl.easeInDuration = 0.0;
+                    if (!cl.hasBlendOut && cl.easeOutDuration > 0.0)
+                        cl.easeOutDuration = 0.0;
+                }
+            }
+
             _fixtureDirector = _fixtureRoot.GetComponent<PlayableDirector>() ?? _fixtureRoot.AddComponent<PlayableDirector>();
             _fixtureDirector.playableAsset = chosen;
             _fixtureDirector.timeUpdateMode = DirectorUpdateMode.GameTime;
@@ -1222,7 +1239,7 @@ public partial class MysekaiViewer
         if (!_fixtureActive || _fixtureDirector == null) return;
         if (_fixtureFinished) return;
 
-        double holdTime = Math.Max(0.0, _fixtureDuration - 0.12);
+        double holdTime = Math.Max(0.0, _fixtureDuration - 0.05);
         if (_fixtureDirector.time >= holdTime)
         {
             if (_fixtureLooping)
