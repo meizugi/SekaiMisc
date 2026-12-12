@@ -25,6 +25,50 @@ from .config import (
     load_cdn_config,
 )
 
+UNAVAILABLE_BUNDLES_PATH = DATA_DIR / "cdn_unavailable.json"
+# Verified orphaned S3 keys present in JP AssetBundleInfo that return 403 AccessDenied even with fresh cookies
+KNOWN_ORPHANED_BUNDLES: frozenset[str] = frozenset({
+    "mysekai/fixture/mdl_ext0001_door_door1",
+})
+
+
+def load_unavailable_bundles(asset_version: str | None = None) -> set[str]:
+    """Return bundle names confirmed missing/403 on Sega's CDN for the active asset version."""
+    out: set[str] = set(KNOWN_ORPHANED_BUNDLES)
+    if not UNAVAILABLE_BUNDLES_PATH.is_file():
+        return out
+    try:
+        import json as _json
+        raw = _json.loads(UNAVAILABLE_BUNDLES_PATH.read_text(encoding="utf-8"))
+        ver = asset_version or load_cdn_config().get("asset_version") or ""
+        if isinstance(raw, dict) and raw.get("assetVersion") == ver:
+            items = raw.get("bundles")
+            if isinstance(items, list):
+                out.update(str(x) for x in items if x)
+    except Exception:
+        pass
+    return out
+
+
+def record_unavailable_bundles(bundle_names: list[str], asset_version: str | None = None) -> None:
+    """Persist confirmed-dead CDN keys scoped to the current asset_version so future updates recheck them."""
+    if not bundle_names:
+        return
+    try:
+        import json as _json
+        ver = asset_version or load_cdn_config().get("asset_version") or ""
+        existing = load_unavailable_bundles(ver)
+        existing.update(b for b in bundle_names if b)
+        UNAVAILABLE_BUNDLES_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp = UNAVAILABLE_BUNDLES_PATH.with_suffix(".json.tmp")
+        tmp.write_text(
+            _json.dumps({"assetVersion": ver, "bundles": sorted(existing)}, indent=2),
+            encoding="utf-8",
+        )
+        tmp.replace(UNAVAILABLE_BUNDLES_PATH)
+    except Exception:
+        pass
+
 ProgressCallback = Callable[[dict], None]
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
 
@@ -215,6 +259,7 @@ def download_bundles(
     workers: int = 12,
     cancel_event: threading.Event | None = None,
     stall_timeout_sec: float = 60.0,
+    skip_dead_cdn: bool = False,
 ) -> dict:
     """Download missing bundles into data/bundles using an in-process keep-alive AbCache pool
     (zero subprocess spawns, O(1) bundle lookup, and automatic expired CDN cookie refresh)."""
@@ -348,6 +393,24 @@ def download_bundles(
             continue
 
         _log_download_error(missing, 1, still_missing, last_errors)
+        all_http_dead = bool(last_errors) and all(
+            ("403" in e or "Forbidden" in e or "404" in e or "Not Found" in e)
+            for e in last_errors
+        )
+        if skip_dead_cdn and cookie_refreshed and all_http_dead and len(still_missing) <= 25:
+            record_unavailable_bundles(still_missing)
+            if on_progress:
+                on_progress({
+                    "stage": "download",
+                    "percent": 100,
+                    "message": f"Downloaded {done_count} bundle(s) ({len(still_missing)} orphaned CDN key(s) skipped).",
+                })
+            return {
+                "ok": True,
+                "downloaded": done_count,
+                "skipped": len(bundle_names) - total_missing,
+                "unavailable": still_missing,
+            }
         summary = _extract_readable_error(last_errors)
         raise RuntimeError(
             f"Download failed (remaining={len(still_missing)}): {summary} (see data/download_error.log)"

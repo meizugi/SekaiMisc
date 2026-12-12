@@ -6,7 +6,7 @@ import threading
 from typing import Any, Callable
 
 from .abcache_index import AbcacheIndex, scan_local_bundles
-from .downloader import download_bundles
+from .downloader import download_bundles, load_unavailable_bundles
 from .master_db import (
     ensure_master_db,
     ensure_mysekai_master_db,
@@ -172,8 +172,9 @@ def resolve_studio_bundles(abcache: AbcacheIndex, studio_key: str) -> list[str]:
             raise ValueError(f"Unknown studio key: {studio_key}")
         pref_tuple = tuple(spec["prefixes"])
 
-    roots = [name for name in abcache.sizes if name.startswith(pref_tuple)]
-    return abcache.expand_dependencies(roots)
+    unavailable = load_unavailable_bundles()
+    roots = [name for name in abcache.sizes if name.startswith(pref_tuple) and name not in unavailable]
+    return [b for b in abcache.expand_dependencies(roots) if b not in unavailable]
 
 
 def compute_bulk_download_summary(abcache: AbcacheIndex) -> dict[str, Any]:
@@ -284,6 +285,7 @@ def download_studio_assets(
         on_progress=on_progress,
         workers=12,
         cancel_event=cancel_event,
+        skip_dead_cdn=True,
     )
     cancelled = bool(res.get("cancelled"))
     downloaded_n = int(res.get("downloaded", 0))
