@@ -1,5 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Net;
+using System.Text;
 using UnityEngine;
 
 /// <summary>
@@ -78,5 +81,68 @@ public static class SekaiViewerUtils
     {
         if (string.IsNullOrEmpty(s)) return "";
         return s.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", "").Replace("\n", " ");
+    }
+
+    public static bool ValidateIpcToken(HttpListenerRequest req, string expectedToken)
+    {
+        if (string.IsNullOrEmpty(expectedToken)) return true;
+        if (req == null) return false;
+        string provided = req.Headers?["X-Sekai-Token"];
+        if (string.IsNullOrEmpty(provided) || provided.Length != expectedToken.Length)
+            return false;
+        int diff = 0;
+        for (int i = 0; i < expectedToken.Length; i++)
+            diff |= provided[i] ^ expectedToken[i];
+        return diff == 0;
+    }
+
+    public static bool TryReadBoundedBody(HttpListenerRequest req, int maxBytes, out string body)
+    {
+        body = "";
+        if (req == null || !req.HasEntityBody) return true;
+        if (req.ContentLength64 > maxBytes) return false;
+        using (var ms = new MemoryStream())
+        {
+            byte[] buf = new byte[8192];
+            int total = 0;
+            int read;
+            while ((read = req.InputStream.Read(buf, 0, buf.Length)) > 0)
+            {
+                total += read;
+                if (total > maxBytes) return false;
+                ms.Write(buf, 0, read);
+            }
+            body = Encoding.UTF8.GetString(ms.ToArray());
+        }
+        return true;
+    }
+
+    public static bool IsSafeSnapshotPath(string outputPath)
+    {
+        if (string.IsNullOrWhiteSpace(outputPath)) return false;
+        try
+        {
+            string full = Path.GetFullPath(outputPath);
+            return full.EndsWith(".png", StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static void WriteJsonResponse(HttpListenerResponse resp, int status, string json)
+    {
+        if (resp == null) return;
+        try
+        {
+            byte[] buf = Encoding.UTF8.GetBytes(json ?? "{\"ok\":true}");
+            resp.StatusCode = status;
+            resp.ContentType = "application/json; charset=utf-8";
+            resp.ContentLength64 = buf.Length;
+            resp.OutputStream.Write(buf, 0, buf.Length);
+            resp.OutputStream.Close();
+        }
+        catch { }
     }
 }

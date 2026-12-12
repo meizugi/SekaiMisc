@@ -2,46 +2,24 @@
 
 from __future__ import annotations
 
-import ctypes
 import json
 import os
 import subprocess
 import threading
 import time
-import urllib.request
 from typing import Any, Callable
-
-if os.name == "nt":
-    import ctypes.wintypes as wt
-else:
-    wt = None  # type: ignore[assignment]
 
 from .bundle_retarget import WIN64_BUNDLES_DIR, ensure_win64_bundles
 from .config import BUNDLES_DIR, DATA_DIR, OUTPUT_DIR, ensure_dirs, find_standalone_player
 from .win32_dock import (
-    GWL_EXSTYLE as _GWL_EXSTYLE,
-    GWL_STYLE as _GWL_STYLE,
-    GWLP_HWNDPARENT as _GWLP_HWNDPARENT,
-    HWND_TOP as _HWND_TOP,
     SW_HIDE as _SW_HIDE,
-    SW_SHOW as _SW_SHOW,
-    SWP_FRAMECHANGED as _SWP_FRAMECHANGED,
-    SWP_HIDEWINDOW as _SWP_HIDEWINDOW,
-    SWP_NOACTIVATE as _SWP_NOACTIVATE,
-    SWP_SHOWWINDOW as _SWP_SHOWWINDOW,
     USER32 as _USER32,
-    WS_CAPTION as _WS_CAPTION,
-    WS_EX_APPWINDOW as _WS_EX_APPWINDOW,
-    WS_EX_TOOLWINDOW as _WS_EX_TOOLWINDOW,
-    WS_MAXIMIZEBOX as _WS_MAXIMIZEBOX,
-    WS_MINIMIZEBOX as _WS_MINIMIZEBOX,
-    WS_OVERLAPPEDWINDOW as _WS_OVERLAPPEDWINDOW,
-    WS_POPUP as _WS_POPUP,
-    WS_SYSMENU as _WS_SYSMENU,
-    WS_THICKFRAME as _WS_THICKFRAME,
+    apply_win32_dock_placement,
     find_window_by_pid as _find_window_by_pid,
+    generate_ipc_token as _generate_ipc_token,
     get_client_origin,
     get_pywebview_hwnd as _get_pywebview_hwnd,
+    loopback_http_json,
     pick_free_port as _pick_free_port,
     start_dock_sync_thread,
 )
@@ -60,6 +38,7 @@ class MysekaiViewerController:
         self._lock = threading.RLock()
         self._proc: subprocess.Popen[Any] | None = None
         self._ipc_port: int = 0
+        self._ipc_token: str = ""
         self._unity_hwnd: int = 0
         self._window_ref: Any = None
         self._visible: bool = False
@@ -80,17 +59,7 @@ class MysekaiViewerController:
         return self._proc is not None and self._proc.poll() is None
 
     def _http_call(self, path: str, payload: dict[str, Any] | None = None, timeout: float = 15.0) -> dict[str, Any]:
-        if not self._ipc_port:
-            raise RuntimeError("MySEKAI viewer IPC port not initialized.")
-        url = f"http://127.0.0.1:{self._ipc_port}{path}"
-        if payload is not None:
-            data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-            req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"}, method="POST")
-        else:
-            req = urllib.request.Request(url, method="GET")
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read().decode("utf-8", errors="ignore")
-            return json.loads(raw) if raw else {"ok": True}
+        return loopback_http_json(self._ipc_port, path, payload, token=self._ipc_token, timeout=timeout)
 
     def _expand_deps(self, roots: list[str]) -> list[str]:
         sizes = self._catalog._ab.sizes
@@ -189,7 +158,9 @@ class MysekaiViewerController:
                 return {"ok": False, "error": "Standalone SekaiMvPlayer.exe not found."}
 
             self._ipc_port = _pick_free_port()
+            self._ipc_token = _generate_ipc_token()
             load_payload["ipcPort"] = int(self._ipc_port)
+            load_payload["ipcToken"] = self._ipc_token
             MYSEKAI_CONFIG_PATH.write_text(json.dumps(load_payload, indent=2, ensure_ascii=False), encoding="utf-8")
 
             log_path = DATA_DIR / "mysekai_viewer.log"
@@ -420,67 +391,24 @@ class MysekaiViewerController:
         if not hwnd:
             return
         parent_hwnd = _get_pywebview_hwnd(self._window_ref)
-        want_dock = bool(self._docked and parent_hwnd != 0 and _USER32.IsWindow(parent_hwnd))
-        mode_changed = (self._applied_docked is None) or (self._applied_docked != want_dock)
+        screen_rect: tuple[int, int, int, int] | None = None
+        if parent_hwnd:
+            ox, oy = get_client_origin(parent_hwnd)
+            cx, cy, cw, ch = self._last_rect
+            screen_rect = (ox + cx, oy + cy, cw, ch)
 
-        if not want_dock:
-            if mode_changed:
-                cur_rc = wt.RECT()
-                has_rc = bool(_USER32.GetWindowRect(hwnd, ctypes.byref(cur_rc)))
-                pop_x = max(40, int(cur_rc.left) + 48) if has_rc else 120
-                pop_y = max(40, int(cur_rc.top) + 32) if has_rc else 80
-                pop_w = max(760, int(cur_rc.right - cur_rc.left)) if has_rc else 820
-                pop_h = max(780, int(cur_rc.bottom - cur_rc.top)) if has_rc else 840
-
-                _USER32.ShowWindow(hwnd, _SW_HIDE)
-                style = _USER32.GetWindowLongPtrW(hwnd, _GWL_STYLE)
-                new_style = (style & ~_WS_POPUP) | _WS_OVERLAPPEDWINDOW
-                _USER32.SetWindowLongPtrW(hwnd, _GWL_STYLE, new_style)
-                ex = _USER32.GetWindowLongPtrW(hwnd, _GWL_EXSTYLE)
-                _USER32.SetWindowLongPtrW(hwnd, _GWL_EXSTYLE, (ex & ~_WS_EX_TOOLWINDOW) | _WS_EX_APPWINDOW)
-                _USER32.SetWindowLongPtrW(hwnd, _GWLP_HWNDPARENT, 0)
-                _USER32.SetWindowTextW(hwnd, "SekaiRender — MySEKAI Chibi Viewer")
-                self._applied_docked = False
-                if self._visible:
-                    _USER32.SetWindowPos(
-                        hwnd,
-                        _HWND_TOP,
-                        pop_x,
-                        pop_y,
-                        pop_w,
-                        pop_h,
-                        _SWP_FRAMECHANGED | _SWP_SHOWWINDOW,
-                    )
-                    _USER32.ShowWindow(hwnd, _SW_SHOW)
-            elif not self._visible:
-                _USER32.ShowWindow(hwnd, _SW_HIDE)
-            else:
-                _USER32.ShowWindow(hwnd, _SW_SHOW)
-            return
-
-        if not self._visible or _USER32.IsIconic(parent_hwnd):
-            _USER32.ShowWindow(hwnd, _SW_HIDE)
-            return
-
-        style = _USER32.GetWindowLongPtrW(hwnd, _GWL_STYLE)
-        new_style = (style & ~(_WS_CAPTION | _WS_THICKFRAME | _WS_MINIMIZEBOX | _WS_MAXIMIZEBOX | _WS_SYSMENU)) | _WS_POPUP
-        if new_style != style:
-            _USER32.SetWindowLongPtrW(hwnd, _GWL_STYLE, new_style)
-        ex = _USER32.GetWindowLongPtrW(hwnd, _GWL_EXSTYLE)
-        new_ex = (ex & ~_WS_EX_APPWINDOW) | _WS_EX_TOOLWINDOW
-        if new_ex != ex:
-            _USER32.SetWindowLongPtrW(hwnd, _GWL_EXSTYLE, new_ex)
-        _USER32.SetWindowLongPtrW(hwnd, _GWLP_HWNDPARENT, parent_hwnd)
-        self._applied_docked = True
-
-        self._last_parent_origin = get_client_origin(parent_hwnd)
-        cx, cy, cw, ch = self._last_rect
-        pt = wt.POINT(cx, cy)
-        _USER32.ClientToScreen(parent_hwnd, ctypes.byref(pt))
-        flags = _SWP_NOACTIVATE | _SWP_FRAMECHANGED | (_SWP_SHOWWINDOW if self._visible else _SWP_HIDEWINDOW)
-        _USER32.SetWindowPos(hwnd, _HWND_TOP, pt.x, pt.y, cw, ch, flags)
-        if self._visible:
-            _USER32.ShowWindow(hwnd, _SW_SHOW)
+        self._applied_docked, origin = apply_win32_dock_placement(
+            hwnd=hwnd,
+            parent_hwnd=parent_hwnd,
+            docked=self._docked,
+            applied_docked=self._applied_docked,
+            visible=self._visible,
+            screen_rect=screen_rect,
+            popout_title="SekaiRender — MySEKAI Chibi Viewer",
+            focus_on_popout=False,
+        )
+        if origin is not None:
+            self._last_parent_origin = origin
 
     def _start_sync_watcher_unlocked(self) -> None:
         if self._sync_thread is not None and self._sync_thread.is_alive():
@@ -515,6 +443,7 @@ class MysekaiViewerController:
             self._proc = None
         self._unity_hwnd = 0
         self._ipc_port = 0
+        self._ipc_token = ""
         self._applied_docked = None
 
     def stop(self) -> dict[str, Any]:

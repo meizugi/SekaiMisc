@@ -393,7 +393,7 @@ def _extract_app_patch_zip(zip_path: Path, extract_dir: Path) -> Path:
         base_resolved = extract_dir.resolve()
         for member in zf.namelist():
             resolved = (extract_dir / member).resolve()
-            if not str(resolved).startswith(str(base_resolved)):
+            if not resolved.is_relative_to(base_resolved):
                 raise ValueError(f"Unsafe path in update zip: {member}")
         zf.extractall(extract_dir)
 

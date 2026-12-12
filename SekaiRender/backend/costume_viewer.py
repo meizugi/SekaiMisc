@@ -2,20 +2,13 @@
 
 from __future__ import annotations
 
-import ctypes
 import json
 import os
 import re
 import subprocess
 import threading
 import time
-import urllib.request
 from typing import Any, Callable
-
-if os.name == "nt":
-    import ctypes.wintypes as wt
-else:
-    wt = None  # type: ignore[assignment]
 
 from .bundle_retarget import WIN64_BUNDLES_DIR, ensure_win64_bundles
 from .config import (
@@ -28,30 +21,14 @@ from .config import (
 from .downloader import download_bundles
 from .mv_catalog import BASE_SHADER_BUNDLES
 from .win32_dock import (
-    GWL_EXSTYLE as _GWL_EXSTYLE,
-    GWL_STYLE as _GWL_STYLE,
-    GWLP_HWNDPARENT as _GWLP_HWNDPARENT,
-    HWND_TOP as _HWND_TOP,
     SW_HIDE as _SW_HIDE,
-    SW_RESTORE as _SW_RESTORE,
-    SW_SHOW as _SW_SHOW,
-    SWP_FRAMECHANGED as _SWP_FRAMECHANGED,
-    SWP_HIDEWINDOW as _SWP_HIDEWINDOW,
-    SWP_NOACTIVATE as _SWP_NOACTIVATE,
-    SWP_NOZORDER as _SWP_NOZORDER,
-    SWP_SHOWWINDOW as _SWP_SHOWWINDOW,
     USER32 as _USER32,
-    WS_CAPTION as _WS_CAPTION,
-    WS_EX_APPWINDOW as _WS_EX_APPWINDOW,
-    WS_EX_TOOLWINDOW as _WS_EX_TOOLWINDOW,
-    WS_MAXIMIZEBOX as _WS_MAXIMIZEBOX,
-    WS_MINIMIZEBOX as _WS_MINIMIZEBOX,
-    WS_OVERLAPPEDWINDOW as _WS_OVERLAPPEDWINDOW,
-    WS_POPUP as _WS_POPUP,
-    WS_SYSMENU as _WS_SYSMENU,
-    WS_THICKFRAME as _WS_THICKFRAME,
+    apply_win32_dock_placement,
     find_window_by_pid as _find_window_by_pid,
+    generate_ipc_token as _generate_ipc_token,
+    get_client_origin,
     get_pywebview_hwnd as _get_pywebview_hwnd,
+    loopback_http_json,
     pick_free_port as _pick_free_port,
     start_dock_sync_thread,
 )
@@ -73,6 +50,7 @@ class CostumeViewerController:
         self._lock = threading.Lock()
         self._proc: subprocess.Popen | None = None
         self._ipc_port: int = 0
+        self._ipc_token: str = ""
         self._unity_hwnd: int = 0
         self._window_ref: Any = None
         self._docked: bool = True
@@ -94,16 +72,7 @@ class CostumeViewerController:
     def _http_call(self, endpoint: str, payload: dict[str, Any] | None = None, timeout: float = 15.0) -> dict[str, Any]:
         if self._ipc_port <= 0:
             return {"ok": False, "error": "Costume viewer IPC not started"}
-        url = f"http://127.0.0.1:{self._ipc_port}{endpoint}"
-        data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
-        req = urllib.request.Request(
-            url,
-            data=data,
-            headers={"Content-Type": "application/json; charset=utf-8"} if data is not None else {},
-            method="POST" if data is not None else "GET",
-        )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+        return loopback_http_json(self._ipc_port, endpoint, payload, token=self._ipc_token, timeout=timeout)
 
     def _collect_bundles(self, req: dict[str, Any]) -> tuple[list[str], list[str], str]:
         sizes = self._catalog.abcache.sizes
@@ -191,6 +160,7 @@ class CostumeViewerController:
             "appMode": "costume",
             "mode": str(req.get("mode") or "live"),
             "ipcPort": int(self._ipc_port),
+            "ipcToken": self._ipc_token,
             "characterId": cid,
             "heightCm": float(ch.get("height", 158.0)),
             "isMale": ch.get("figure") in ("mens", "boys"),
@@ -264,6 +234,7 @@ class CostumeViewerController:
                 return {"ok": False, "error": "Standalone SekaiMvPlayer.exe not found."}
 
             self._ipc_port = _pick_free_port()
+            self._ipc_token = _generate_ipc_token()
             payload = self._build_unity_payload(req, core_rels, char_rels, motion_rel)
             COSTUME_CONFIG_PATH.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
 
@@ -391,92 +362,29 @@ class CostumeViewerController:
             return
 
         parent_hwnd = _get_pywebview_hwnd(self._window_ref)
-        want_dock = bool(self._docked and parent_hwnd != 0)
-        mode_changed = (self._applied_docked is None) or (self._applied_docked != want_dock)
+        screen_rect: tuple[int, int, int, int] | None = None
+        if parent_hwnd and self._last_rect and self._last_rect["width"] >= 60 and self._last_rect["height"] >= 60:
+            ox, oy = get_client_origin(parent_hwnd)
+            dpr = max(0.5, self._last_rect["dpr"])
+            screen_rect = (
+                ox + int(round(self._last_rect["left"] * dpr)),
+                oy + int(round(self._last_rect["top"] * dpr)),
+                max(120, int(round(self._last_rect["width"] * dpr))),
+                max(120, int(round(self._last_rect["height"] * dpr))),
+            )
 
-        if not want_dock:
-            # Undocked standalone resizable window with real title bar & taskbar button
-            if mode_changed:
-                cur_rc = wt.RECT()
-                has_rc = bool(_USER32.GetWindowRect(self._unity_hwnd, ctypes.byref(cur_rc)))
-                pop_x = max(40, int(cur_rc.left) + 48) if has_rc else 120
-                pop_y = max(40, int(cur_rc.top) + 32) if has_rc else 80
-                pop_w = max(760, int(cur_rc.right - cur_rc.left)) if has_rc else 820
-                pop_h = max(780, int(cur_rc.bottom - cur_rc.top)) if has_rc else 840
-
-                _USER32.ShowWindow(self._unity_hwnd, _SW_HIDE)
-                style = _USER32.GetWindowLongPtrW(self._unity_hwnd, _GWL_STYLE)
-                new_style = (style & ~_WS_POPUP) | _WS_OVERLAPPEDWINDOW
-                _USER32.SetWindowLongPtrW(self._unity_hwnd, _GWL_STYLE, new_style)
-                ex = _USER32.GetWindowLongPtrW(self._unity_hwnd, _GWL_EXSTYLE)
-                _USER32.SetWindowLongPtrW(self._unity_hwnd, _GWL_EXSTYLE, (ex & ~_WS_EX_TOOLWINDOW) | _WS_EX_APPWINDOW)
-                _USER32.SetWindowLongPtrW(self._unity_hwnd, _GWLP_HWNDPARENT, 0)
-                _USER32.SetWindowTextW(self._unity_hwnd, "SekaiRender — 3D Costume Viewer")
-                self._applied_docked = False
-                if self._visible:
-                    _USER32.SetWindowPos(
-                        self._unity_hwnd,
-                        _HWND_TOP,
-                        pop_x,
-                        pop_y,
-                        pop_w,
-                        pop_h,
-                        _SWP_FRAMECHANGED | _SWP_SHOWWINDOW,
-                    )
-                    _USER32.ShowWindow(self._unity_hwnd, _SW_RESTORE)
-                    _USER32.SetForegroundWindow(self._unity_hwnd)
-                else:
-                    _USER32.SetWindowPos(
-                        self._unity_hwnd,
-                        0,
-                        pop_x,
-                        pop_y,
-                        pop_w,
-                        pop_h,
-                        _SWP_NOACTIVATE | _SWP_NOZORDER | _SWP_FRAMECHANGED | _SWP_HIDEWINDOW,
-                    )
-            else:
-                # Preserve user's dragged position/size while popped out; only toggle visibility
-                _USER32.ShowWindow(self._unity_hwnd, _SW_SHOW if self._visible else _SW_HIDE)
-            return
-
-        # Docked borderless owned window locked to exact physical pixels of #costumeViewportHost
-        is_iconic = bool(_USER32.IsIconic(parent_hwnd))
-        if not self._visible or is_iconic or not self._last_rect or self._last_rect["width"] < 60 or self._last_rect["height"] < 60:
-            _USER32.ShowWindow(self._unity_hwnd, _SW_HIDE)
-            return
-
-        pt = wt.POINT(0, 0)
-        _USER32.ClientToScreen(parent_hwnd, ctypes.byref(pt))
-        self._last_parent_origin = (int(pt.x), int(pt.y))
-
-        dpr = max(0.5, self._last_rect["dpr"])
-        x = int(pt.x) + int(round(self._last_rect["left"] * dpr))
-        y = int(pt.y) + int(round(self._last_rect["top"] * dpr))
-        w = max(120, int(round(self._last_rect["width"] * dpr)))
-        h = max(120, int(round(self._last_rect["height"] * dpr)))
-
-        style = _USER32.GetWindowLongPtrW(self._unity_hwnd, _GWL_STYLE)
-        borderless = (style & ~(_WS_CAPTION | _WS_THICKFRAME | _WS_MINIMIZEBOX | _WS_MAXIMIZEBOX | _WS_SYSMENU)) | _WS_POPUP
-        if mode_changed or borderless != style:
-            if mode_changed:
-                _USER32.ShowWindow(self._unity_hwnd, _SW_HIDE)
-            _USER32.SetWindowLongPtrW(self._unity_hwnd, _GWL_STYLE, borderless)
-            ex = _USER32.GetWindowLongPtrW(self._unity_hwnd, _GWL_EXSTYLE)
-            _USER32.SetWindowLongPtrW(self._unity_hwnd, _GWL_EXSTYLE, (ex & ~_WS_EX_APPWINDOW) | _WS_EX_TOOLWINDOW)
-        if _USER32.GetWindowLongPtrW(self._unity_hwnd, _GWLP_HWNDPARENT) != parent_hwnd:
-            _USER32.SetWindowLongPtrW(self._unity_hwnd, _GWLP_HWNDPARENT, parent_hwnd)
-
-        self._applied_docked = True
-        _USER32.SetWindowPos(
-            self._unity_hwnd,
-            _HWND_TOP,
-            x,
-            y,
-            w,
-            h,
-            _SWP_NOACTIVATE | _SWP_FRAMECHANGED | _SWP_SHOWWINDOW,
+        self._applied_docked, origin = apply_win32_dock_placement(
+            hwnd=self._unity_hwnd,
+            parent_hwnd=parent_hwnd,
+            docked=self._docked,
+            applied_docked=self._applied_docked,
+            visible=self._visible,
+            screen_rect=screen_rect,
+            popout_title="SekaiRender — 3D Costume Viewer",
+            focus_on_popout=True,
         )
+        if origin is not None:
+            self._last_parent_origin = origin
 
     def _start_sync_watcher_unlocked(self) -> None:
         if self._sync_thread is not None and self._sync_thread.is_alive():
@@ -509,6 +417,7 @@ class CostumeViewerController:
                     pass
         self._proc = None
         self._ipc_port = 0
+        self._ipc_token = ""
         self._unity_hwnd = 0
         self._applied_docked = None
 

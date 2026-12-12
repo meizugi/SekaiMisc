@@ -44,6 +44,7 @@ public partial class CostumeViewer : MonoBehaviour
         public string appMode = "costume";
         public string mode = "live"; // "live" or "snapshot"
         public int ipcPort;
+        public string ipcToken;
         public int characterId = 21;
         public float heightCm = 158f;
         public bool isMale;
@@ -171,6 +172,7 @@ public partial class CostumeViewer : MonoBehaviour
     private HttpListener _http;
     private Thread _httpThread;
     private volatile bool _httpRunning;
+    private string _ipcToken = "";
     private readonly ConcurrentQueue<Action> _mainQueue = new ConcurrentQueue<Action>();
     private volatile bool _isSwapping;
 

@@ -204,6 +204,7 @@ public partial class CostumeViewer
     {
         try
         {
+            _ipcToken = _cfg?.ipcToken ?? "";
             _http = new HttpListener();
             _http.Prefixes.Add($"http://127.0.0.1:{port}/");
             _http.Start();
@@ -245,12 +246,17 @@ public partial class CostumeViewer
 
     private void HandleHttpRequest(HttpListenerContext ctx)
     {
-        string path = (ctx.Request.Url?.AbsolutePath ?? "/").TrimEnd('/').ToLowerInvariant();
-        string body = "";
-        if (ctx.Request.HasEntityBody)
+        if (!SekaiViewerUtils.ValidateIpcToken(ctx.Request, _ipcToken))
         {
-            using (var sr = new StreamReader(ctx.Request.InputStream, Encoding.UTF8))
-                body = sr.ReadToEnd();
+            SekaiViewerUtils.WriteJsonResponse(ctx.Response, 403, "{\"ok\":false,\"error\":\"unauthorized\"}");
+            return;
+        }
+
+        string path = (ctx.Request.Url?.AbsolutePath ?? "/").TrimEnd('/').ToLowerInvariant();
+        if (!SekaiViewerUtils.TryReadBoundedBody(ctx.Request, 2 * 1024 * 1024, out string body))
+        {
+            SekaiViewerUtils.WriteJsonResponse(ctx.Response, 413, "{\"ok\":false,\"error\":\"payload too large\"}");
+            return;
         }
 
         string respJson = "{\"ok\":true}";
@@ -316,10 +322,10 @@ public partial class CostumeViewer
             else if (path == "/screenshot")
             {
                 var cmd = JsonUtility.FromJson<SnapshotCommand>(body);
-                if (cmd == null || string.IsNullOrEmpty(cmd.outputPath))
+                if (cmd == null || !SekaiViewerUtils.IsSafeSnapshotPath(cmd.outputPath))
                 {
                     status = 400;
-                    respJson = "{\"ok\":false,\"error\":\"missing outputPath\"}";
+                    respJson = "{\"ok\":false,\"error\":\"invalid or missing .png outputPath\"}";
                 }
                 else
                 {
@@ -359,32 +365,12 @@ public partial class CostumeViewer
             respJson = $"{{\"ok\":false,\"error\":\"{EscapeJson(ex.Message)}\"}}";
         }
 
-        try
-        {
-            byte[] buf = Encoding.UTF8.GetBytes(respJson);
-            ctx.Response.StatusCode = status;
-            ctx.Response.ContentType = "application/json; charset=utf-8";
-            ctx.Response.ContentLength64 = buf.Length;
-            ctx.Response.OutputStream.Write(buf, 0, buf.Length);
-            ctx.Response.OutputStream.Close();
-        }
-        catch { }
+        SekaiViewerUtils.WriteJsonResponse(ctx.Response, status, respJson);
     }
 
-    private static string EscapeJson(string s)
-    {
-        if (string.IsNullOrEmpty(s)) return "";
-        return s.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", "").Replace("\n", " ");
-    }
+    private static string EscapeJson(string s) => SekaiViewerUtils.EscapeJson(s);
 
-    private static void SetLayerRecursive(GameObject go, int layer)
-    {
-        if (go == null) return;
-        go.layer = layer;
-        var tr = go.transform;
-        for (int i = 0; i < tr.childCount; i++)
-            SetLayerRecursive(tr.GetChild(i).gameObject, layer);
-    }
+    private static void SetLayerRecursive(GameObject go, int layer) => SekaiViewerUtils.SetLayerRecursive(go, layer);
 
     private static Color ParseHexColor(string hex, Color fallback)
     {

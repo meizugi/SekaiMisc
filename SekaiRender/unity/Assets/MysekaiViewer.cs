@@ -26,6 +26,7 @@ public partial class MysekaiViewer : MonoBehaviour
     {
         public string appMode = "mysekai";
         public int ipcPort;
+        public string ipcToken;
         public int unitId = 1;
         public int characterId = 1;
         public bool isMale;
@@ -132,6 +133,7 @@ public partial class MysekaiViewer : MonoBehaviour
     private HttpListener _http;
     private Thread _httpThread;
     private volatile bool _httpRunning;
+    private string _ipcToken = "";
 
     // Shared AssetBundles (kept alive across character & fixture swaps)
     private readonly Dictionary<string, AssetBundle> _loadedBundles = new Dictionary<string, AssetBundle>(StringComparer.OrdinalIgnoreCase);

@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import ctypes
+import json
 import os
+import secrets
 import socket
 import threading
+import urllib.request
 from typing import Any, Callable
 
 if os.name == "nt":
@@ -75,6 +78,113 @@ def pick_free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
         return int(s.getsockname()[1])
+
+
+def generate_ipc_token() -> str:
+    """Return a random per-launch loopback IPC auth token."""
+    return secrets.token_hex(16)
+
+
+def loopback_http_json(
+    port: int,
+    endpoint: str,
+    payload: dict[str, Any] | None = None,
+    *,
+    token: str = "",
+    timeout: float = 15.0,
+) -> dict[str, Any]:
+    """Send a JSON GET/POST request to a local Unity viewer HttpListener with optional X-Sekai-Token auth."""
+    if port <= 0:
+        raise RuntimeError("Viewer IPC port not initialized.")
+    url = f"http://127.0.0.1:{port}{endpoint}"
+    headers: dict[str, str] = {}
+    if token:
+        headers["X-Sekai-Token"] = token
+    data: bytes | None = None
+    if payload is not None:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        headers["Content-Type"] = "application/json; charset=utf-8"
+    req = urllib.request.Request(url, data=data, headers=headers, method="POST" if data is not None else "GET")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = resp.read().decode("utf-8", errors="ignore")
+        return json.loads(raw) if raw else {"ok": True}
+
+
+def apply_win32_dock_placement(
+    *,
+    hwnd: int,
+    parent_hwnd: int,
+    docked: bool,
+    applied_docked: bool | None,
+    visible: bool,
+    screen_rect: tuple[int, int, int, int] | None,
+    popout_title: str,
+    focus_on_popout: bool = False,
+) -> tuple[bool | None, tuple[int, int] | None]:
+    """Shared Win32 docked-borderless vs floating-popout placement for embedded Unity viewports.
+
+    Returns (new_applied_docked, new_parent_origin_or_None).
+    """
+    if os.name != "nt" or USER32 is None or not hwnd or not USER32.IsWindow(hwnd):
+        return applied_docked, None
+
+    want_dock = bool(docked and parent_hwnd != 0 and USER32.IsWindow(parent_hwnd))
+    mode_changed = (applied_docked is None) or (applied_docked != want_dock)
+
+    if not want_dock:
+        if mode_changed:
+            cur_rc = wt.RECT()
+            has_rc = bool(USER32.GetWindowRect(hwnd, ctypes.byref(cur_rc)))
+            pop_x = max(40, int(cur_rc.left) + 48) if has_rc else 120
+            pop_y = max(40, int(cur_rc.top) + 32) if has_rc else 80
+            pop_w = max(760, int(cur_rc.right - cur_rc.left)) if has_rc else 820
+            pop_h = max(780, int(cur_rc.bottom - cur_rc.top)) if has_rc else 840
+
+            USER32.ShowWindow(hwnd, SW_HIDE)
+            style = USER32.GetWindowLongPtrW(hwnd, GWL_STYLE)
+            USER32.SetWindowLongPtrW(hwnd, GWL_STYLE, (style & ~WS_POPUP) | WS_OVERLAPPEDWINDOW)
+            ex = USER32.GetWindowLongPtrW(hwnd, GWL_EXSTYLE)
+            USER32.SetWindowLongPtrW(hwnd, GWL_EXSTYLE, (ex & ~WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW)
+            USER32.SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, 0)
+            USER32.SetWindowTextW(hwnd, popout_title)
+            applied_docked = False
+            if visible:
+                USER32.SetWindowPos(hwnd, HWND_TOP, pop_x, pop_y, pop_w, pop_h, SWP_FRAMECHANGED | SWP_SHOWWINDOW)
+                if focus_on_popout:
+                    USER32.ShowWindow(hwnd, SW_RESTORE)
+                    USER32.SetForegroundWindow(hwnd)
+                else:
+                    USER32.ShowWindow(hwnd, SW_SHOW)
+            else:
+                USER32.SetWindowPos(
+                    hwnd, 0, pop_x, pop_y, pop_w, pop_h,
+                    SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_HIDEWINDOW,
+                )
+        else:
+            USER32.ShowWindow(hwnd, SW_SHOW if visible else SW_HIDE)
+        return applied_docked, None
+
+    if not visible or USER32.IsIconic(parent_hwnd) or not screen_rect or screen_rect[2] < 60 or screen_rect[3] < 60:
+        USER32.ShowWindow(hwnd, SW_HIDE)
+        return applied_docked, None
+
+    parent_origin = get_client_origin(parent_hwnd)
+    sx, sy, sw, sh = screen_rect
+
+    style = USER32.GetWindowLongPtrW(hwnd, GWL_STYLE)
+    borderless = (style & ~(WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU)) | WS_POPUP
+    if mode_changed or borderless != style:
+        if mode_changed:
+            USER32.ShowWindow(hwnd, SW_HIDE)
+        USER32.SetWindowLongPtrW(hwnd, GWL_STYLE, borderless)
+        ex = USER32.GetWindowLongPtrW(hwnd, GWL_EXSTYLE)
+        USER32.SetWindowLongPtrW(hwnd, GWL_EXSTYLE, (ex & ~WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW)
+    if USER32.GetWindowLongPtrW(hwnd, GWLP_HWNDPARENT) != parent_hwnd:
+        USER32.SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, parent_hwnd)
+
+    applied_docked = True
+    USER32.SetWindowPos(hwnd, HWND_TOP, sx, sy, sw, sh, SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW)
+    return applied_docked, parent_origin
 
 
 def find_window_by_pid(pid: int) -> int:

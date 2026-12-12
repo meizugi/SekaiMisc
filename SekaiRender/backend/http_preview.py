@@ -6,8 +6,29 @@ import json
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from .config import THUMBS_DIR
+
+_MAX_RPC_BODY_BYTES = 2 * 1024 * 1024
+_ALLOWED_HOSTS = {"127.0.0.1", "localhost"}
+
+
+def _is_local_host_header(host: str | None) -> bool:
+    if not host:
+        return True
+    hostname = host.strip().lower().split(":", 1)[0]
+    return hostname in _ALLOWED_HOSTS
+
+
+def _is_local_origin_header(origin: str | None) -> bool:
+    if not origin:
+        return True
+    try:
+        parsed = urlparse(origin.strip())
+    except ValueError:
+        return False
+    return parsed.scheme in ("http", "https") and (parsed.hostname or "").lower() in _ALLOWED_HOSTS
 
 
 def run_http_preview(api: Any, ui_dir: Path, port: int) -> int:
@@ -25,7 +46,7 @@ def run_http_preview(api: Any, ui_dir: Path, port: int) -> int:
             if self.path.startswith("/thumbs/"):
                 rel = self.path[len("/thumbs/") :].split("?", 1)[0].lstrip("/")
                 target = (thumbs_root / rel).resolve()
-                if str(target).startswith(str(thumbs_root)) and target.is_file():
+                if target.is_relative_to(thumbs_root) and target.is_file():
                     data = target.read_bytes()
                     ctype = "image/webp" if target.suffix.lower() == ".webp" else "image/png"
                     self.send_response(200)
@@ -40,6 +61,9 @@ def run_http_preview(api: Any, ui_dir: Path, port: int) -> int:
             super().do_GET()
 
         def do_POST(self) -> None:
+            if not _is_local_host_header(self.headers.get("Host")) or not _is_local_origin_header(self.headers.get("Origin")):
+                self.send_error(403, "Forbidden origin")
+                return
             if not self.path.startswith("/api/"):
                 self.send_error(404)
                 return
@@ -48,8 +72,19 @@ def run_http_preview(api: Any, ui_dir: Path, port: int) -> int:
             if not callable(fn) or method_name.startswith("_"):
                 self.send_error(404)
                 return
-            length = int(self.headers.get("Content-Length", "0") or 0)
-            body = json.loads(self.rfile.read(length).decode("utf-8")) if length > 0 else {}
+            try:
+                length = int(self.headers.get("Content-Length", "0") or 0)
+            except ValueError:
+                self.send_error(400, "Invalid Content-Length")
+                return
+            if length < 0 or length > _MAX_RPC_BODY_BYTES:
+                self.send_error(413, "Payload too large")
+                return
+            try:
+                body = json.loads(self.rfile.read(length).decode("utf-8")) if length > 0 else {}
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                self.send_error(400, "Invalid JSON payload")
+                return
             try:
                 args_list = body.get("args", []) if isinstance(body, dict) else []
                 res = fn(*args_list)

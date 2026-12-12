@@ -116,8 +116,26 @@ def find_ffmpeg_exe() -> str:
     found = shutil.which("ffmpeg")
     return found or "ffmpeg"
 
-# External tool locations on this machine (overridable via app_settings.json or env vars)
-DEFAULT_UNITY_EXE = Path(os.environ.get("SEKAI_UNITY_EXE", r"E:\2022.3.62f2\Editor\Unity.exe"))
+def _discover_unity_exe() -> Path:
+    env_val = (os.environ.get("SEKAI_UNITY_EXE") or "").strip()
+    if env_val:
+        return Path(env_val)
+    if os.name == "nt":
+        candidates = [
+            Path(r"C:\Program Files\Unity\Hub\Editor\2022.3.62f2\Editor\Unity.exe"),
+            Path(r"E:\2022.3.62f2\Editor\Unity.exe"),
+        ]
+        for c in candidates:
+            if c.is_file():
+                return c
+    found = shutil.which("Unity")
+    if found:
+        return Path(found)
+    return Path("Unity.exe" if os.name == "nt" else "unity-editor")
+
+
+# External tool locations (overridable via app_settings.json or env vars)
+DEFAULT_UNITY_EXE = _discover_unity_exe()
 DEFAULT_RESEKAI_EXE = Path(
     os.environ.get(
         "SEKAI_RESEKAI_EXE",
@@ -127,22 +145,22 @@ DEFAULT_RESEKAI_EXE = Path(
 DEFAULT_APK_PATH = Path(
     os.environ.get(
         "SEKAI_APK_PATH",
-        str(WORKSPACE_ROOT / "temp" / "com.sega.pjsekai_v7.1.1" / "merged_7.1.1.apk"),
+        str(WORKSPACE_ROOT / "temp" / "pjsekai.apk"),
     )
 )
 DEFAULT_PYTHON_EXE = WORKSPACE_ROOT / ".venv" / "Scripts" / "python.exe"
 
 MASTER_DB_BASE_URL = "https://raw.githubusercontent.com/Sekai-World/sekai-master-db-diff/main/"
 
-# Verified JP 7.1.1 CDN parameters (2026-12, matched to merged_7.1.1.apk)
+# Verified JP 7.2.0 CDN parameters (2026-12-11, verified live against production versions.json & sssekai abcache)
 DEFAULT_CDN_CONFIG = {
     "app_region": "jp",
     "app_platform": "android",
-    "app_version": "7.1.1",
-    "app_hash": "6db704c5-ef80-4920-b7a4-bbddb7478093",
+    "app_version": "7.2.0",
+    "app_hash": "26c5fc54-a5bf-4a00-9f1b-f1bf93275465",
     "asset_host": "cf2d2388",
-    "asset_version": "7.1.0.100",
-    "asset_hash": "031ee347-8f39-4d65-91c1-00a91ad08f1d",
+    "asset_version": "7.2.0.10",
+    "asset_hash": "455d618c-9e16-4abf-8674-df47031395d2",
 }
 
 UNITY_FALLBACK_VERSION = "2022.3.62f2"
