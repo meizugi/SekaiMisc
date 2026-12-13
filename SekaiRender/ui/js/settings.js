@@ -1,4 +1,4 @@
-/* Theme toggle, Settings modal (Export preferences + Live 3D hotkeys), persistence */
+/* Theme toggle, Settings modal (Export & Offline Asset preferences), persistence */
 
 (() => {
   const S = window.Studio;

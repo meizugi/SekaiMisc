@@ -139,14 +139,7 @@ public partial class StoryViewer
         _actorStudioCam.enabled = false;
     }
 
-    private static void SetLayerRecursively(GameObject go, int layer)
-    {
-        if (go == null) return;
-        go.layer = layer;
-        Transform tr = go.transform;
-        for (int i = 0; i < tr.childCount; i++)
-            SetLayerRecursively(tr.GetChild(i).gameObject, layer);
-    }
+    private static void SetLayerRecursively(GameObject go, int layer) => SekaiViewerUtils.SetLayerRecursive(go, layer);
 
     private void RegisterMotionAssetsFromBundle(AssetBundle ab)
     {

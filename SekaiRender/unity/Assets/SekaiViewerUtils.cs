@@ -35,6 +35,17 @@ public static class SekaiViewerUtils
                     target[sh.name] = sh;
             }
         }
+        if (target.Count == 0)
+        {
+            foreach (string sub in new[] { "tutorial/shader", "ondemand/shader", "shaders", "shader" })
+            {
+                foreach (var sh in Resources.LoadAll<Shader>(sub))
+                {
+                    if (sh != null && sh.isSupported && !string.IsNullOrEmpty(sh.name) && !target.ContainsKey(sh.name))
+                        target[sh.name] = sh;
+                }
+            }
+        }
         foreach (string name in DefaultFallbackShaders)
         {
             if (target.ContainsKey(name)) continue;
@@ -71,10 +82,26 @@ public static class SekaiViewerUtils
 
     public static void SetLayerRecursive(GameObject root, int layer)
     {
-        if (root == null) return;
+        if (root == null || layer < 0) return;
         root.layer = layer;
-        foreach (Transform child in root.transform)
-            SetLayerRecursive(child.gameObject, layer);
+        Transform tr = root.transform;
+        for (int i = 0; i < tr.childCount; i++)
+            SetLayerRecursive(tr.GetChild(i).gameObject, layer);
+    }
+
+    public static Color ParseHexColor(string hex, Color fallback)
+    {
+        if (!string.IsNullOrEmpty(hex) && UnityEngine.ColorUtility.TryParseHtmlString(hex, out Color c))
+            return c;
+        return fallback;
+    }
+
+    public static Shader FindDesktopShader(Dictionary<string, Shader> desktopShaders, string primary, string fallback)
+    {
+        if (desktopShaders != null && !string.IsNullOrEmpty(primary)
+            && desktopShaders.TryGetValue(primary, out var s) && s != null && s.isSupported)
+            return s;
+        return Shader.Find(primary) ?? Shader.Find(fallback) ?? Shader.Find("Sprites/Default");
     }
 
     public static string EscapeJson(string s)

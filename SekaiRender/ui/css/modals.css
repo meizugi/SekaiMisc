@@ -1,4 +1,4 @@
-/* Modals: Costume Picker, Settings (Export + Hotkeys), Save Preset */
+/* Modals: Costume Picker, Settings (Export & Offline Assets), Save Preset */
 
 .modal {
   position: fixed;
@@ -569,33 +569,6 @@
   color: var(--ink);
   font-weight: 500;
   cursor: pointer;
-}
-
-.hotkey-table {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px 16px;
-}
-
-.hotkey-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
-  color: var(--ink-2);
-}
-
-kbd {
-  display: inline-block;
-  min-width: 24px;
-  text-align: center;
-  padding: 2px 6px;
-  border-radius: var(--r-xs);
-  border: 1px solid var(--line-strong);
-  background: var(--surface-2);
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  color: var(--ink);
 }
 
 /* Preset Modal */

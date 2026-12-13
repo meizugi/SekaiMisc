@@ -68,6 +68,20 @@ public partial class MysekaiViewer : MonoBehaviour
     }
 
     [Serializable]
+    public class EmoticonBundleEntry
+    {
+        public string name;
+        public string path;
+    }
+
+    [Serializable]
+    public class SeAudioEntry
+    {
+        public string key;
+        public string path;
+    }
+
+    [Serializable]
     public class FixtureCommand
     {
         public string fixtureName;
@@ -75,6 +89,8 @@ public partial class MysekaiViewer : MonoBehaviour
         public string timelineBundle;
         public string timelineName;
         public string[] depBundles;
+        public EmoticonBundleEntry[] emoticonBundles;
+        public SeAudioEntry[] seAudioMap;
         public CompanionSpec[] companions;
         public int desiredSlots = 1;
         public string surface; // "ground" (default), "low" (0.22m), "table" (0.35m)
@@ -113,7 +129,38 @@ public partial class MysekaiViewer : MonoBehaviour
     private struct MouthPreset
     {
         public int closeIdx;
+        public int middleIdx;
         public int openIdx;
+    }
+
+    private struct TimeWindow
+    {
+        public double start;
+        public double end;
+    }
+
+    private struct EmoticonCue
+    {
+        public double start;
+        public double end;
+        public string emoticonName;
+        public GameObject instance;
+    }
+
+    private struct SeCue
+    {
+        public double start;
+        public double end;
+        public string cueName;
+        public bool stopOnExit;
+        public bool triggered;
+        public bool stopped;
+    }
+
+    private struct IntTextureCue
+    {
+        public double time;
+        public int texIndex;
     }
 
     private struct EyeCue
@@ -147,8 +194,11 @@ public partial class MysekaiViewer : MonoBehaviour
     private Transform _stageRoot;
     private Transform _lightRoot;
     private Camera _cam;
+    private AudioSource _seAudioSource;
     private GameObject _floorDisc;
     private Material _floorMat;
+    private GameObject _roomFloor;
+    private Material _roomFloorMat;
     private string _currentBackdrop = "light";
 
     private float _yawDeg = 180f;
@@ -179,10 +229,12 @@ public partial class MysekaiViewer : MonoBehaviour
 
     // Facial & blink state
     private EyePreset _activeEye = new EyePreset { openIdx = 1, closeIdx = 5, blinkEnabled = true };
-    private MouthPreset _activeMouth = new MouthPreset { closeIdx = 1, openIdx = 3 };
+    private MouthPreset _activeMouth = new MouthPreset { closeIdx = 1, middleIdx = -1, openIdx = 3 };
     private float _blinkTimer = 3.2f;
     private float _blinkHold;
     private bool _isBlinking;
+    private bool _blinkSuppressed;
+    private int _activeMouthAppliedIdx = -1;
 
     // Motion PlayableGraph state (_S -> _L -> _E chain or single looping clip)
     private PlayableGraph _motionGraph;
@@ -209,11 +261,17 @@ public partial class MysekaiViewer : MonoBehaviour
         public float blinkTimer = 3.4f;
         public float blinkHold;
         public bool isBlinking;
+        public bool blinkSuppressed;
+        public int activeMouthAppliedIdx = -1;
         public readonly List<EyeCue> eyeCues = new List<EyeCue>();
         public readonly List<MouthCue> mouthCues = new List<MouthCue>();
+        public readonly List<TimeWindow> lipSyncWindows = new List<TimeWindow>();
+        public readonly List<TimeWindow> blinkWindows = new List<TimeWindow>();
+        public readonly List<EmoticonCue> emoticonCues = new List<EmoticonCue>();
         public int lastEyeCueIdx = -1;
         public int lastMouthCueIdx = -1;
         public string boundTrackName;
+        public Transform headBone;
         public Vector3 anchorPos;
         public Quaternion anchorRot = Quaternion.identity;
     }
@@ -223,6 +281,8 @@ public partial class MysekaiViewer : MonoBehaviour
     private GameObject _fixturePedestal;
     private PlayableDirector _fixtureDirector;
     private readonly List<string> _fixtureBundleKeys = new List<string>();
+    private readonly Dictionary<string, GameObject> _emoticonPrefabs = new Dictionary<string, GameObject>(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, AudioClip> _seAudioClips = new Dictionary<string, AudioClip>(StringComparer.OrdinalIgnoreCase);
     private readonly List<CompanionActor> _companions = new List<CompanionActor>();
     private readonly List<string> _companionBundleKeys = new List<string>();
     private bool _fixtureActive;
@@ -230,12 +290,22 @@ public partial class MysekaiViewer : MonoBehaviour
     private bool _fixtureHasChibiTrack;
     private bool _fixtureLooping;
     private double _fixtureDuration;
-    private float _fixtureHoldTimer;
     private float _fixtureAnchorRadius = 0.65f;
     private Vector3 _primaryAnchorPos;
     private Quaternion _primaryAnchorRot = Quaternion.identity;
+    private Transform _primaryHeadBone;
     private readonly List<EyeCue> _fixtureEyeCues = new List<EyeCue>();
     private readonly List<MouthCue> _fixtureMouthCues = new List<MouthCue>();
+    private readonly List<TimeWindow> _fixtureLipSyncWindows = new List<TimeWindow>();
+    private readonly List<TimeWindow> _fixtureBlinkWindows = new List<TimeWindow>();
+    private readonly List<EmoticonCue> _fixtureEmoticonCues = new List<EmoticonCue>();
+    private readonly List<SeCue> _fixtureSeCues = new List<SeCue>();
+    private readonly List<Material> _fixtureCharEyeMats = new List<Material>();
+    private readonly List<Material> _fixtureCharMouthMats = new List<Material>();
+    private readonly List<IntTextureCue> _fixtureCharEyeCues = new List<IntTextureCue>();
+    private readonly List<IntTextureCue> _fixtureCharMouthCues = new List<IntTextureCue>();
+    private int _lastFixtureCharEyeIdx = -1;
+    private int _lastFixtureCharMouthIdx = -1;
     private int _lastEyeCueIdx = -1;
     private int _lastMouthCueIdx = -1;
 
@@ -348,6 +418,11 @@ public partial class MysekaiViewer : MonoBehaviour
         ClearActiveFixture(returnToIdle: false);
         DestroyMotionGraph();
         if (_chibiRoot != null) Destroy(_chibiRoot);
+        if (_floorMat != null) Destroy(_floorMat);
+        if (_roomFloorMat != null) Destroy(_roomFloorMat);
+        foreach (var c in _seAudioClips.Values)
+            if (c != null) Destroy(c);
+        _seAudioClips.Clear();
         foreach (var kv in _loadedBundles)
         {
             if (kv.Value != null)
@@ -436,8 +511,9 @@ public partial class MysekaiViewer : MonoBehaviour
                         string mName = GetFieldOrPropValue(item, "Name") as string;
                         if (string.IsNullOrEmpty(mName)) continue;
                         int closeIdx = ConvertToInt(GetFieldOrPropValue(item, "CloseLipSyncIndex"), 1);
+                        int midIdx = ConvertToInt(GetFieldOrPropValue(item, "MiddleLipSyncIndex"), -1);
                         int openIdx = ConvertToInt(GetFieldOrPropValue(item, "OpenLipSyncIndex"), 3);
-                        _mouthPresets[mName] = new MouthPreset { closeIdx = closeIdx, openIdx = openIdx };
+                        _mouthPresets[mName] = new MouthPreset { closeIdx = closeIdx, middleIdx = midIdx, openIdx = openIdx };
                     }
                 }
                 else if (nm.IndexOf("NPCAvatarDefaultFacialData", StringComparison.OrdinalIgnoreCase) >= 0)

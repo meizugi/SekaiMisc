@@ -56,7 +56,7 @@
       <div class="topbar-actions">
         <button id="btnCatalogUpdate" class="btn btn-sm btn-update-catalog hidden" type="button" title="New Project SEKAI JP songs or costumes available — click to refresh">New JP Songs · Refresh</button>
         <button id="btnAppUpdate" class="btn btn-sm btn-update-app hidden" type="button" title="New SekaiRender update available">Update Available</button>
-        <button id="btnSettings" class="btn btn-icon" type="button" title="Export settings & live hotkeys">Settings</button>
+        <button id="btnSettings" class="btn btn-icon" type="button" title="Export & offline asset settings">Settings</button>
         <button id="btnTheme" class="btn btn-icon" type="button" title="Toggle Daylight / Stage Night theme">Night</button>
         <button id="btnWatchLive" class="btn btn-primary btn-chamfer" type="button" disabled>Watch Live 3D</button>
         <button id="btnStop" class="btn btn-danger" type="button">Stop</button>
@@ -238,7 +238,7 @@
           <div class="gacha-panel-head">
             <div>
               <span class="eyebrow">CRYSTAL ORB SLOTS</span>
-              <div class="gacha-hotkey-note">Click any orb slot to cycle between 2★ Blue, 3★ Gold, and 4★ Rainbow.</div>
+              <div id="gachaOrbHint" class="gacha-hotkey-note">Click any orb slot to cycle between 2★ Blue, 3★ Gold, and 4★ Rainbow.</div>
             </div>
             <div class="gacha-preset-row">
               <button id="btnGachaRoll" class="btn btn-sm btn-primary" type="button">Roll Random</button>
@@ -527,6 +527,7 @@
             </div>
             <div class="cv-backdrop-swatches" id="cvBackdropSwatches" title="Studio background">
               <button type="button" class="cv-swatch is-light active" data-backdrop="light" title="Light Studio"></button>
+              <button type="button" class="cv-swatch is-teal" data-backdrop="dressroom" title="Dressroom Stage"></button>
               <button type="button" class="cv-swatch is-dark" data-backdrop="dark" title="Dark Studio"></button>
               <button type="button" class="cv-swatch is-pastel" data-backdrop="pastel" title="Pastel Studio"></button>
               <button type="button" class="cv-swatch is-teal" data-backdrop="teal" title="SEKAI Teal"></button>
@@ -617,6 +618,7 @@
             </div>
             <div class="cv-backdrop-swatches" id="msBackdropSwatches" title="Studio background">
               <button type="button" class="cv-swatch is-light active" data-ms-backdrop="light" title="Light Studio"></button>
+              <button type="button" class="cv-swatch is-pastel" data-ms-backdrop="room" title="MySEKAI Room"></button>
               <button type="button" class="cv-swatch is-dark" data-ms-backdrop="dark" title="Dark Studio"></button>
               <button type="button" class="cv-swatch is-pastel" data-ms-backdrop="pastel" title="Pastel Studio"></button>
               <button type="button" class="cv-swatch ms-swatch is-mint" data-ms-backdrop="mint" title="SEKAI Mint"></button>
@@ -829,7 +831,7 @@
     </div>
   </div>
 
-  <!-- Settings Modal (MP4 Export Settings + Live 3D Hotkeys) -->
+  <!-- Settings Modal (MP4 Export & Offline Asset Settings) -->
   <div id="settingsModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
     <div class="modal-backdrop" id="settingsModalBackdrop"></div>
     <div class="modal-box modal-box-md">
@@ -902,24 +904,6 @@
               <input id="expSyncInsert" type="checkbox" checked />
               <span>Sync insert characters</span>
             </label>
-          </div>
-        </section>
-
-        <section class="settings-group">
-          <div class="eyebrow">WINDOW HOTKEYS</div>
-          <div class="hotkey-table">
-            <div class="hotkey-row"><kbd>Space</kbd><span>Play / Pause playback</span></div>
-            <div class="hotkey-row"><kbd>←</kbd> / <kbd>→</kbd><span>Seek backward / forward 5 seconds</span></div>
-            <div class="hotkey-row"><kbd>Enter</kbd><span>Trigger gacha pull animation</span></div>
-            <div class="hotkey-row"><kbd>1</kbd>–<kbd>5</kbd><span>Switch rarity or camera preset</span></div>
-            <div class="hotkey-row"><kbd>M</kbd><span>Mute / Unmute audio</span></div>
-            <div class="hotkey-row"><kbd>H</kbd><span>Toggle on-screen HUD overlay</span></div>
-            <div class="hotkey-row"><kbd>R</kbd><span>Restart playback or reset camera</span></div>
-            <div class="hotkey-row"><kbd>T</kbd><span>Toggle subtitles or 10-pull</span></div>
-            <div class="hotkey-row"><kbd>WASD</kbd> / <kbd>Q</kbd><kbd>E</kbd><span>Free-roam camera movement</span></div>
-            <div class="hotkey-row"><kbd>C</kbd><span>Toggle stage / free-roam camera</span></div>
-            <div class="hotkey-row"><kbd>PgUp</kbd> / <kbd>PgDn</kbd><span>Previous / Next chapter</span></div>
-            <div class="hotkey-row"><kbd>Esc</kbd><span>Close window or dialog</span></div>
           </div>
         </section>
 

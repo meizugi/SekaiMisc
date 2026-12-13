@@ -119,33 +119,7 @@ public partial class MvViewer
             Debug.LogWarning("[MvViewer] Unmatched shaders: " + string.Join(", ", unmatchedNames));
     }
 
-    private static void LoadDesktopShaders()
-    {
-        _desktopShaders.Clear();
-        var reg = Resources.Load<SekaiShaderRegistry>("SekaiShaderRegistry");
-        if (reg != null && reg.shaders != null)
-        {
-            for (int i = 0; i < reg.shaders.Length; i++)
-            {
-                var s = reg.shaders[i];
-                if (s != null && !string.IsNullOrEmpty(s.name) && !_desktopShaders.ContainsKey(s.name))
-                    _desktopShaders[s.name] = s;
-            }
-        }
-        if (_desktopShaders.Count == 0)
-        {
-            foreach (string sub in new[] { "tutorial/shader", "ondemand/shader", "shaders", "shader" })
-            {
-                var arr = Resources.LoadAll<Shader>(sub);
-                for (int i = 0; i < arr.Length; i++)
-                {
-                    var s = arr[i];
-                    if (s != null && !string.IsNullOrEmpty(s.name) && !_desktopShaders.ContainsKey(s.name))
-                        _desktopShaders[s.name] = s;
-                }
-            }
-        }
-    }
+    private static void LoadDesktopShaders() => SekaiViewerUtils.LoadDesktopShaders(_desktopShaders, "MvViewer");
 
     private static void IndexBundleAssets(AssetBundle ab)
     {
@@ -354,17 +328,7 @@ public partial class MvViewer
         return null;
     }
 
-    private static void SetLayerRecursive(GameObject go, int layer)
-    {
-        if (go == null || layer < 0) return;
-        foreach (var t in go.GetComponentsInChildren<Transform>(true))
-            t.gameObject.layer = layer;
-    }
+    private static void SetLayerRecursive(GameObject go, int layer) => SekaiViewerUtils.SetLayerRecursive(go, layer);
 
-    private static Color ParseHexColor(string hex, Color fallback)
-    {
-        if (!string.IsNullOrEmpty(hex) && UnityEngine.ColorUtility.TryParseHtmlString(hex, out Color c))
-            return c;
-        return fallback;
-    }
+    private static Color ParseHexColor(string hex, Color fallback) => SekaiViewerUtils.ParseHexColor(hex, fallback);
 }

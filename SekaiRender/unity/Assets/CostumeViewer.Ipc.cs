@@ -162,6 +162,7 @@ public partial class CostumeViewer
         var prevRt = _cam.targetTexture;
         var prevActive = RenderTexture.active;
         bool prevFloor = _floorDisc != null && _floorDisc.activeSelf;
+        bool prevPedestal = _dressroomPedestal != null && _dressroomPedestal.activeSelf;
 
         var rt = new RenderTexture(w, h, 24, RenderTextureFormat.ARGB32) { antiAliasing = 4 };
         rt.Create();
@@ -171,6 +172,7 @@ public partial class CostumeViewer
             {
                 _cam.backgroundColor = new Color(0f, 0f, 0f, 0f);
                 if (_floorDisc != null) _floorDisc.SetActive(false);
+                if (_dressroomPedestal != null) _dressroomPedestal.SetActive(false);
             }
             _cam.targetTexture = rt;
             _cam.Render();
@@ -191,6 +193,7 @@ public partial class CostumeViewer
             _cam.targetTexture = prevRt;
             _cam.backgroundColor = prevBg;
             if (_floorDisc != null) _floorDisc.SetActive(prevFloor);
+            if (_dressroomPedestal != null) _dressroomPedestal.SetActive(prevPedestal);
             RenderTexture.active = prevActive;
             rt.Release();
             Destroy(rt);
@@ -372,12 +375,7 @@ public partial class CostumeViewer
 
     private static void SetLayerRecursive(GameObject go, int layer) => SekaiViewerUtils.SetLayerRecursive(go, layer);
 
-    private static Color ParseHexColor(string hex, Color fallback)
-    {
-        if (!string.IsNullOrEmpty(hex) && UnityEngine.ColorUtility.TryParseHtmlString(hex, out var c))
-            return c;
-        return fallback;
-    }
+    private static Color ParseHexColor(string hex, Color fallback) => SekaiViewerUtils.ParseHexColor(hex, fallback);
 
     private static void QuitWithCode(int code)
     {

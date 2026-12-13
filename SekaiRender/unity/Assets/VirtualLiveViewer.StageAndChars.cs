@@ -42,21 +42,7 @@ public partial class VirtualLiveViewer
     private RenderGlobalSettings _renderGlobalSettings;
     private readonly List<RenderCharacterAmbientLight> _renderCharAmbientLights = new List<RenderCharacterAmbientLight>();
 
-    private void LoadDesktopShaders()
-    {
-        _desktopShaders.Clear();
-        var reg = Resources.Load<SekaiShaderRegistry>("SekaiShaderRegistry");
-        if (reg != null && reg.shaders != null)
-        {
-            for (int i = 0; i < reg.shaders.Length; i++)
-            {
-                var sh = reg.shaders[i];
-                if (sh != null && sh.isSupported && !string.IsNullOrEmpty(sh.name))
-                    _desktopShaders[sh.name] = sh;
-            }
-        }
-        Debug.Log($"[VirtualLiveViewer] Desktop shader registry: {_desktopShaders.Count} shaders.");
-    }
+    private void LoadDesktopShaders() => SekaiViewerUtils.LoadDesktopShaders(_desktopShaders, "VirtualLiveViewer");
 
     private void LoadAllBundles(string[] coreFiles, string[] allFiles)
     {
@@ -277,14 +263,7 @@ public partial class VirtualLiveViewer
         }
     }
 
-    private static void SetLayerRecursive(GameObject root, int layer)
-    {
-        if (root == null) return;
-        root.layer = layer;
-        var tr = root.transform;
-        for (int i = 0; i < tr.childCount; i++)
-            SetLayerRecursive(tr.GetChild(i).gameObject, layer);
-    }
+    private static void SetLayerRecursive(GameObject root, int layer) => SekaiViewerUtils.SetLayerRecursive(root, layer);
 
     private T LoadAsset<T>(string assetPath) where T : UnityEngine.Object
     {

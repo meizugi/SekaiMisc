@@ -57,6 +57,9 @@ public partial class CostumeViewer
         urpCam.renderPostProcessing = false;
         urpCam.antialiasing = AntialiasingMode.SubpixelMorphologicalAntiAliasing;
         urpCam.antialiasingQuality = AntialiasingQuality.High;
+        urpCam.requiresDepthTexture = true;
+        // Official dressroom (ModelRenderStudioBase) uses URP Forward + SMAA High + ShadowController so solid & transparent backdrops stay exact without stage bloom blowout
+        try { urpCam.SetRenderer(0); } catch { }
 
         // Official Project SEKAI dressroom lighting rig (mirrors ModelRenderStudioBase.Initialize + MvViewer)
         try
@@ -140,6 +143,26 @@ public partial class CostumeViewer
         floorMr.sharedMaterial = _floorMat;
         floorMr.shadowCastingMode = ShadowCastingMode.Off;
         floorMr.receiveShadows = false;
+
+        // Optional in-game dressroom turntable pedestal ring (shown on "dressroom" backdrop; stays below bloom threshold)
+        _dressroomPedestal = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+        _dressroomPedestal.name = "DressroomTurntable";
+        var pCol = _dressroomPedestal.GetComponent<Collider>();
+        if (pCol != null) Destroy(pCol);
+        _dressroomPedestal.transform.position = new Vector3(0f, -0.025f, 0f);
+        _dressroomPedestal.transform.localScale = new Vector3(1.25f, 0.024f, 1.25f);
+        _dressroomPedestal.layer = LayerID.LiveMV;
+        Shader pedSh = Resources.Load<Shader>("SekaiMysekaiToon") ?? Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Universal Render Pipeline/Unlit") ?? discShader;
+        _dressroomPedestalMat = new Material(pedSh);
+        if (_dressroomPedestalMat.HasProperty("_BaseColor")) _dressroomPedestalMat.SetColor("_BaseColor", new Color(0.76f, 0.85f, 0.88f, 1f));
+        if (_dressroomPedestalMat.HasProperty("_Color")) _dressroomPedestalMat.SetColor("_Color", new Color(0.76f, 0.85f, 0.88f, 1f));
+        if (_dressroomPedestalMat.HasProperty("_ShadeColor")) _dressroomPedestalMat.SetColor("_ShadeColor", new Color(0.64f, 0.74f, 0.80f, 1f));
+        if (_dressroomPedestalMat.HasProperty("_RimColor")) _dressroomPedestalMat.SetColor("_RimColor", new Color(0.84f, 0.92f, 0.94f, 0.15f));
+        var pedMr = _dressroomPedestal.GetComponent<MeshRenderer>();
+        pedMr.sharedMaterial = _dressroomPedestalMat;
+        pedMr.shadowCastingMode = ShadowCastingMode.Off;
+        pedMr.receiveShadows = false;
+        _dressroomPedestal.SetActive(false);
     }
 
     private void ApplyBackdrop(string name)
@@ -147,9 +170,16 @@ public partial class CostumeViewer
         string key = string.IsNullOrEmpty(name) ? "light" : name.Trim().ToLowerInvariant();
         _currentBackdrop = key;
         if (_cam == null) return;
+        if (_dressroomPedestal != null) _dressroomPedestal.SetActive(false);
 
         switch (key)
         {
+            case "dressroom":
+                _cam.backgroundColor = new Color(0.875f, 0.945f, 0.965f, 1f);
+                if (_floorDisc != null) _floorDisc.SetActive(true);
+                if (_floorMat != null) _floorMat.color = new Color(0.06f, 0.30f, 0.36f, 0.16f);
+                if (_dressroomPedestal != null) _dressroomPedestal.SetActive(true);
+                break;
             case "dark":
                 _cam.backgroundColor = new Color(0.082f, 0.106f, 0.157f, 1f);
                 if (_floorDisc != null) _floorDisc.SetActive(true);
@@ -181,20 +211,7 @@ public partial class CostumeViewer
     // =========================================================================
     // AssetBundle & Desktop Shader Management
     // =========================================================================
-    private void LoadDesktopShaders()
-    {
-        _desktopShaders.Clear();
-        var reg = Resources.Load<SekaiShaderRegistry>("SekaiShaderRegistry");
-        if (reg != null && reg.shaders != null)
-        {
-            for (int i = 0; i < reg.shaders.Length; i++)
-            {
-                var s = reg.shaders[i];
-                if (s != null && !string.IsNullOrEmpty(s.name) && !_desktopShaders.ContainsKey(s.name))
-                    _desktopShaders[s.name] = s;
-            }
-        }
-    }
+    private void LoadDesktopShaders() => SekaiViewerUtils.LoadDesktopShaders(_desktopShaders, "CostumeViewer");
 
     private void LoadCoreBundles(string[] coreFiles)
     {

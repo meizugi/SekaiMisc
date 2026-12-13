@@ -8,10 +8,21 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import fields as _dc_fields
+from pathlib import Path
 from typing import Callable
 
+import msgpack
 from requests.adapters import HTTPAdapter
-from sssekai.abcache import AbCache, AbCacheConfig
+from sssekai.abcache import (
+    CACHE_FORMAT_VERSION,
+    CACHE_MAGIC,
+    AbCache,
+    AbCacheConfig,
+    AbCacheEntry,
+    SSSekaiDatabase,
+    fromdict as _ab_fromdict,
+)
 from sssekai.abcache.fs import AbCacheFilesystem
 
 from .audio_decoder import decode_vocal_bundle_to_wav
@@ -91,6 +102,46 @@ def _invalidate_cached_abcache() -> None:
         _CACHED_FS = None
 
 
+_AB_ENTRY_FIELDS: frozenset[str] = frozenset(f.name for f in _dc_fields(AbCacheEntry))
+
+
+def _load_abcache_fast(path: Path) -> AbCache:
+    """Load sssekai abcache.db ~30-50x faster by bypassing dataclass reflection on the ~100k bundle entries."""
+    data = path.read_bytes()
+    if not data.startswith(CACHE_MAGIC) or len(data) <= len(CACHE_MAGIC) or data[len(CACHE_MAGIC)] != CACHE_FORMAT_VERSION:
+        with open(path, "rb") as f:
+            return AbCache.from_file(f)
+
+    try:
+        raw = msgpack.unpackb(data[len(CACHE_MAGIC) + 1 :], raw=False, strict_map_key=False)
+        if not isinstance(raw, dict):
+            raise ValueError("Not a dict")
+        idx_raw = raw.get("sekai_abcache_index")
+        raw_bundles = idx_raw.pop("bundles", None) if isinstance(idx_raw, dict) else None
+        database = _ab_fromdict(SSSekaiDatabase, raw, warn_missing_fields=False)
+        if not isinstance(database, SSSekaiDatabase) or database.config is None:
+            raise ValueError("Missing config")
+        if database.config.version is not None:
+            database.config.version = tuple(database.config.version)
+        if database.sekai_abcache_index is not None and isinstance(raw_bundles, dict):
+            valid = _AB_ENTRY_FIELDS
+            bundles_out: dict[str, AbCacheEntry] = {}
+            for k, v in raw_bundles.items():
+                if isinstance(v, dict):
+                    try:
+                        bundles_out[k] = AbCacheEntry(**v)
+                    except TypeError:
+                        bundles_out[k] = AbCacheEntry(**{fk: fv for fk, fv in v.items() if fk in valid})
+            database.sekai_abcache_index.bundles = bundles_out
+        ab = AbCache()
+        ab.database = database
+        ab.headers.update(database.cached_headers or {})
+        return ab
+    except Exception:
+        with open(path, "rb") as f:
+            return AbCache.from_file(f)
+
+
 def _get_cached_abcache_fs(force_reload: bool = False) -> tuple[AbCache, AbCacheFilesystem]:
     """Return a cached in-process AbCache + AbCacheFilesystem with a persistent keep-alive pool."""
     global _CACHED_ABCACHE_SIG, _CACHED_ABCACHE, _CACHED_FS
@@ -104,8 +155,7 @@ def _get_cached_abcache_fs(force_reload: bool = False) -> tuple[AbCache, AbCache
                 _CACHED_ABCACHE.close()
             except Exception:
                 pass
-        with open(ABCACHE_PATH, "rb") as f:
-            ab = AbCache.from_file(f)
+        ab = _load_abcache_fast(ABCACHE_PATH)
         adapter = HTTPAdapter(pool_connections=32, pool_maxsize=32, max_retries=1)
         ab.mount("https://", adapter)
         ab.mount("http://", adapter)

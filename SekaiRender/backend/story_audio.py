@@ -9,7 +9,6 @@ import re
 import subprocess
 import warnings
 from pathlib import Path
-from typing import Any
 
 import UnityPy
 
@@ -188,8 +187,3 @@ def decode_story_audio_bundles_with_meta(
             if loops:
                 bgm_loops.update(loops)
     return audio_map, bgm_loops
-
-
-def decode_story_audio_bundles(audio_bundles: list[str], scenario_id: str) -> dict[str, str]:
-    audio_map, _ = decode_story_audio_bundles_with_meta(audio_bundles, scenario_id)
-    return audio_map

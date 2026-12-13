@@ -118,6 +118,8 @@ public partial class CostumeViewer : MonoBehaviour
     private Transform _stageRoot;
     private GameObject _floorDisc;
     private Material _floorMat;
+    private GameObject _dressroomPedestal;
+    private Material _dressroomPedestalMat;
     private string _currentBackdrop = "light";
     private MethodInfo _charaUpdateMethod;
     private bool _waterEyeLoaded;
@@ -312,6 +314,7 @@ public partial class CostumeViewer : MonoBehaviour
         _coreBundlesByPath.Clear();
         _assetIndex.Clear();
         if (_floorMat != null) Destroy(_floorMat);
+        if (_dressroomPedestalMat != null) Destroy(_dressroomPedestalMat);
     }
 
 }

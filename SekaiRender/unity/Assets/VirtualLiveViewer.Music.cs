@@ -68,7 +68,9 @@ public partial class VirtualLiveViewer
         _directorCam.cullingMask = ~0;
         var dUrp = _directorCam.GetComponent<UniversalAdditionalCameraData>() ?? _directorCam.gameObject.AddComponent<UniversalAdditionalCameraData>();
         dUrp.renderPostProcessing = false;
-        dUrp.antialiasing = AntialiasingMode.None;
+        dUrp.antialiasing = AntialiasingMode.SubpixelMorphologicalAntiAliasing;
+        dUrp.antialiasingQuality = AntialiasingQuality.High;
+        dUrp.requiresDepthTexture = true;
         if (_directorPostEffect != null)
         {
             try
@@ -76,7 +78,7 @@ public partial class VirtualLiveViewer
                 dUrp.SetRenderer(5);
                 _directorPostEffect.Setup(default, RenderingQuality.High);
                 _directorPostEffect.Reset();
-                _directorPostEffect.SetAntiAliasing(AntialiasingMode.None);
+                _directorPostEffect.SetAntiAliasing(AntialiasingMode.SubpixelMorphologicalAntiAliasing);
                 _directorPostEffect.enabled = true;
             }
             catch (Exception ex)
@@ -107,6 +109,14 @@ public partial class VirtualLiveViewer
             bindings["MusicExtension"] = _musicExtensionObj;
             foreach (var cg in _musicExtensionObj.GetComponentsInChildren<ControlGroupBase>(true))
                 bindings[cg.name] = cg;
+        }
+
+        // Bind WaterCausticsProjector (SekaiGlobalFlipBookProjector) if present on stage or in bundles
+        _waterCaustics = _stageRoot != null ? _stageRoot.GetComponentInChildren<SekaiGlobalFlipBookProjector>(true) : null;
+        if (_waterCaustics != null)
+        {
+            try { _waterCaustics.Setup(); } catch { }
+            bindings["WaterCausticsProjector"] = _waterCaustics;
         }
         int spawnedItems = 0;
         for (int i = 0; i < _musicChars.Count; i++)

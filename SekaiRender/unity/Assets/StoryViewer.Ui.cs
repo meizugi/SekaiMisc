@@ -16,10 +16,20 @@ public partial class StoryViewer
 
     private Image _fadeOverlayImg;
 
-    // Real Project SEKAI ScenarioTelop prefab
+    // Real Project SEKAI ScenarioTelop prefab + official Show/Hide clips (ac_scenario_telop_v2_01)
     private GameObject _telopRoot;
+    private GameObject _telopAnimRoot;
     private CanvasGroup _telopGroup;
     private TMP_Text _telopTmpText;
+    private AnimationClip _telopShowClip;
+    private AnimationClip _telopHideClip;
+    private RectTransform _telopBaseRect;
+    private CanvasGroup _telopBaseGroup;
+    private RectTransform _telopTextRect;
+    private CanvasGroup _telopTextGroup;
+    private float _telopShowDur = 1f / 3f;
+    private float _telopHoldDur = 2.0f;
+    private float _telopHideDur = 1f / 3f;
 
     // Centered FullScreenText narration overlay & SimpleSelectable choice overlay
     private GameObject _fullScreenTextRoot;
@@ -351,29 +361,51 @@ public partial class StoryViewer
 
         _telopRoot = inst;
         _telopGroup = inst.GetComponent<CanvasGroup>() ?? inst.AddComponent<CanvasGroup>();
-        _telopGroup.alpha = 0f;
+        _telopGroup.alpha = 1f;
         _telopGroup.blocksRaycasts = false;
 
         var rt = inst.GetComponent<RectTransform>();
         if (rt != null) StretchFull(rt);
 
-        // scenariotelop.prefab ships with anim_root.localScale=(0,1,1) and child CanvasGroup.alpha=0
-        // expecting ac_scenario_telop_v2_01 Animator to animate them in; reset them so root _telopGroup drives fade.
-        foreach (var childTr in inst.GetComponentsInChildren<Transform>(true))
+        // Extract official Show (clip_scenario_telop_v2_01) and Hide (clip_scenario_telop_v2_02)
+        // clips from anim_root's AnimatorController (kept disabled so SampleAnimation drives them deterministically).
+        Transform animRootTr = FindDeepChild(inst.transform, "anim_root");
+        _telopAnimRoot = animRootTr != null ? animRootTr.gameObject : inst;
+        var telopAnim = _telopAnimRoot.GetComponent<Animator>();
+        if (telopAnim != null && telopAnim.runtimeAnimatorController != null)
         {
-            if (childTr != inst.transform)
-                childTr.localScale = Vector3.one;
+            foreach (var clip in telopAnim.runtimeAnimatorController.animationClips)
+            {
+                if (clip == null) continue;
+                if (clip.name.IndexOf("01", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    clip.name.IndexOf("start", StringComparison.OrdinalIgnoreCase) >= 0)
+                    _telopShowClip = clip;
+                else if (clip.name.IndexOf("02", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                         clip.name.IndexOf("end", StringComparison.OrdinalIgnoreCase) >= 0)
+                    _telopHideClip = clip;
+            }
         }
-        foreach (var cg in inst.GetComponentsInChildren<CanvasGroup>(true))
+        if (_telopShowClip == null)
+            _telopShowClip = Resources.Load<AnimationClip>("scenario/animations/clip_scenario_telop_v2_01");
+        if (_telopHideClip == null)
+            _telopHideClip = Resources.Load<AnimationClip>("scenario/animations/clip_scenario_telop_v2_02");
+
+        Transform baseTr = FindDeepChild(_telopAnimRoot.transform, "Base");
+        if (baseTr != null)
         {
-            if (cg != _telopGroup)
-                cg.alpha = 1f;
+            _telopBaseRect = baseTr.GetComponent<RectTransform>();
+            _telopBaseGroup = baseTr.GetComponent<CanvasGroup>();
         }
 
         Transform tap = FindDeepChild(inst.transform, "TapArea");
         if (tap != null) tap.gameObject.SetActive(false);
 
         Transform txtTr = FindDeepChild(inst.transform, "Text");
+        if (txtTr != null)
+        {
+            _telopTextRect = txtTr.GetComponent<RectTransform>();
+            _telopTextGroup = txtTr.GetComponent<CanvasGroup>();
+        }
         _telopTmpText = txtTr != null ? txtTr.GetComponent<TMP_Text>() : inst.GetComponentInChildren<TMP_Text>(true);
         ApplyJapaneseTmpFont(_telopTmpText, bold: false, isOutline: false);
         if (_telopTmpText != null) _telopTmpText.text = "";
@@ -383,7 +415,7 @@ public partial class StoryViewer
             img.raycastTarget = false;
 
         _telopRoot.SetActive(false);
-        Debug.Log($"[StoryViewer] Instantiated official ScenarioTelop prefab (text={_telopTmpText != null})");
+        Debug.Log($"[StoryViewer] Instantiated official ScenarioTelop prefab (text={_telopTmpText != null}, showClip={_telopShowClip != null}, hideClip={_telopHideClip != null})");
     }
 
     private void ApplyMenuTmpFont(TMP_Text tmp, bool bold)
@@ -937,30 +969,79 @@ public partial class StoryViewer
         _fadeOverlayImg.enabled = !(_fadeWipeOpening && _fadeWipeProgress >= 0.999f);
     }
 
-    private void ShowTelopBanner(string text, float duration)
+    private float ShowTelopBanner(string text, float holdDuration)
     {
-        if (_telopRoot == null || string.IsNullOrEmpty(text)) return;
+        if (_telopRoot == null || string.IsNullOrEmpty(text)) return 0f;
         if (_telopTmpText != null) _telopTmpText.text = text;
-        _telopDuration = Mathf.Max(1.0f, duration);
+        _telopShowDur = (_telopShowClip != null && _telopShowClip.length > 0.01f) ? _telopShowClip.length : (1f / 3f);
+        _telopHideDur = (_telopHideClip != null && _telopHideClip.length > 0.01f) ? _telopHideClip.length : (1f / 3f);
+        _telopHoldDur = Mathf.Max(0.4f, holdDuration);
+        _telopDuration = _telopShowDur + _telopHoldDur + _telopHideDur;
         _telopTimer = _telopDuration;
+        if (_telopGroup != null) _telopGroup.alpha = 1f;
         _telopRoot.SetActive(true);
         UpdateTelopVisual();
+        return _telopDuration;
     }
 
     private void UpdateTelopVisual()
     {
-        if (_telopRoot == null || _telopGroup == null) return;
-        if (_telopTimer <= 0.001f)
+        if (_telopRoot == null) return;
+        if (_telopTimer <= 0.0005f)
         {
-            _telopGroup.alpha = 0f;
+            if (_telopHideClip != null && _telopAnimRoot != null)
+                _telopHideClip.SampleAnimation(_telopAnimRoot, _telopHideDur);
+            if (_telopBaseGroup != null) _telopBaseGroup.alpha = 0f;
+            if (_telopTextGroup != null) _telopTextGroup.alpha = 0f;
+            if (_telopGroup != null) _telopGroup.alpha = 0f;
             _telopRoot.SetActive(false);
             return;
         }
-        float elapsed = _telopDuration - _telopTimer;
-        float alpha = 1f;
-        if (elapsed < 0.25f) alpha = elapsed / 0.25f;
-        else if (_telopTimer < 0.35f) alpha = _telopTimer / 0.35f;
-        _telopGroup.alpha = Mathf.Clamp01(alpha);
+
+        if (_telopGroup != null) _telopGroup.alpha = 1f;
+        float elapsed = Mathf.Clamp(_telopDuration - _telopTimer, 0f, _telopDuration);
+        float hideStart = _telopShowDur + _telopHoldDur;
+
+        if (_telopShowClip != null && _telopHideClip != null && _telopAnimRoot != null)
+        {
+            if (elapsed < _telopShowDur)
+                _telopShowClip.SampleAnimation(_telopAnimRoot, elapsed);
+            else if (elapsed < hideStart)
+                _telopShowClip.SampleAnimation(_telopAnimRoot, _telopShowDur);
+            else
+                _telopHideClip.SampleAnimation(_telopAnimRoot, Mathf.Clamp(elapsed - hideStart, 0f, _telopHideDur));
+            return;
+        }
+
+        // Fallback procedural curve matching clip_scenario_telop_v2_01 / _02 if clips are unavailable
+        if (elapsed < _telopShowDur)
+        {
+            float baseT = Mathf.Clamp01(elapsed / 0.25f);
+            float baseScale = 1f - Mathf.Pow(1f - baseT, 3f);
+            float baseAlpha = baseT * baseT * (3f - 2f * baseT);
+            float txtT = Mathf.Clamp01((elapsed - 0.05f) / Mathf.Max(0.01f, _telopShowDur - 0.05f));
+            float txtAlpha = Mathf.Clamp01((elapsed - 0.05f) / 0.14f);
+            if (_telopBaseRect != null) _telopBaseRect.localScale = new Vector3(baseScale, 1f, 1f);
+            if (_telopBaseGroup != null) _telopBaseGroup.alpha = baseAlpha;
+            if (_telopTextRect != null) _telopTextRect.anchoredPosition = new Vector2(Mathf.Lerp(-30f, 0f, txtT), 0f);
+            if (_telopTextGroup != null) _telopTextGroup.alpha = txtAlpha;
+        }
+        else if (elapsed < hideStart)
+        {
+            if (_telopBaseRect != null) _telopBaseRect.localScale = Vector3.one;
+            if (_telopBaseGroup != null) _telopBaseGroup.alpha = 1f;
+            if (_telopTextRect != null) _telopTextRect.anchoredPosition = Vector2.zero;
+            if (_telopTextGroup != null) _telopTextGroup.alpha = 1f;
+        }
+        else
+        {
+            float ht = Mathf.Clamp01((elapsed - hideStart) / Mathf.Max(0.01f, _telopHideDur));
+            float a = 1f - (ht * ht * (3f - 2f * ht));
+            if (_telopBaseRect != null) _telopBaseRect.localScale = Vector3.one;
+            if (_telopBaseGroup != null) _telopBaseGroup.alpha = a;
+            if (_telopTextRect != null) _telopTextRect.anchoredPosition = Vector2.zero;
+            if (_telopTextGroup != null) _telopTextGroup.alpha = a;
+        }
     }
 
     private void UpdateWindowShakeVisual()

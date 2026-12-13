@@ -356,17 +356,115 @@ public partial class MysekaiViewer
         PlayNextQueuedClip(crossfadeSec: 0.05f);
     }
 
+    private static Transform FindChibiHeadBone(GameObject root)
+    {
+        if (root == null) return null;
+        foreach (var t in root.GetComponentsInChildren<Transform>(true))
+        {
+            if (t == null) continue;
+            string n = t.name;
+            if (string.Equals(n, "Head", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(n, "J_Head", StringComparison.OrdinalIgnoreCase) ||
+                n.EndsWith("_Head", StringComparison.OrdinalIgnoreCase))
+                return t;
+        }
+        return root.transform;
+    }
+
     private void ExtractFixtureFacialCues(TimelineAsset timeline, string boundCharTrackName)
     {
         _lastEyeCueIdx = -1;
         _lastMouthCueIdx = -1;
-        ExtractActorFacialCues(timeline, _currentUnitId, boundCharTrackName, _fixtureEyeCues, _fixtureMouthCues);
+        _activeMouthAppliedIdx = -1;
+        _blinkSuppressed = false;
+        _primaryHeadBone = FindChibiHeadBone(_chibiRoot);
+        ExtractActorFacialCues(
+            timeline, _currentUnitId, boundCharTrackName,
+            _fixtureEyeCues, _fixtureMouthCues,
+            _fixtureLipSyncWindows, _fixtureBlinkWindows, _fixtureEmoticonCues);
+        ExtractFixtureGlobalTracks(timeline);
     }
 
-    private void ExtractActorFacialCues(TimelineAsset timeline, int unitId, string boundCharTrackName, List<EyeCue> eyeCues, List<MouthCue> mouthCues)
+    private void ExtractFixtureGlobalTracks(TimelineAsset timeline)
+    {
+        _fixtureSeCues.Clear();
+        _fixtureCharEyeCues.Clear();
+        _fixtureCharMouthCues.Clear();
+        _lastFixtureCharEyeIdx = -1;
+        _lastFixtureCharMouthIdx = -1;
+        if (timeline == null) return;
+
+        foreach (var track in timeline.GetOutputTracks())
+        {
+            if (track == null) continue;
+            string typeName = track.GetType().Name;
+            if (typeName == "SETrack")
+            {
+                foreach (var clip in track.GetClips())
+                {
+                    if (clip == null || clip.asset == null) continue;
+                    string cueName = GetFieldOrPropValue(clip.asset, "_cueName") as string;
+                    if (string.IsNullOrEmpty(cueName)) continue;
+                    bool stopOnExit = ConvertToInt(GetFieldOrPropValue(clip.asset, "_stopOnClipExit"), 0) != 0;
+                    _fixtureSeCues.Add(new SeCue
+                    {
+                        start = clip.start,
+                        end = clip.end,
+                        cueName = cueName.Trim(),
+                        stopOnExit = stopOnExit,
+                    });
+                }
+            }
+            else if (typeName == "ChangeFixtureCharacterEyeTextureTrack")
+            {
+                foreach (var clip in track.GetClips())
+                {
+                    if (clip == null || clip.asset == null) continue;
+                    int idx = ConvertToInt(GetFieldOrPropValue(clip.asset, "_textureIndex"), -1);
+                    if (idx >= 0)
+                        _fixtureCharEyeCues.Add(new IntTextureCue { time = clip.start, texIndex = idx + 1 });
+                }
+            }
+            else if (typeName == "ChangeFixtureCharacterMouthTextureTrack")
+            {
+                foreach (var clip in track.GetClips())
+                {
+                    if (clip == null || clip.asset == null) continue;
+                    int idx = ConvertToInt(GetFieldOrPropValue(clip.asset, "_textureIndex"), -1);
+                    if (idx >= 0)
+                        _fixtureCharMouthCues.Add(new IntTextureCue { time = clip.start, texIndex = idx + 1 });
+                }
+            }
+            else if (typeName == "FixtureCharacterEmoticonTrack" && _fixtureEmoticonCues.Count == 0)
+            {
+                foreach (var clip in track.GetClips())
+                {
+                    if (clip == null || clip.asset == null) continue;
+                    int selIdx = ConvertToInt(GetFieldOrPropValue(clip.asset, "SelectIndex"), -1);
+                    var listObj = GetFieldOrPropValue(clip.asset, "EmoticonNameList") as System.Collections.IList;
+                    if (listObj != null && selIdx >= 0 && selIdx < listObj.Count && listObj[selIdx] is string ename && !string.IsNullOrEmpty(ename))
+                    {
+                        _fixtureEmoticonCues.Add(new EmoticonCue { start = clip.start, end = clip.end, emoticonName = ename.Trim() });
+                    }
+                }
+            }
+        }
+        _fixtureSeCues.Sort((a, b) => a.start.CompareTo(b.start));
+        _fixtureCharEyeCues.Sort((a, b) => a.time.CompareTo(b.time));
+        _fixtureCharMouthCues.Sort((a, b) => a.time.CompareTo(b.time));
+    }
+
+    private void ExtractActorFacialCues(
+        TimelineAsset timeline, int unitId, string boundCharTrackName,
+        List<EyeCue> eyeCues, List<MouthCue> mouthCues,
+        List<TimeWindow> lipWindows, List<TimeWindow> blinkWindows, List<EmoticonCue> emoticonCues)
     {
         eyeCues.Clear();
         mouthCues.Clear();
+        lipWindows.Clear();
+        blinkWindows.Clear();
+        DestroyEmoticonInstances(emoticonCues);
+        emoticonCues.Clear();
         if (timeline == null) return;
 
         string unitStr = unitId.ToString();
@@ -375,6 +473,12 @@ public partial class MysekaiViewer
         int bestEyeScore = int.MinValue;
         TrackAsset bestMouthTrack = null;
         int bestMouthScore = int.MinValue;
+        TrackAsset bestLipStateTrack = null;
+        int bestLipStateScore = int.MinValue;
+        TrackAsset bestBlinkStateTrack = null;
+        int bestBlinkStateScore = int.MinValue;
+        TrackAsset bestEmoticonTrack = null;
+        int bestEmoticonScore = int.MinValue;
 
         foreach (var track in timeline.GetOutputTracks())
         {
@@ -382,7 +486,10 @@ public partial class MysekaiViewer
             string typeName = track.GetType().Name;
             bool isEye = typeName == "ChangeEyePresetTrack";
             bool isMouth = typeName == "ChangeLipSyncPresetTrack";
-            if (!isEye && !isMouth) continue;
+            bool isLipState = typeName == "ChangeLipSyncStateTrack";
+            bool isBlinkState = typeName == "ChangeBlinkStateTrack";
+            bool isEmoticon = typeName == "EmoticonTrack";
+            if (!isEye && !isMouth && !isLipState && !isBlinkState && !isEmoticon) continue;
 
             int clipCount = 0;
             foreach (var c in track.GetClips())
@@ -398,16 +505,11 @@ public partial class MysekaiViewer
             else if (tn == unitStr) score += 800;
             else if (!int.TryParse(tn, out _)) score += 300;
 
-            if (isEye && score > bestEyeScore)
-            {
-                bestEyeScore = score;
-                bestEyeTrack = track;
-            }
-            else if (isMouth && score > bestMouthScore)
-            {
-                bestMouthScore = score;
-                bestMouthTrack = track;
-            }
+            if (isEye && score > bestEyeScore) { bestEyeScore = score; bestEyeTrack = track; }
+            else if (isMouth && score > bestMouthScore) { bestMouthScore = score; bestMouthTrack = track; }
+            else if (isLipState && score > bestLipStateScore) { bestLipStateScore = score; bestLipStateTrack = track; }
+            else if (isBlinkState && score > bestBlinkStateScore) { bestBlinkStateScore = score; bestBlinkStateTrack = track; }
+            else if (isEmoticon && score > bestEmoticonScore) { bestEmoticonScore = score; bestEmoticonTrack = track; }
         }
 
         if (bestEyeTrack != null)
@@ -443,22 +545,177 @@ public partial class MysekaiViewer
                 object item = listObj[selIdx];
                 if (item == null) continue;
                 int closeIdx = ConvertToInt(GetFieldOrPropValue(item, "CloseLipSyncIndex"), 1);
+                int midIdx = ConvertToInt(GetFieldOrPropValue(item, "MiddleLipSyncIndex"), -1);
                 int openIdx = ConvertToInt(GetFieldOrPropValue(item, "OpenLipSyncIndex"), closeIdx);
                 mouthCues.Add(new MouthCue
                 {
                     time = clip.start,
-                    preset = new MouthPreset { closeIdx = closeIdx, openIdx = openIdx },
+                    preset = new MouthPreset { closeIdx = closeIdx, middleIdx = midIdx, openIdx = openIdx },
                 });
             }
             mouthCues.Sort((a, b) => a.time.CompareTo(b.time));
         }
 
-        if (eyeCues.Count > 0 || mouthCues.Count > 0)
-            Debug.Log($"[MysekaiViewer] Loaded fixture facial cues (unit={unitId}, track='{trackStr}'): eye={eyeCues.Count}, mouth={mouthCues.Count}");
+        if (bestLipStateTrack != null)
+        {
+            foreach (var clip in bestLipStateTrack.GetClips())
+            {
+                if (clip == null) continue;
+                lipWindows.Add(new TimeWindow { start = clip.start, end = clip.end });
+            }
+        }
+
+        if (bestBlinkStateTrack != null)
+        {
+            foreach (var clip in bestBlinkStateTrack.GetClips())
+            {
+                if (clip == null) continue;
+                blinkWindows.Add(new TimeWindow { start = clip.start, end = clip.end });
+            }
+        }
+
+        if (bestEmoticonTrack != null)
+        {
+            foreach (var clip in bestEmoticonTrack.GetClips())
+            {
+                if (clip == null || clip.asset == null) continue;
+                int selIdx = ConvertToInt(GetFieldOrPropValue(clip.asset, "SelectIndex"), -1);
+                var listObj = GetFieldOrPropValue(clip.asset, "EmoticonNames") as System.Collections.IList;
+                if (listObj == null || selIdx < 0 || selIdx >= listObj.Count) continue;
+                string ename = listObj[selIdx] as string;
+                if (string.IsNullOrEmpty(ename)) continue;
+                emoticonCues.Add(new EmoticonCue { start = clip.start, end = clip.end, emoticonName = ename.Trim() });
+            }
+            emoticonCues.Sort((a, b) => a.start.CompareTo(b.start));
+        }
+
+        if (eyeCues.Count > 0 || mouthCues.Count > 0 || lipWindows.Count > 0 || emoticonCues.Count > 0)
+            Debug.Log($"[MysekaiViewer] Loaded fixture facial cues (unit={unitId}, track='{trackStr}'): eye={eyeCues.Count}, mouth={mouthCues.Count}, lipState={lipWindows.Count}, blinkState={blinkWindows.Count}, emoticon={emoticonCues.Count}");
+    }
+
+    private static bool IsTimeInWindows(double t, List<TimeWindow> windows)
+    {
+        for (int i = 0; i < windows.Count; i++)
+        {
+            if (t >= windows[i].start - 0.005 && t <= windows[i].end + 0.005)
+                return true;
+        }
+        return false;
+    }
+
+    private static int EvaluateLipSyncMouthIndex(MouthPreset preset, bool lipActive, double t)
+    {
+        if (!lipActive || preset.openIdx <= 0 || preset.openIdx == preset.closeIdx)
+            return preset.closeIdx;
+        // Authentic 7.5 Hz speech mouth cycle across Close -> Middle (optional) -> Open
+        int phase = (int)Math.Floor(t * 7.5) % (preset.middleIdx > 0 ? 4 : 2);
+        if (preset.middleIdx > 0)
+        {
+            if (phase == 1 || phase == 3) return preset.middleIdx;
+            return phase == 2 ? preset.openIdx : preset.closeIdx;
+        }
+        return phase == 1 ? preset.openIdx : preset.closeIdx;
+    }
+
+    private void UpdateActorEmoticons(double directorTime, List<EmoticonCue> cues, Transform headBone, GameObject fallbackRoot)
+    {
+        if (cues == null || cues.Count == 0) return;
+        for (int i = 0; i < cues.Count; i++)
+        {
+            var cue = cues[i];
+            bool active = directorTime >= cue.start - 0.01 && directorTime <= cue.end + 0.01;
+            if (active)
+            {
+                if (cue.instance == null && _emoticonPrefabs.TryGetValue(cue.emoticonName, out var prefab) && prefab != null)
+                {
+                    cue.instance = Instantiate(prefab, _stageRoot);
+                    cue.instance.name = "Emote_" + cue.emoticonName;
+                    Shader spriteSh = FindDesktopShader("Sprites/Default", "Universal Render Pipeline/Unlit", "Unlit/Transparent");
+                    foreach (var sr in cue.instance.GetComponentsInChildren<SpriteRenderer>(true))
+                    {
+                        if (sr != null && sr.sharedMaterial != null)
+                        {
+                            var m = new Material(spriteSh);
+                            if (sr.sprite != null && sr.sprite.texture != null) m.mainTexture = sr.sprite.texture;
+                            m.color = sr.color;
+                            sr.sharedMaterial = m;
+                            sr.sortingOrder = 50;
+                        }
+                    }
+                    cues[i] = cue;
+                }
+                if (cue.instance != null)
+                {
+                    if (!cue.instance.activeSelf) cue.instance.SetActive(true);
+                    Vector3 anchor = headBone != null
+                        ? headBone.position + new Vector3(0f, 0.34f, 0f)
+                        : (fallbackRoot != null ? fallbackRoot.transform.position + new Vector3(0f, 0.88f, 0f) : new Vector3(0f, 0.9f, 0f));
+                    cue.instance.transform.position = anchor;
+                    if (_cam != null)
+                        cue.instance.transform.rotation = _cam.transform.rotation;
+                    cue.instance.transform.localScale = Vector3.one * 0.45f;
+                }
+            }
+            else if (cue.instance != null && cue.instance.activeSelf)
+            {
+                cue.instance.SetActive(false);
+            }
+        }
+    }
+
+    private static void DestroyEmoticonInstances(List<EmoticonCue> cues)
+    {
+        if (cues == null) return;
+        for (int i = 0; i < cues.Count; i++)
+        {
+            if (cues[i].instance != null)
+            {
+                Destroy(cues[i].instance);
+                var c = cues[i];
+                c.instance = null;
+                cues[i] = c;
+            }
+        }
+    }
+
+    private void UpdateFixtureSeCues(double directorTime)
+    {
+        if (_seAudioSource == null || _fixtureSeCues.Count == 0) return;
+        for (int i = 0; i < _fixtureSeCues.Count; i++)
+        {
+            var se = _fixtureSeCues[i];
+            if (!se.triggered && directorTime >= se.start - 0.02 && directorTime <= se.end + 0.05)
+            {
+                se.triggered = true;
+                _fixtureSeCues[i] = se;
+                if (_seAudioClips.TryGetValue(se.cueName, out var clip) && clip != null)
+                    _seAudioSource.PlayOneShot(clip, 0.85f);
+            }
+            else if (se.triggered && !se.stopped && se.stopOnExit && directorTime > se.end + 0.02)
+            {
+                se.stopped = true;
+                _fixtureSeCues[i] = se;
+                _seAudioSource.Stop();
+            }
+        }
+    }
+
+    private void ResetFixtureSeTriggers()
+    {
+        if (_seAudioSource != null) _seAudioSource.Stop();
+        for (int i = 0; i < _fixtureSeCues.Count; i++)
+        {
+            var se = _fixtureSeCues[i];
+            se.triggered = false;
+            se.stopped = false;
+            _fixtureSeCues[i] = se;
+        }
     }
 
     private void UpdateFixtureFacialCues(double directorTime)
     {
+        _blinkSuppressed = IsTimeInWindows(directorTime, _fixtureBlinkWindows);
+
         if (_fixtureEyeCues.Count > 0)
         {
             int idx = -1;
@@ -489,14 +746,57 @@ public partial class MysekaiViewer
             {
                 _lastMouthCueIdx = idx;
                 _activeMouth = _fixtureMouthCues[idx].preset;
-                ApplyMouthIndex(_activeMouth.closeIdx);
+                _activeMouthAppliedIdx = -1;
             }
         }
+
+        bool primaryLip = IsTimeInWindows(directorTime, _fixtureLipSyncWindows);
+        int desiredPrimaryMouth = EvaluateLipSyncMouthIndex(_activeMouth, primaryLip, directorTime);
+        if (desiredPrimaryMouth != _activeMouthAppliedIdx && (_fixtureMouthCues.Count > 0 || primaryLip))
+        {
+            _activeMouthAppliedIdx = desiredPrimaryMouth;
+            ApplyMouthIndex(desiredPrimaryMouth);
+        }
+
+        UpdateActorEmoticons(directorTime, _fixtureEmoticonCues, _primaryHeadBone, _chibiRoot);
+
+        // Fixture pet character eye/mouth tracks (e.g. Tamagotchi egg1..4)
+        if (_fixtureCharEyeCues.Count > 0 && _fixtureCharEyeMats.Count > 0)
+        {
+            int idx = -1;
+            for (int i = 0; i < _fixtureCharEyeCues.Count; i++)
+            {
+                if (_fixtureCharEyeCues[i].time <= directorTime + 0.005) idx = i;
+                else break;
+            }
+            if (idx >= 0 && idx != _lastFixtureCharEyeIdx)
+            {
+                _lastFixtureCharEyeIdx = idx;
+                ApplyEyeIndexToList(_fixtureCharEyeMats, _fixtureCharEyeCues[idx].texIndex);
+            }
+        }
+        if (_fixtureCharMouthCues.Count > 0 && _fixtureCharMouthMats.Count > 0)
+        {
+            int idx = -1;
+            for (int i = 0; i < _fixtureCharMouthCues.Count; i++)
+            {
+                if (_fixtureCharMouthCues[i].time <= directorTime + 0.005) idx = i;
+                else break;
+            }
+            if (idx >= 0 && idx != _lastFixtureCharMouthIdx)
+            {
+                _lastFixtureCharMouthIdx = idx;
+                ApplyMouthIndexToList(_fixtureCharMouthMats, _fixtureCharMouthCues[idx].texIndex);
+            }
+        }
+
+        UpdateFixtureSeCues(directorTime);
 
         for (int c = 0; c < _companions.Count; c++)
         {
             var comp = _companions[c];
             if (comp == null) continue;
+            comp.blinkSuppressed = IsTimeInWindows(directorTime, comp.blinkWindows);
             if (comp.eyeCues.Count > 0)
             {
                 int idx = -1;
@@ -526,9 +826,17 @@ public partial class MysekaiViewer
                 {
                     comp.lastMouthCueIdx = idx;
                     comp.activeMouth = comp.mouthCues[idx].preset;
-                    ApplyMouthIndexToList(comp.mouthMats, comp.activeMouth.closeIdx);
+                    comp.activeMouthAppliedIdx = -1;
                 }
             }
+            bool compLip = IsTimeInWindows(directorTime, comp.lipSyncWindows);
+            int desiredCompMouth = EvaluateLipSyncMouthIndex(comp.activeMouth, compLip, directorTime);
+            if (desiredCompMouth != comp.activeMouthAppliedIdx && (comp.mouthCues.Count > 0 || compLip))
+            {
+                comp.activeMouthAppliedIdx = desiredCompMouth;
+                ApplyMouthIndexToList(comp.mouthMats, desiredCompMouth);
+            }
+            UpdateActorEmoticons(directorTime, comp.emoticonCues, comp.headBone, comp.root);
         }
     }
 }

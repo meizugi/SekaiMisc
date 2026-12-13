@@ -192,6 +192,11 @@ public partial class VirtualLiveViewer : MonoBehaviour
     private float _volume = 0.85f;
     private bool _showHud = true;
     private bool _showSubtitles = true;
+    private bool _showCrowdPenlights = false;
+    private GameObject _crowdPenlightsRoot;
+    private Material _crowdPenlightMat;
+    private readonly List<Transform> _crowdPenlightSticks = new List<Transform>();
+    private SekaiGlobalFlipBookProjector _waterCaustics;
     private bool _showChapterDrawer;
     private Vector2 _drawerScroll;
     private bool _waterEyeLoaded;
@@ -488,6 +493,83 @@ public partial class VirtualLiveViewer : MonoBehaviour
                 }
             }
         }
+
+        if (_waterCaustics != null)
+        {
+            try
+            {
+                SekaiGlobalFlipBookProjector.SetFlipBookActive(true);
+                SekaiGlobalFlipBookProjector.SetTime(_time);
+            }
+            catch { }
+        }
+        UpdateCrowdPenlights(_time);
+    }
+
+    private void BuildCrowdPenlights()
+    {
+        if (_crowdPenlightsRoot != null) return;
+        _crowdPenlightsRoot = new GameObject("VLCrowdPenlights");
+        _crowdPenlightsRoot.transform.SetParent(_worldRoot.transform, false);
+        Shader penSh = FindDesktopShaderOrFallback("Universal Render Pipeline/Unlit", "Unlit/Color");
+        _crowdPenlightMat = new Material(penSh);
+        if (_crowdPenlightMat.HasProperty("_BaseColor")) _crowdPenlightMat.SetColor("_BaseColor", new Color(0.28f, 0.92f, 0.88f, 1f));
+        if (_crowdPenlightMat.HasProperty("_Color")) _crowdPenlightMat.SetColor("_Color", new Color(0.28f, 0.92f, 0.88f, 1f));
+
+        // Lightweight semi-circular audience penlight sea behind the front rail (toggleable with [P])
+        var rng = new System.Random(2026);
+        int rows = 5;
+        int perRow = 26;
+        for (int r = 0; r < rows; r++)
+        {
+            float radius = 8.4f + r * 1.45f;
+            float baseY = 0.22f + r * 0.08f;
+            for (int c = 0; c < perRow; c++)
+            {
+                float frac = (c + 0.5f) / perRow;
+                float angle = Mathf.Lerp(-54f, 54f, frac) * Mathf.Deg2Rad;
+                float jitterR = (float)(rng.NextDouble() - 0.5) * 0.50f;
+                float jitterA = (float)(rng.NextDouble() - 0.5) * 0.04f;
+                float x = Mathf.Sin(angle + jitterA) * (radius + jitterR);
+                float z = -Mathf.Cos(angle + jitterA) * (radius + jitterR) - 2.0f;
+
+                var stick = GameObject.CreatePrimitive(PrimitiveType.Capsule);
+                stick.name = $"Penlight_{r}_{c}";
+                var col = stick.GetComponent<Collider>();
+                if (col != null) Destroy(col);
+                stick.transform.SetParent(_crowdPenlightsRoot.transform, false);
+                stick.transform.localPosition = new Vector3(x, baseY + (float)(rng.NextDouble() * 0.12), z);
+                stick.transform.localScale = new Vector3(0.022f, 0.11f, 0.022f);
+                var mr = stick.GetComponent<MeshRenderer>();
+                mr.sharedMaterial = _crowdPenlightMat;
+                mr.shadowCastingMode = ShadowCastingMode.Off;
+                mr.receiveShadows = false;
+                _crowdPenlightSticks.Add(stick.transform);
+            }
+        }
+        _crowdPenlightsRoot.SetActive(_showCrowdPenlights);
+    }
+
+    private Shader FindDesktopShaderOrFallback(string primary, string fallback) => SekaiViewerUtils.FindDesktopShader(_desktopShaders, primary, fallback);
+
+    private void UpdateCrowdPenlights(float t)
+    {
+        if (_crowdPenlightsRoot == null || !_crowdPenlightsRoot.activeSelf) return;
+        for (int i = 0; i < _crowdPenlightSticks.Count; i++)
+        {
+            var tr = _crowdPenlightSticks[i];
+            if (tr == null) continue;
+            float phase = t * 5.2f + (i % 13) * 0.28f;
+            float sway = Mathf.Sin(phase) * 26f;
+            tr.localRotation = Quaternion.Euler(sway * 0.5f, 0f, sway);
+        }
+        if (_crowdPenlightMat != null)
+        {
+            float pulse = 0.88f + 0.12f * Mathf.Sin(t * 5.2f);
+            Color col = Color.HSVToRGB(Mathf.Repeat(0.49f + 0.04f * Mathf.Sin(t * 0.35f), 1f), 0.72f, pulse);
+            if (_crowdPenlightMat.HasProperty("_BaseColor")) _crowdPenlightMat.SetColor("_BaseColor", col);
+            if (_crowdPenlightMat.HasProperty("_Color")) _crowdPenlightMat.SetColor("_Color", col);
+        }
     }
 
     private void OnDestroy()
@@ -502,6 +584,7 @@ public partial class VirtualLiveViewer : MonoBehaviour
         if (_solidTex != null) Destroy(_solidTex);
         if (_hudBgTex != null) Destroy(_hudBgTex);
         if (_subBgTex != null) Destroy(_subBgTex);
+        if (_crowdPenlightMat != null) Destroy(_crowdPenlightMat);
     }
 
     private void HandleShortcuts()
@@ -524,6 +607,11 @@ public partial class VirtualLiveViewer : MonoBehaviour
             _showHud = !_showHud;
         if (Input.GetKeyDown(KeyCode.T))
             _showSubtitles = !_showSubtitles;
+        if (Input.GetKeyDown(KeyCode.P))
+        {
+            _showCrowdPenlights = !_showCrowdPenlights;
+            if (_crowdPenlightsRoot != null) _crowdPenlightsRoot.SetActive(_showCrowdPenlights);
+        }
         if (Input.GetKeyDown(KeyCode.M))
         {
             _muted = !_muted;
@@ -607,7 +695,9 @@ public partial class VirtualLiveViewer : MonoBehaviour
         var urpData = _freeCam.GetComponent<UniversalAdditionalCameraData>();
         if (urpData == null) urpData = _freeCam.gameObject.AddComponent<UniversalAdditionalCameraData>();
         urpData.renderPostProcessing = false;
-        urpData.antialiasing = AntialiasingMode.None;
+        urpData.antialiasing = AntialiasingMode.SubpixelMorphologicalAntiAliasing;
+        urpData.antialiasingQuality = AntialiasingQuality.High;
+        urpData.requiresDepthTexture = true;
         if (_freePostEffect != null)
         {
             try
@@ -615,7 +705,7 @@ public partial class VirtualLiveViewer : MonoBehaviour
                 urpData.SetRenderer(5); // SekaiRendererLive (requires initialized PostEffectV2)
                 _freePostEffect.Setup(default, RenderingQuality.High);
                 _freePostEffect.Reset();
-                _freePostEffect.SetAntiAliasing(AntialiasingMode.None);
+                _freePostEffect.SetAntiAliasing(AntialiasingMode.SubpixelMorphologicalAntiAliasing);
                 _freePostEffect.enabled = true;
             }
             catch (Exception ex)
@@ -624,6 +714,7 @@ public partial class VirtualLiveViewer : MonoBehaviour
                 try { urpData.SetRenderer(0); } catch { }
             }
         }
+        BuildCrowdPenlights();
 
         _musicSource = CreateAudioSource("Audio_Music", false);
         _audienceSource = CreateAudioSource("Audio_Audience", false);

@@ -261,12 +261,19 @@ public partial class CostumeViewer
             );
             cm.SetupFormation(0);
             cm.SetupHairShadow(req.useHairShadow);
+            try { cm.SetupShadowController(); } catch { }
             if (req.isHeelOffset)
             {
                 try { cm.SetupHeelOffset(); } catch { }
             }
             try { cm.SetupRenderQueueAndStencil(); } catch { }
             try { cm.UpdateMeshView(true); } catch { }
+            foreach (var smr in cm.GetComponentsInChildren<SkinnedMeshRenderer>(true))
+            {
+                if (smr == null) continue;
+                smr.shadowCastingMode = ShadowCastingMode.Off;
+                smr.receiveShadows = false;
+            }
 
             SetLayerRecursive(cm.gameObject, LayerID.LiveMV);
             _character = cm;

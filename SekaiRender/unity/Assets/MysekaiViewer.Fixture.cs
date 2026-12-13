@@ -33,6 +33,42 @@ public partial class MysekaiViewer
             }
         }
 
+        // Load official MySEKAI emoticon prefabs & decoded fixture SE clips
+        if (cmd.emoticonBundles != null)
+        {
+            foreach (var eb in cmd.emoticonBundles)
+            {
+                if (eb == null || string.IsNullOrEmpty(eb.name) || string.IsNullOrEmpty(eb.path) || !File.Exists(eb.path)) continue;
+                string full = Path.GetFullPath(eb.path);
+                AssetBundle emAb = GetOrLoadBundle(full);
+                if (emAb != null)
+                {
+                    if (!_fixtureBundleKeys.Contains(full)) _fixtureBundleKeys.Add(full);
+                    if (!_emoticonPrefabs.ContainsKey(eb.name))
+                    {
+                        var pref = emAb.LoadAllAssets<GameObject>().FirstOrDefault(g => g != null);
+                        if (pref != null) _emoticonPrefabs[eb.name] = pref;
+                    }
+                }
+            }
+        }
+        if (cmd.seAudioMap != null)
+        {
+            foreach (var se in cmd.seAudioMap)
+            {
+                if (se == null || string.IsNullOrEmpty(se.key) || string.IsNullOrEmpty(se.path) || !File.Exists(se.path)) continue;
+                if (!_seAudioClips.ContainsKey(se.key))
+                {
+                    try
+                    {
+                        var clip = WavLoader.LoadClip(se.path);
+                        if (clip != null) _seAudioClips[se.key] = clip;
+                    }
+                    catch { }
+                }
+            }
+        }
+
         AssetBundle fixAb = GetOrLoadBundle(cmd.fixtureBundle);
         AssetBundle tlAb = GetOrLoadBundle(cmd.timelineBundle);
         if (fixAb == null) throw new Exception($"Failed to load fixture bundle: {cmd.fixtureBundle}");
@@ -342,7 +378,6 @@ public partial class MysekaiViewer
             try { tlDur = chosen.duration; } catch { }
             _fixtureDuration = Math.Max(1.0, Math.Max(maxAnimEnd, tlDur));
             _fixtureLooping = cmd.loop || boundChibiTracks == 0;
-            _fixtureHoldTimer = 0f;
             _fixtureHasChibiTrack = boundChibiTracks > 0;
             _fixtureActive = true;
             _fixtureFinished = false;
@@ -351,14 +386,20 @@ public partial class MysekaiViewer
             _fixtureDirector.Play();
             _fixtureDirector.Evaluate();
 
-            // Extract authentic in-game ChangeEyePresetTrack / ChangeLipSyncPresetTrack cues per actor
+            // Extract authentic in-game ChangeEyePresetTrack / ChangeLipSyncPresetTrack / LipSyncState / BlinkState / Emoticon / SE cues per actor
             ExtractFixtureFacialCues(chosen, primaryBoundTrackName);
             for (int ci = 0; ci < _companions.Count; ci++)
             {
                 var comp = _companions[ci];
-                ExtractActorFacialCues(chosen, comp.unitId, comp.boundTrackName, comp.eyeCues, comp.mouthCues);
+                comp.headBone = FindChibiHeadBone(comp.root);
+                ExtractActorFacialCues(
+                    chosen, comp.unitId, comp.boundTrackName,
+                    comp.eyeCues, comp.mouthCues,
+                    comp.lipSyncWindows, comp.blinkWindows, comp.emoticonCues);
                 comp.lastEyeCueIdx = -1;
                 comp.lastMouthCueIdx = -1;
+                comp.activeMouthAppliedIdx = -1;
+                comp.blinkSuppressed = false;
             }
             UpdateFixtureFacialCues(0.0);
 
@@ -601,9 +642,12 @@ public partial class MysekaiViewer
         if (_fixtureActive && _fixtureDirector != null)
         {
             _fixtureFinished = false;
-            _fixtureHoldTimer = 0f;
             _lastEyeCueIdx = -1;
             _lastMouthCueIdx = -1;
+            _activeMouthAppliedIdx = -1;
+            _lastFixtureCharEyeIdx = -1;
+            _lastFixtureCharMouthIdx = -1;
+            ResetFixtureSeTriggers();
             if (_chibiAnimator != null) _chibiAnimator.applyRootMotion = true;
             if (_chibiRoot != null) _chibiRoot.transform.SetPositionAndRotation(_primaryAnchorPos, _primaryAnchorRot);
             for (int i = 0; i < _companions.Count; i++)
@@ -611,6 +655,7 @@ public partial class MysekaiViewer
                 var c = _companions[i];
                 c.lastEyeCueIdx = -1;
                 c.lastMouthCueIdx = -1;
+                c.activeMouthAppliedIdx = -1;
                 if (c.animator != null) c.animator.applyRootMotion = true;
                 if (c.root != null) c.root.transform.SetPositionAndRotation(c.anchorPos, c.anchorRot);
             }
@@ -764,10 +809,15 @@ public partial class MysekaiViewer
             {
                 _lastEyeCueIdx = -1;
                 _lastMouthCueIdx = -1;
+                _activeMouthAppliedIdx = -1;
+                _lastFixtureCharEyeIdx = -1;
+                _lastFixtureCharMouthIdx = -1;
+                ResetFixtureSeTriggers();
                 for (int i = 0; i < _companions.Count; i++)
                 {
                     _companions[i].lastEyeCueIdx = -1;
                     _companions[i].lastMouthCueIdx = -1;
+                    _companions[i].activeMouthAppliedIdx = -1;
                 }
                 _fixtureDirector.time = 0.0;
                 _fixtureDirector.Evaluate();
@@ -792,9 +842,23 @@ public partial class MysekaiViewer
         _fixtureActive = false;
         _fixtureFinished = false;
         _fixtureHasChibiTrack = false;
-        _fixtureHoldTimer = 0f;
         _fixtureEyeCues.Clear();
         _fixtureMouthCues.Clear();
+        _fixtureLipSyncWindows.Clear();
+        _fixtureBlinkWindows.Clear();
+        DestroyEmoticonInstances(_fixtureEmoticonCues);
+        _fixtureEmoticonCues.Clear();
+        ResetFixtureSeTriggers();
+        _fixtureSeCues.Clear();
+        _fixtureCharEyeCues.Clear();
+        _fixtureCharMouthCues.Clear();
+        _fixtureCharEyeMats.Clear();
+        _fixtureCharMouthMats.Clear();
+        _emoticonPrefabs.Clear();
+        _blinkSuppressed = false;
+        _activeMouthAppliedIdx = -1;
+        _lastFixtureCharEyeIdx = -1;
+        _lastFixtureCharMouthIdx = -1;
         _lastEyeCueIdx = -1;
         _lastMouthCueIdx = -1;
 
@@ -812,6 +876,8 @@ public partial class MysekaiViewer
         {
             var comp = _companions[i];
             if (comp == null) continue;
+            DestroyEmoticonInstances(comp.emoticonCues);
+            comp.emoticonCues.Clear();
             comp.skirtSolver.Clear();
             if (comp.root != null) Destroy(comp.root);
         }

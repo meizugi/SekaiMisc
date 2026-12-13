@@ -58,69 +58,69 @@ def _prune_empty_dirs(root: Path) -> None:
 CLEARABLE_THUMB_SUBDIRS = ("costume", "card_art", "event_banner", "area_bg", "vl_banner", "mysekai_fixture")
 
 
+def _scan_dir_stats(
+    root: Path,
+    *,
+    skip_names: frozenset[str] = frozenset(),
+    preserved: frozenset[str] = frozenset(),
+) -> tuple[int, int, int, int]:
+    """Fast recursive os.scandir() size & clearable file counter (zero extra stat syscalls on Windows)."""
+    if not root.is_dir():
+        return 0, 0, 0, 0
+    total_bytes = 0
+    total_files = 0
+    clear_bytes = 0
+    clear_files = 0
+    stack: list[tuple[str, str]] = [(str(root), "")]
+    check_preserved = bool(preserved)
+    while stack:
+        cur_dir, rel_prefix = stack.pop()
+        try:
+            with os.scandir(cur_dir) as it:
+                for entry in it:
+                    name = entry.name
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            sub_rel = f"{rel_prefix}{name}/" if check_preserved else ""
+                            stack.append((entry.path, sub_rel))
+                            continue
+                        if name in skip_names:
+                            continue
+                        sz = entry.stat(follow_symlinks=False).st_size
+                    except OSError:
+                        continue
+                    total_bytes += sz
+                    total_files += 1
+                    if not check_preserved or (rel_prefix + name) not in preserved:
+                        clear_bytes += sz
+                        clear_files += 1
+        except OSError:
+            continue
+    return total_bytes, total_files, clear_bytes, clear_files
+
+
 def compute_disk_stats() -> dict[str, int]:
-    bundle_bytes = 0
-    bundle_count = 0
-    clearable_bytes = 0
-    clearable_files = 0
-    if BUNDLES_DIR.is_dir():
-        for dirpath, _dirnames, filenames in os.walk(BUNDLES_DIR):
-            for fn in filenames:
-                full = Path(dirpath) / fn
-                try:
-                    sz = full.stat().st_size
-                except OSError:
-                    continue
-                bundle_bytes += sz
-                bundle_count += 1
-                if _norm_rel(BUNDLES_DIR, full) not in CORE_PRESERVED_BUNDLES:
-                    clearable_bytes += sz
-                    clearable_files += 1
-
-    win64_bytes = 0
-    if WIN64_BUNDLES_DIR.is_dir():
-        for dirpath, _dirnames, filenames in os.walk(WIN64_BUNDLES_DIR):
-            for fn in filenames:
-                if fn == ".retarget_state.json":
-                    continue
-                full = Path(dirpath) / fn
-                try:
-                    sz = full.stat().st_size
-                except OSError:
-                    continue
-                win64_bytes += sz
-                if _norm_rel(WIN64_BUNDLES_DIR, full) not in CORE_PRESERVED_BUNDLES:
-                    clearable_bytes += sz
-                    clearable_files += 1
-
-    audio_bytes = 0
-    if AUDIO_DIR.is_dir():
-        for dirpath, _dirnames, filenames in os.walk(AUDIO_DIR):
-            for fn in filenames:
-                full = Path(dirpath) / fn
-                try:
-                    sz = full.stat().st_size
-                except OSError:
-                    continue
-                audio_bytes += sz
-                clearable_bytes += sz
-                clearable_files += 1
+    bundle_bytes, bundle_count, b_clear_b, b_clear_n = _scan_dir_stats(
+        BUNDLES_DIR, preserved=CORE_PRESERVED_BUNDLES
+    )
+    win64_bytes, _w_cnt, w_clear_b, w_clear_n = _scan_dir_stats(
+        WIN64_BUNDLES_DIR,
+        skip_names=frozenset({".retarget_state.json"}),
+        preserved=CORE_PRESERVED_BUNDLES,
+    )
+    audio_bytes, _a_cnt, a_clear_b, a_clear_n = _scan_dir_stats(AUDIO_DIR)
 
     costume_thumb_bytes = 0
+    t_clear_b = 0
+    t_clear_n = 0
     for sub in CLEARABLE_THUMB_SUBDIRS:
-        sub_dir = THUMBS_DIR / sub
-        if not sub_dir.is_dir():
-            continue
-        for dirpath, _dirnames, filenames in os.walk(sub_dir):
-            for fn in filenames:
-                full = Path(dirpath) / fn
-                try:
-                    sz = full.stat().st_size
-                except OSError:
-                    continue
-                costume_thumb_bytes += sz
-                clearable_bytes += sz
-                clearable_files += 1
+        sb, _sc, scb, scn = _scan_dir_stats(THUMBS_DIR / sub)
+        costume_thumb_bytes += sb
+        t_clear_b += scb
+        t_clear_n += scn
+
+    clearable_bytes = b_clear_b + w_clear_b + a_clear_b + t_clear_b
+    clearable_files = b_clear_n + w_clear_n + a_clear_n + t_clear_n
 
     return {
         "downloadedBundleCount": bundle_count,

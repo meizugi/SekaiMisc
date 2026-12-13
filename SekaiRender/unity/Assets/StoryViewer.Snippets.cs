@@ -263,10 +263,10 @@ public partial class StoryViewer
             _cam.transform.position = _camBasePos + new Vector3(_camPanCurrent.x, _camPanCurrent.y, 0f) + camShake;
         }
 
-        // Telop banner timer
+        // Telop banner timer (sync with _skipping so skip mode never leaves telop over next scene)
         if (_telopTimer > 0f)
         {
-            _telopTimer = Mathf.Max(0f, _telopTimer - effDt);
+            _telopTimer = _skipping ? 0f : Mathf.Max(0f, _telopTimer - effDt);
             UpdateTelopVisual();
         }
 
@@ -459,6 +459,11 @@ public partial class StoryViewer
                     t.DurationRemaining = 0f;
                 }
             }
+        }
+        if (_telopTimer > 0f)
+        {
+            _telopTimer = 0f;
+            UpdateTelopVisual();
         }
     }
 
@@ -853,9 +858,10 @@ public partial class StoryViewer
             case ScenarioSnippetSpecialEffect.SpecialEffectType.Telop:
             case ScenarioSnippetSpecialEffect.SpecialEffectType.PlaceInfo:
             {
-                float telopDur = ef.Duration > 0.1f ? ef.Duration : 2.2f;
-                ShowTelopBanner(ef.StringVal, telopDur);
-                return Mathf.Clamp(telopDur * 0.85f, 1.8f, 3.0f);
+                // Official ScenarioTelopPlayer auto-mode timing: Show (0.333s) + 2.0s hold + Hide (0.333s).
+                // Return the full duration so WaitFinished never dispatches the next scene until Hide completes.
+                float holdDur = ef.Duration > 0.1f ? ef.Duration : 2.0f;
+                return ShowTelopBanner(ef.StringVal, holdDur);
             }
 
             case ScenarioSnippetSpecialEffect.SpecialEffectType.FullScreenText:

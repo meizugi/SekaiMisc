@@ -10,7 +10,7 @@ from typing import Any
 import UnityPy
 
 from .abcache_index import AbcacheIndex
-from .config import BUNDLES_DIR, MASTER_DIR, UNIT_COLORS, UNIT_LABELS, UNITY_FALLBACK_VERSION
+from .config import BUNDLES_DIR, DATA_DIR, MASTER_DIR, UNIT_COLORS, UNIT_LABELS, UNITY_FALLBACK_VERSION
 from .downloader import download_bundles
 from .master_db import ensure_mysekai_master_db
 from .thumbnails import MYSEKAI_FIXTURE_THUMBS_DIR
@@ -201,19 +201,66 @@ _TABLETOP_SURFACE_FIXTURE_ASSETS: frozenset[str] = frozenset({
 })
 
 
+_TL_PLAYER_ONLY_CACHE_PATH = DATA_DIR / "mysekai_tl_scan_cache.json"
+_TL_PLAYER_ONLY_MEM: dict[str, list[Any]] | None = None
+_TL_PLAYER_ONLY_DIRTY = False
+
+
+def _load_tl_scan_cache() -> dict[str, list[Any]]:
+    global _TL_PLAYER_ONLY_MEM
+    if _TL_PLAYER_ONLY_MEM is not None:
+        return _TL_PLAYER_ONLY_MEM
+    if _TL_PLAYER_ONLY_CACHE_PATH.is_file():
+        try:
+            raw = json.loads(_TL_PLAYER_ONLY_CACHE_PATH.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                _TL_PLAYER_ONLY_MEM = raw
+                return _TL_PLAYER_ONLY_MEM
+        except Exception:
+            pass
+    _TL_PLAYER_ONLY_MEM = {}
+    return _TL_PLAYER_ONLY_MEM
+
+
+def _flush_tl_scan_cache() -> None:
+    global _TL_PLAYER_ONLY_DIRTY
+    if not _TL_PLAYER_ONLY_DIRTY or _TL_PLAYER_ONLY_MEM is None:
+        return
+    try:
+        _TL_PLAYER_ONLY_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp = _TL_PLAYER_ONLY_CACHE_PATH.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(_TL_PLAYER_ONLY_MEM, separators=(",", ":")), encoding="utf-8")
+        tmp.replace(_TL_PLAYER_ONLY_CACHE_PATH)
+        _TL_PLAYER_ONLY_DIRTY = False
+    except Exception:
+        pass
+
+
 def _cached_timeline_is_player_only(tl_bundle: str) -> bool:
     """If a non-official timeline bundle is already cached locally, verify it has at least one chibi clip/timeline."""
+    global _TL_PLAYER_ONLY_DIRTY
     p = BUNDLES_DIR / tl_bundle
-    if not p.is_file():
+    try:
+        st = p.stat()
+    except OSError:
         return False
+
+    cache = _load_tl_scan_cache()
+    cached = cache.get(tl_bundle)
+    if isinstance(cached, list) and len(cached) == 3 and cached[0] == st.st_size and cached[1] == st.st_mtime_ns:
+        return bool(cached[2])
+
+    result = False
     try:
         env = UnityPy.load(str(p))
         has_u0 = False
+        found_chibi = False
         for obj in env.objects:
             if obj.type.name == "AnimationClip":
                 nm = str(getattr(obj.read(), "m_Name", "") or "")
                 if any(k in nm for k in ("_cw_", "_cm_", "_ca_", "_u1", "_all")):
-                    return False
+                    found_chibi = True
+                    break
                 if "_u000_" in nm:
                     has_u0 = True
             elif obj.type.name == "MonoBehaviour":
@@ -221,12 +268,17 @@ def _cached_timeline_is_player_only(tl_bundle: str) -> bool:
                     d = obj.read_typetree()
                     nm = str(d.get("m_Name", "") or "")
                     if nm.startswith("tl_") and not nm.endswith("_000") and "_000_" not in nm:
-                        return False
+                        found_chibi = True
+                        break
                 except Exception:
                     pass
-        return has_u0
+        result = has_u0 and not found_chibi
     except Exception:
-        return False
+        result = False
+
+    cache[tl_bundle] = [st.st_size, st.st_mtime_ns, result]
+    _TL_PLAYER_ONLY_DIRTY = True
+    return result
 
 
 def _extract_lua_solo_actions(lua_text: str) -> list[dict[str, str]]:
@@ -489,6 +541,7 @@ class MysekaiCatalog:
         self._all_furniture_actions = all_items
         for ch in self._chibis:
             ch["officialFurnitureCount"] = len(self._official_furniture_by_unit.get(ch["unitId"], []))
+        _flush_tl_scan_cache()
         self._loaded = True
 
     def _ensure_motion_metadata_scanned(self) -> None:

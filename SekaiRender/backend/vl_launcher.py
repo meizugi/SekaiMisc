@@ -588,6 +588,10 @@ def launch_virtual_live(
         "allBundleFiles": all_win64,
         "chapters": unity_chapters,
     }
+    if req.get("capturePath"):
+        payload["captureAtSec"] = float(req.get("captureAtSec", 5.0))
+        payload["capturePath"] = str(req["capturePath"])
+        payload["captureQuitAfter"] = bool(req.get("captureQuitAfter", True))
     VL_CONFIG_PATH.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
 
     if on_progress:

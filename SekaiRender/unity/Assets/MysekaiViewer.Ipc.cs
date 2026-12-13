@@ -159,6 +159,7 @@ public partial class MysekaiViewer
         var prevRt = _cam.targetTexture;
         var prevActive = RenderTexture.active;
         bool prevFloor = _floorDisc != null && _floorDisc.activeSelf;
+        bool prevRoom = _roomFloor != null && _roomFloor.activeSelf;
 
         var rt = new RenderTexture(w, h, 24, RenderTextureFormat.ARGB32) { antiAliasing = 4 };
         rt.Create();
@@ -168,6 +169,7 @@ public partial class MysekaiViewer
             {
                 _cam.backgroundColor = new Color(0f, 0f, 0f, 0f);
                 if (_floorDisc != null) _floorDisc.SetActive(false);
+                if (_roomFloor != null) _roomFloor.SetActive(false);
             }
             UpdateSkirtPhysics();
             _cam.targetTexture = rt;
@@ -189,6 +191,7 @@ public partial class MysekaiViewer
             _cam.targetTexture = prevRt;
             _cam.backgroundColor = prevBg;
             if (_floorDisc != null) _floorDisc.SetActive(prevFloor);
+            if (_roomFloor != null) _roomFloor.SetActive(prevRoom);
             RenderTexture.active = prevActive;
             rt.Release();
             Destroy(rt);

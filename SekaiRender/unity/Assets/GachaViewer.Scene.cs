@@ -168,34 +168,7 @@ public partial class GachaViewer
             Debug.LogWarning("[GachaViewer] Unmatched shaders: " + string.Join(", ", unmatchedNames));
     }
 
-    private void LoadDesktopShaders()
-    {
-        _desktopShaders.Clear();
-        var regObj = Resources.Load("SekaiShaderRegistry");
-        if (regObj != null)
-        {
-            var f = regObj.GetType().GetField("shaders", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-            if (f != null && f.GetValue(regObj) is Shader[] arr)
-            {
-                foreach (var sh in arr)
-                {
-                    if (sh != null && !string.IsNullOrEmpty(sh.name) && !_desktopShaders.ContainsKey(sh.name))
-                        _desktopShaders[sh.name] = sh;
-                }
-            }
-        }
-        if (_desktopShaders.Count == 0)
-        {
-            foreach (string sub in new[] { "tutorial/shader", "ondemand/shader", "shaders", "shader" })
-            {
-                foreach (var sh in Resources.LoadAll<Shader>(sub))
-                {
-                    if (sh != null && !string.IsNullOrEmpty(sh.name) && !_desktopShaders.ContainsKey(sh.name))
-                        _desktopShaders[sh.name] = sh;
-                }
-            }
-        }
-    }
+    private void LoadDesktopShaders() => SekaiViewerUtils.LoadDesktopShaders(_desktopShaders, "GachaViewer");
 
     private bool RebindMaterialShader(Material mat, HashSet<string> unmatchedNames = null)
     {

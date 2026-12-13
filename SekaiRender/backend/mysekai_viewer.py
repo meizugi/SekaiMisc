@@ -7,10 +7,14 @@ import os
 import subprocess
 import threading
 import time
+from pathlib import Path
 from typing import Any, Callable
 
+import UnityPy
+
 from .bundle_retarget import WIN64_BUNDLES_DIR, ensure_win64_bundles
-from .config import BUNDLES_DIR, DATA_DIR, OUTPUT_DIR, ensure_dirs, find_standalone_player
+from .config import AUDIO_DIR, BUNDLES_DIR, DATA_DIR, OUTPUT_DIR, UNITY_FALLBACK_VERSION, ensure_dirs, find_standalone_player
+from .story_audio import decode_story_audio_bundle_with_meta
 from .win32_dock import (
     SW_HIDE as _SW_HIDE,
     USER32 as _USER32,
@@ -293,6 +297,7 @@ class MysekaiViewerController:
                 })
 
             dep_paths = [self._win64(b) for b in expanded if self._win64(b)]
+            emoticon_paths, se_audio_map = self._prepare_fixture_extras(tl_bundle)
             try:
                 res = self._http_call("/fixture", {
                     "fixtureName": fix_name,
@@ -300,6 +305,8 @@ class MysekaiViewerController:
                     "timelineBundle": self._win64(tl_bundle),
                     "timelineName": tl_name,
                     "depBundles": dep_paths,
+                    "emoticonBundles": emoticon_paths,
+                    "seAudioMap": se_audio_map,
                     "companions": companions_payload,
                     "desiredSlots": 1 + len(companions_payload),
                     "surface": str(req.get("surface") or "ground"),
@@ -311,6 +318,73 @@ class MysekaiViewerController:
                 return res
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
+
+    def _prepare_fixture_extras(self, tl_bundle: str) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+        """Scan a fixture timeline bundle for referenced Emoticon prefabs & SE audio bundles and prepare them."""
+        tl_path = BUNDLES_DIR / tl_bundle
+        if not tl_path.is_file():
+            return [], []
+
+        sizes = self._catalog._ab.sizes
+        emoticon_names: set[str] = set()
+        se_bundles: set[str] = set()
+        try:
+            UnityPy.config.FALLBACK_UNITY_VERSION = UNITY_FALLBACK_VERSION
+            env = UnityPy.load(str(tl_path))
+            for obj in env.objects:
+                if obj.type.name != "MonoBehaviour":
+                    continue
+                try:
+                    t = obj.read_typetree()
+                except Exception:
+                    continue
+                em_list = t.get("EmoticonNames") or t.get("EmoticonNameList")
+                if isinstance(em_list, list) and em_list:
+                    idx = int(t.get("SelectIndex", -1))
+                    if 0 <= idx < len(em_list) and em_list[idx]:
+                        emoticon_names.add(str(em_list[idx]).strip())
+                se_ab = t.get("_assetBundleName")
+                if isinstance(se_ab, str) and se_ab.strip():
+                    rel = se_ab.strip().replace("\\", "/").lower()
+                    if rel in sizes:
+                        se_bundles.add(rel)
+                    elif f"mysekai/sound/se/fixture/{rel}" in sizes:
+                        se_bundles.add(f"mysekai/sound/se/fixture/{rel}")
+        except Exception:
+            return [], []
+
+        em_rels = [f"mysekai/effect/emoticon/{n}" for n in sorted(emoticon_names) if f"mysekai/effect/emoticon/{n}" in sizes]
+        extra_roots = em_rels + sorted(se_bundles)
+        if extra_roots:
+            try:
+                ok, _exp, _err = self._ensure_bundles_ready(extra_roots, on_progress=None, label="FX/SE")
+                if not ok:
+                    pass
+            except Exception:
+                pass
+
+        emoticon_entries: list[dict[str, str]] = []
+        for n in sorted(emoticon_names):
+            rel = f"mysekai/effect/emoticon/{n}"
+            w = self._win64(rel)
+            if w:
+                emoticon_entries.append({"name": n, "path": w})
+
+        se_entries: list[dict[str, str]] = []
+        seen_cues: set[str] = set()
+        for rel in sorted(se_bundles):
+            try:
+                out_dir = AUDIO_DIR / "mysekai_se" / Path(rel).name
+                cues, _loops = decode_story_audio_bundle_with_meta(rel, out_dir)
+                for cname, wav_p in cues.items():
+                    key = cname.strip()
+                    if key and key.lower() not in seen_cues:
+                        seen_cues.add(key.lower())
+                        se_entries.append({"key": key, "path": wav_p})
+            except Exception:
+                continue
+
+        return emoticon_entries, se_entries
 
     def set_camera(self, preset: str | None = None, auto_rotate: bool | None = None) -> dict[str, Any]:
         with self._lock:

@@ -52,6 +52,14 @@ public partial class MysekaiViewer
         urpCam.antialiasing = AntialiasingMode.SubpixelMorphologicalAntiAliasing;
         urpCam.antialiasingQuality = AntialiasingQuality.High;
 
+        // Audio listener + SE source for official MySEKAI fixture SETrack playback
+        camGo.AddComponent<AudioListener>();
+        _seAudioSource = camGo.AddComponent<AudioSource>();
+        _seAudioSource.playOnAwake = false;
+        _seAudioSource.loop = false;
+        _seAudioSource.spatialBlend = 0f;
+        _seAudioSource.volume = 0.85f;
+
         // Soft studio key + fill lights for 3D furniture shading
         var keyGo = new GameObject("KeyLight");
         keyGo.transform.SetParent(_lightRoot, false);
@@ -94,6 +102,50 @@ public partial class MysekaiViewer
         floorMr.sharedMaterial = _floorMat;
         floorMr.shadowCastingMode = ShadowCastingMode.Off;
         floorMr.receiveShadows = false;
+
+        // Optional MySEKAI pastel room floor plane (shown on "room" backdrop)
+        _roomFloor = GameObject.CreatePrimitive(PrimitiveType.Quad);
+        _roomFloor.name = "MysekaiRoomFloor";
+        var rCol = _roomFloor.GetComponent<Collider>();
+        if (rCol != null) Destroy(rCol);
+        _roomFloor.transform.position = new Vector3(0f, -0.002f, 0f);
+        _roomFloor.transform.rotation = Quaternion.Euler(90f, 0f, 0f);
+        _roomFloor.transform.localScale = new Vector3(8.5f, 8.5f, 1f);
+        Shader roomSh = FindDesktopShader("Sekai/Desktop/MysekaiToon", "Universal Render Pipeline/Unlit", "Unlit/Color");
+        _roomFloorMat = new Material(roomSh);
+        var woodTex = BuildPastelWoodFloorTexture(256);
+        if (_roomFloorMat.HasProperty("_BaseMap")) { _roomFloorMat.SetTexture("_BaseMap", woodTex); _roomFloorMat.SetTextureScale("_BaseMap", new Vector2(6f, 6f)); }
+        if (_roomFloorMat.HasProperty("_MainTex")) { _roomFloorMat.SetTexture("_MainTex", woodTex); _roomFloorMat.SetTextureScale("_MainTex", new Vector2(6f, 6f)); }
+        if (_roomFloorMat.HasProperty("_BaseColor")) _roomFloorMat.SetColor("_BaseColor", Color.white);
+        if (_roomFloorMat.HasProperty("_Color")) _roomFloorMat.SetColor("_Color", Color.white);
+        var roomMr = _roomFloor.GetComponent<MeshRenderer>();
+        roomMr.sharedMaterial = _roomFloorMat;
+        roomMr.shadowCastingMode = ShadowCastingMode.Off;
+        roomMr.receiveShadows = false;
+        _roomFloor.SetActive(false);
+    }
+
+    private static Texture2D BuildPastelWoodFloorTexture(int size)
+    {
+        var tex = new Texture2D(size, size, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Repeat, filterMode = FilterMode.Bilinear };
+        Color baseWood = new Color(0.945f, 0.895f, 0.825f, 1f);
+        Color altWood = new Color(0.925f, 0.870f, 0.795f, 1f);
+        Color seamCol = new Color(0.845f, 0.785f, 0.705f, 1f);
+        int plankH = Math.Max(8, size / 8);
+        for (int y = 0; y < size; y++)
+        {
+            int row = y / plankH;
+            bool hSeam = (y % plankH) == 0;
+            int offset = (row % 2 == 0) ? 0 : (size / 2);
+            for (int x = 0; x < size; x++)
+            {
+                bool vSeam = ((x + offset) % size) < 2;
+                Color c = (hSeam || vSeam) ? seamCol : ((row % 2 == 0) ? baseWood : altWood);
+                tex.SetPixel(x, y, c);
+            }
+        }
+        tex.Apply();
+        return tex;
     }
 
     private void UpdateFloorScale(float diameter)
@@ -107,9 +159,16 @@ public partial class MysekaiViewer
         string key = string.IsNullOrEmpty(name) ? "light" : name.Trim().ToLowerInvariant();
         _currentBackdrop = key;
         if (_cam == null) return;
+        if (_roomFloor != null) _roomFloor.SetActive(false);
 
         switch (key)
         {
+            case "room":
+                _cam.backgroundColor = new Color(0.88f, 0.94f, 0.985f, 1f);
+                if (_floorDisc != null) _floorDisc.SetActive(true);
+                if (_floorMat != null) _floorMat.color = new Color(0.28f, 0.22f, 0.16f, 0.22f);
+                if (_roomFloor != null) _roomFloor.SetActive(true);
+                break;
             case "dark":
                 _cam.backgroundColor = new Color(0.082f, 0.106f, 0.157f, 1f);
                 if (_floorDisc != null) _floorDisc.SetActive(true);
@@ -148,7 +207,8 @@ public partial class MysekaiViewer
 
     private void RebindChibiMaterials(GameObject root, List<Material> eyeMats, List<Material> mouthMats)
     {
-        // Chibi textures have baked cel shading, so URP/Unlit keeps colors 100% crisp and vibrant
+        // Use warm pastel desktop cel-toon shader for chibi body/hair/clothes; keep eye & mouth atlases crisp unlit
+        Shader toonSh = Resources.Load<Shader>("SekaiMysekaiToon") ?? FindDesktopShader("Sekai/Desktop/MysekaiToon", "Universal Render Pipeline/Unlit", "Unlit/Texture");
         Shader unlitSh = FindDesktopShader("Universal Render Pipeline/Unlit", "Unlit/Texture");
         var seen = new Dictionary<Material, Material>();
 
@@ -171,7 +231,9 @@ public partial class MysekaiViewer
                 if (!seen.TryGetValue(orig, out var fresh))
                 {
                     Texture mainTex = ExtractMainTexture(orig);
-                    fresh = new Material(unlitSh);
+                    string mn = (orig.name ?? "").ToLowerInvariant();
+                    bool isFacialAtlas = mn.Contains("_eye") || mn.Contains("_mouth");
+                    fresh = new Material(isFacialAtlas ? unlitSh : toonSh);
                     fresh.name = orig.name + "_Desktop";
                     if (mainTex != null)
                     {
@@ -180,12 +242,12 @@ public partial class MysekaiViewer
                     }
                     if (fresh.HasProperty("_BaseColor")) fresh.SetColor("_BaseColor", Color.white);
                     if (fresh.HasProperty("_Color")) fresh.SetColor("_Color", Color.white);
+                    if (fresh.HasProperty("_ShadowTint")) fresh.SetColor("_ShadowTint", new Color(0.90f, 0.88f, 0.94f, 1f));
                     if (fresh.HasProperty("_Surface")) fresh.SetFloat("_Surface", 0f);
                     if (fresh.HasProperty("_Cull")) fresh.SetFloat("_Cull", 2f); // Back-face culling
                     fresh.renderQueue = (int)RenderQueue.Geometry;
                     seen[orig] = fresh;
 
-                    string mn = (orig.name ?? "").ToLowerInvariant();
                     if (mn.Contains("_eye"))
                         eyeMats?.Add(fresh);
                     else if (mn.Contains("_mouth"))
@@ -205,11 +267,13 @@ public partial class MysekaiViewer
 
     private void RebindFixtureMaterials(GameObject root)
     {
-        Shader litSh = FindDesktopShader("Universal Render Pipeline/Simple Lit", "Universal Render Pipeline/Unlit", "Unlit/Texture");
+        Shader litSh = Resources.Load<Shader>("SekaiMysekaiToon") ?? FindDesktopShader("Sekai/Desktop/MysekaiToon", "Universal Render Pipeline/Simple Lit", "Universal Render Pipeline/Unlit");
         Shader cutoutSh = FindDesktopShader("Sekai/Desktop/FixtureCutout", "Unlit/Transparent Cutout", "Universal Render Pipeline/Simple Lit");
         Shader unlitSh = FindDesktopShader("Universal Render Pipeline/Unlit", "Unlit/Transparent", "Sprites/Default");
         Shader particleSh = FindDesktopShader("Universal Render Pipeline/Particles/Unlit", "Particles/Standard Unlit", "Universal Render Pipeline/Unlit");
         var seen = new Dictionary<Material, Material>();
+        _fixtureCharEyeMats.Clear();
+        _fixtureCharMouthMats.Clear();
 
         foreach (var rend in root.GetComponentsInChildren<Renderer>(true))
         {
@@ -298,6 +362,8 @@ public partial class MysekaiViewer
                     if (fresh.HasProperty("_Color")) fresh.SetColor("_Color", baseCol);
                     if (fresh.HasProperty("_Smoothness")) fresh.SetFloat("_Smoothness", 0.12f);
                     if (fresh.HasProperty("_SpecColor")) fresh.SetColor("_SpecColor", new Color(0.12f, 0.12f, 0.12f, 1f));
+                    if (mn.Contains("_eye")) _fixtureCharEyeMats.Add(fresh);
+                    else if (mn.Contains("_mouth")) _fixtureCharMouthMats.Add(fresh);
 
                     // Recover serialized _Cull and _Cutoff even when orig.shader fell back to Hidden/InternalErrorShader
                     // (Unity preserves m_SavedProperties.m_Floats on the Material, but HasProperty returns false on InternalErrorShader).
@@ -509,7 +575,7 @@ public partial class MysekaiViewer
 
     private void UpdateBlinkAndFacial(float dt)
     {
-        if (_eyeMats.Count > 0 && _activeEye.blinkEnabled && _activeEye.closeIdx > 0 && _activeEye.closeIdx != _activeEye.openIdx)
+        if (!_blinkSuppressed && _eyeMats.Count > 0 && _activeEye.blinkEnabled && _activeEye.closeIdx > 0 && _activeEye.closeIdx != _activeEye.openIdx)
         {
             if (_isBlinking)
             {
@@ -536,7 +602,7 @@ public partial class MysekaiViewer
         for (int i = 0; i < _companions.Count; i++)
         {
             var comp = _companions[i];
-            if (comp == null || comp.eyeMats.Count == 0 || !comp.activeEye.blinkEnabled ||
+            if (comp == null || comp.blinkSuppressed || comp.eyeMats.Count == 0 || !comp.activeEye.blinkEnabled ||
                 comp.activeEye.closeIdx <= 0 || comp.activeEye.closeIdx == comp.activeEye.openIdx)
                 continue;
 

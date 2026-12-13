@@ -48,14 +48,17 @@ class CostumeCatalog:
         return sig
 
     def ensure_loaded(self) -> None:
-        if self._loaded:
+        if self._loaded and self._by_char:
             return
+        if not self._ab.sizes:
+            self._ab.load()
         sig = self._cache_signature()
         if not self._try_load_cache(sig):
             self._build_from_master()
-            self._save_cache(sig)
+            if self._by_char:
+                self._save_cache(sig)
         self._build_name_lookup()
-        self._loaded = True
+        self._loaded = bool(self._by_char)
 
     def _try_load_cache(self, sig: list[int]) -> bool:
         if not COSTUME_CACHE_PATH.is_file():
@@ -64,13 +67,16 @@ class CostumeCatalog:
             data = msgpack.unpackb(COSTUME_CACHE_PATH.read_bytes(), raw=False, strict_map_key=False)
             if isinstance(data, dict) and data.get("v") == COSTUME_CACHE_VERSION and data.get("sig") == sig:
                 raw_chars = data.get("by_char") or {}
-                self._by_char = {int(k): v for k, v in raw_chars.items()}
-                return True
+                if raw_chars:
+                    self._by_char = {int(k): v for k, v in raw_chars.items()}
+                    return True
         except Exception:
             pass
         return False
 
     def _save_cache(self, sig: list[int]) -> None:
+        if not self._by_char:
+            return
         try:
             COSTUME_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
             blob = msgpack.packb(

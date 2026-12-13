@@ -5,7 +5,8 @@ from __future__ import annotations
 import concurrent.futures
 import re
 import threading
-from typing import Any
+from pathlib import Path
+from typing import Any, Callable
 
 import UnityPy
 from PIL import Image, ImageOps
@@ -271,103 +272,115 @@ class ThumbnailStore:
         with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(missing))) as pool:
             return sum(pool.map(_extract_one, missing))
 
-    def ensure_event_banners(self, banner_assets: list[str]) -> int:
-        """Download and extract wide 488x208 WebP event banners in parallel into data/thumbs/event_banner/{asset}.webp."""
-        EVENT_BANNER_THUMBS_DIR.mkdir(parents=True, exist_ok=True)
-        missing = sorted({a for a in banner_assets if a and not (EVENT_BANNER_THUMBS_DIR / f"{a}.webp").is_file()})
+    @staticmethod
+    def _save_webp_atomic(img: Image.Image, out_p: Path, *, quality: int = 84, method: int = 4) -> None:
+        tmp = out_p.with_suffix(".tmp")
+        img.save(tmp, format="WEBP", quality=quality, method=method)
+        tmp.replace(out_p)
+
+    @staticmethod
+    def _load_bundle_texture(bp: Path, *, prefer_substring: str = "") -> Image.Image | None:
+        env = UnityPy.load(str(bp))
+        best_img: Image.Image | None = None
+        best_area = 0
+        for obj in env.objects:
+            if obj.type.name != "Texture2D":
+                continue
+            tex = obj.read()
+            img = tex.image
+            if img is None:
+                continue
+            if prefer_substring and prefer_substring in str(tex.m_Name or "").lower():
+                return img
+            area = img.size[0] * img.size[1]
+            if area > best_area:
+                best_area = area
+                best_img = img
+        return best_img
+
+    def _ensure_webp_batch(
+        self,
+        out_dir: Path,
+        pairs: list[tuple[str, str]],
+        transform: Callable[[Image.Image], Image.Image],
+        *,
+        prefer_substring: str = "",
+        quality: int = 84,
+        method: int = 4,
+        dl_workers: int = 16,
+        extract_workers: int = 8,
+        retry_refresh_signatures: bool = False,
+    ) -> int:
+        """Download missing bundles and extract WebP thumbnails in parallel with atomic replacement."""
+        out_dir.mkdir(parents=True, exist_ok=True)
+        missing: list[tuple[str, str]] = []
+        seen: set[str] = set()
+        for key, bundle in pairs:
+            if not key or not bundle or key in seen:
+                continue
+            seen.add(key)
+            if not (out_dir / f"{key}.webp").is_file():
+                missing.append((key, bundle))
         if not missing:
             return 0
 
-        to_dl = [f"home/banner/{a}" for a in missing if not (BUNDLES_DIR / f"home/banner/{a}").is_file()]
+        to_dl = sorted({b for _, b in missing if not (BUNDLES_DIR / b).is_file()})
         if to_dl:
             try:
-                download_bundles(to_dl, workers=16)
+                download_bundles(to_dl, workers=dl_workers)
             except Exception:
                 pass
+            if retry_refresh_signatures:
+                still_missing = [b for b in to_dl if not (BUNDLES_DIR / b).is_file()]
+                if still_missing:
+                    try:
+                        refresh_abcache_signatures()
+                        download_bundles(still_missing, workers=max(4, dl_workers // 2))
+                    except Exception:
+                        pass
 
-        def _extract_one(asset: str) -> int:
-            out_p = EVENT_BANNER_THUMBS_DIR / f"{asset}.webp"
+        def _extract_one(pair: tuple[str, str]) -> int:
+            key, bundle = pair
+            out_p = out_dir / f"{key}.webp"
             if out_p.is_file():
                 return 0
-            bp = BUNDLES_DIR / f"home/banner/{asset}"
+            bp = BUNDLES_DIR / bundle
             if not bp.is_file():
                 return 0
             try:
-                env = UnityPy.load(str(bp))
-                for obj in env.objects:
-                    if obj.type.name != "Texture2D":
-                        continue
-                    tex = obj.read()
-                    img = tex.image
-                    if img is None:
-                        continue
-                    tmp = out_p.with_suffix(".tmp")
-                    img.convert("RGB").save(tmp, format="WEBP", quality=85, method=4)
-                    tmp.replace(out_p)
-                    return 1
+                img = self._load_bundle_texture(bp, prefer_substring=prefer_substring)
+                if img is None:
+                    return 0
+                self._save_webp_atomic(transform(img), out_p, quality=quality, method=method)
+                return 1
             except Exception:
-                pass
-            return 0
+                return 0
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(missing))) as pool:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(extract_workers, len(missing))) as pool:
             return sum(pool.map(_extract_one, missing))
+
+    def ensure_event_banners(self, banner_assets: list[str]) -> int:
+        """Download and extract wide 488x208 WebP event banners in parallel into data/thumbs/event_banner/{asset}.webp."""
+        pairs = [(a, f"home/banner/{a}") for a in banner_assets if a]
+        return self._ensure_webp_batch(
+            EVENT_BANNER_THUMBS_DIR,
+            pairs,
+            lambda img: img.convert("RGB"),
+            quality=85,
+            method=4,
+        )
 
     def ensure_card_arts(self, card_assets: list[str]) -> int:
         """Download and extract wide 480x270 WebP card_normal artwork in parallel into data/thumbs/card_art/{asset}.webp."""
-        CARD_ART_THUMBS_DIR.mkdir(parents=True, exist_ok=True)
-        missing = sorted({a for a in card_assets if a and not (CARD_ART_THUMBS_DIR / f"{a}.webp").is_file()})
-        if not missing:
-            return 0
-
-        to_dl = [
-            f"character/member_small/{a}"
-            for a in missing
-            if not (BUNDLES_DIR / f"character/member_small/{a}").is_file()
-        ]
-        if to_dl:
-            try:
-                download_bundles(to_dl, workers=16)
-            except Exception:
-                pass
-
-        def _extract_one(asset: str) -> int:
-            out_p = CARD_ART_THUMBS_DIR / f"{asset}.webp"
-            if out_p.is_file():
-                return 0
-            bp = BUNDLES_DIR / f"character/member_small/{asset}"
-            if not bp.is_file():
-                return 0
-            try:
-                env = UnityPy.load(str(bp))
-                chosen_img = None
-                fallback_img = None
-                for obj in env.objects:
-                    if obj.type.name != "Texture2D":
-                        continue
-                    tex = obj.read()
-                    name = str(tex.m_Name or "").lower()
-                    img = tex.image
-                    if img is None:
-                        continue
-                    if fallback_img is None:
-                        fallback_img = img
-                    if "normal" in name:
-                        chosen_img = img
-                        break
-                img = chosen_img or fallback_img
-                if img is None:
-                    return 0
-                resized = img.convert("RGB").resize((480, 270), Image.Resampling.LANCZOS)
-                tmp = out_p.with_suffix(".tmp")
-                resized.save(tmp, format="WEBP", quality=84, method=4)
-                tmp.replace(out_p)
-                return 1
-            except Exception:
-                pass
-            return 0
-
-        with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(missing))) as pool:
-            return sum(pool.map(_extract_one, missing))
+        pairs = [(a, f"character/member_small/{a}") for a in card_assets if a]
+        return self._ensure_webp_batch(
+            CARD_ART_THUMBS_DIR,
+            pairs,
+            lambda img: img.convert("RGB").resize((480, 270), Image.Resampling.LANCZOS),
+            prefer_substring="normal",
+            quality=84,
+            method=4,
+        )
 
     @staticmethod
     def _crop_vl_ticket_banner(img: Image.Image) -> Image.Image:
@@ -419,141 +432,44 @@ class ThumbnailStore:
             except Exception:
                 pass
 
-        missing: list[tuple[str, str]] = []
-        seen: set[str] = set()
-        for it in items:
-            key = str(it.get("key") or "")
-            bundle = str(it.get("bundle") or "")
-            if not key or not bundle or key in seen:
-                continue
-            seen.add(key)
-            if not (VL_BANNER_THUMBS_DIR / f"{key}.webp").is_file():
-                missing.append((key, bundle))
-        if not missing:
-            return 0
+        def _prep_vl(img: Image.Image) -> Image.Image:
+            img = self._crop_vl_ticket_banner(img)
+            w, h = img.size
+            if w > 480:
+                nh = max(1, int(round(h * 480.0 / w)))
+                img = img.resize((480, nh), Image.Resampling.BILINEAR)
+            return img.convert("RGB")
 
-        to_dl = sorted({b for _, b in missing if not (BUNDLES_DIR / b).is_file()})
-        if to_dl:
-            try:
-                download_bundles(to_dl, workers=12)
-            except Exception:
-                pass
-            still_missing = [b for b in to_dl if not (BUNDLES_DIR / b).is_file()]
-            if still_missing:
-                try:
-                    refresh_abcache_signatures()
-                    download_bundles(still_missing, workers=8)
-                except Exception:
-                    pass
-
-        def _extract_one(pair: tuple[str, str]) -> int:
-            key, bundle = pair
-            out_p = VL_BANNER_THUMBS_DIR / f"{key}.webp"
-            if out_p.is_file():
-                return 0
-            bp = BUNDLES_DIR / bundle
-            if not bp.is_file():
-                return 0
-            try:
-                env = UnityPy.load(str(bp))
-                best_img = None
-                best_area = 0
-                for obj in env.objects:
-                    if obj.type.name != "Texture2D":
-                        continue
-                    tex = obj.read()
-                    img = tex.image
-                    if img is None:
-                        continue
-                    area = img.size[0] * img.size[1]
-                    if area > best_area:
-                        best_area = area
-                        best_img = img
-                if best_img is None:
-                    return 0
-                best_img = self._crop_vl_ticket_banner(best_img)
-                w, h = best_img.size
-                if w > 480:
-                    nh = max(1, int(round(h * 480.0 / w)))
-                    best_img = best_img.resize((480, nh), Image.Resampling.BILINEAR)
-                tmp = out_p.with_suffix(".tmp")
-                best_img.convert("RGB").save(tmp, format="WEBP", quality=82, method=2)
-                tmp.replace(out_p)
-                return 1
-            except Exception:
-                pass
-            return 0
-
-        with concurrent.futures.ThreadPoolExecutor(max_workers=min(12, len(missing))) as pool:
-            return sum(pool.map(_extract_one, missing))
+        pairs = [(str(it.get("key") or ""), str(it.get("bundle") or "")) for it in items]
+        return self._ensure_webp_batch(
+            VL_BANNER_THUMBS_DIR,
+            pairs,
+            _prep_vl,
+            quality=82,
+            method=2,
+            dl_workers=12,
+            extract_workers=12,
+            retry_refresh_signatures=True,
+        )
 
     def ensure_mysekai_fixture_thumbs(self, items: list[dict[str, str]]) -> int:
         """Download and extract MySEKAI furniture icons into data/thumbs/mysekai_fixture/{key}.webp."""
-        MYSEKAI_FIXTURE_THUMBS_DIR.mkdir(parents=True, exist_ok=True)
-        missing: list[tuple[str, str]] = []
-        seen: set[str] = set()
-        for it in items:
-            key = str(it.get("key") or "")
-            bundle = str(it.get("bundle") or "")
-            if not key or not bundle or key in seen:
-                continue
-            seen.add(key)
-            if not (MYSEKAI_FIXTURE_THUMBS_DIR / f"{key}.webp").is_file():
-                missing.append((key, bundle))
-        if not missing:
-            return 0
+        def _prep_fix(img: Image.Image) -> Image.Image:
+            out = img.convert("RGBA")
+            out.thumbnail((160, 160), Image.Resampling.LANCZOS)
+            return out
 
-        to_dl = sorted({b for _, b in missing if not (BUNDLES_DIR / b).is_file()})
-        if to_dl:
-            try:
-                download_bundles(to_dl, workers=12)
-            except Exception:
-                pass
-            still_missing = [b for b in to_dl if not (BUNDLES_DIR / b).is_file()]
-            if still_missing:
-                try:
-                    refresh_abcache_signatures()
-                    download_bundles(still_missing, workers=8)
-                except Exception:
-                    pass
-
-        def _extract_one(pair: tuple[str, str]) -> int:
-            key, bundle = pair
-            out_p = MYSEKAI_FIXTURE_THUMBS_DIR / f"{key}.webp"
-            if out_p.is_file():
-                return 0
-            bp = BUNDLES_DIR / bundle
-            if not bp.is_file():
-                return 0
-            try:
-                env = UnityPy.load(str(bp))
-                best_img = None
-                best_area = 0
-                for obj in env.objects:
-                    if obj.type.name != "Texture2D":
-                        continue
-                    tex = obj.read()
-                    img = tex.image
-                    if img is None:
-                        continue
-                    area = img.size[0] * img.size[1]
-                    if area > best_area:
-                        best_area = area
-                        best_img = img
-                if best_img is None:
-                    return 0
-                best_img = best_img.convert("RGBA")
-                best_img.thumbnail((160, 160), Image.Resampling.LANCZOS)
-                tmp = out_p.with_suffix(".tmp")
-                best_img.save(tmp, format="WEBP", quality=84, method=3)
-                tmp.replace(out_p)
-                return 1
-            except Exception:
-                pass
-            return 0
-
-        with concurrent.futures.ThreadPoolExecutor(max_workers=min(12, len(missing))) as pool:
-            return sum(pool.map(_extract_one, missing))
+        pairs = [(str(it.get("key") or ""), str(it.get("bundle") or "")) for it in items]
+        return self._ensure_webp_batch(
+            MYSEKAI_FIXTURE_THUMBS_DIR,
+            pairs,
+            _prep_fix,
+            quality=84,
+            method=3,
+            dl_workers=12,
+            extract_workers=12,
+            retry_refresh_signatures=True,
+        )
 
 
 thumbnail_store = ThumbnailStore()
