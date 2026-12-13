@@ -207,9 +207,8 @@ public partial class MysekaiViewer
 
     private void RebindChibiMaterials(GameObject root, List<Material> eyeMats, List<Material> mouthMats)
     {
-        // Use warm pastel desktop cel-toon shader for chibi body/hair/clothes; keep eye & mouth atlases crisp unlit
+        // All chibi materials (body/face, eye, mouth) share the exact same shader in-game so facial seams never show
         Shader toonSh = Resources.Load<Shader>("SekaiMysekaiToon") ?? FindDesktopShader("Sekai/Desktop/MysekaiToon", "Universal Render Pipeline/Unlit", "Unlit/Texture");
-        Shader unlitSh = FindDesktopShader("Universal Render Pipeline/Unlit", "Unlit/Texture");
         var seen = new Dictionary<Material, Material>();
 
         foreach (var rend in root.GetComponentsInChildren<Renderer>(true))
@@ -231,15 +230,20 @@ public partial class MysekaiViewer
                 if (!seen.TryGetValue(orig, out var fresh))
                 {
                     Texture mainTex = ExtractMainTexture(orig);
+                    Texture bodyMaskTex = ExtractNamedTexture(orig, "_BodyMaskTex", toonSh);
                     string mn = (orig.name ?? "").ToLowerInvariant();
                     bool isFacialAtlas = mn.Contains("_eye") || mn.Contains("_mouth");
-                    fresh = new Material(isFacialAtlas ? unlitSh : toonSh);
+                    fresh = new Material(toonSh);
                     fresh.name = orig.name + "_Desktop";
                     if (mainTex != null)
                     {
                         if (fresh.HasProperty("_BaseMap")) fresh.SetTexture("_BaseMap", mainTex);
                         if (fresh.HasProperty("_MainTex")) fresh.SetTexture("_MainTex", mainTex);
                     }
+                    if (bodyMaskTex != null && fresh.HasProperty("_BodyMaskTex"))
+                        fresh.SetTexture("_BodyMaskTex", bodyMaskTex);
+                    if (fresh.HasProperty("_FlatFace"))
+                        fresh.SetFloat("_FlatFace", isFacialAtlas ? 1f : 0f);
                     if (fresh.HasProperty("_BaseColor")) fresh.SetColor("_BaseColor", Color.white);
                     if (fresh.HasProperty("_Color")) fresh.SetColor("_Color", Color.white);
                     if (fresh.HasProperty("_ShadowTint")) fresh.SetColor("_ShadowTint", new Color(0.90f, 0.88f, 0.94f, 1f));
@@ -453,6 +457,25 @@ public partial class MysekaiViewer
             }
         }
         try { return m.mainTexture; } catch { return null; }
+    }
+
+    private static Texture ExtractNamedTexture(Material m, string propName, Shader probeShader)
+    {
+        if (m == null || string.IsNullOrEmpty(propName)) return null;
+        if (m.HasProperty(propName))
+        {
+            var t = m.GetTexture(propName);
+            if (t != null) return t;
+        }
+        if (probeShader == null) return null;
+        Shader saved = m.shader;
+        try
+        {
+            m.shader = probeShader;
+            return m.HasProperty(propName) ? m.GetTexture(propName) : null;
+        }
+        catch { return null; }
+        finally { m.shader = saved; }
     }
 
     private static Color ExtractBaseColor(Material m)

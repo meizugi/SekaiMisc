@@ -142,6 +142,7 @@ public partial class VirtualLiveViewer : MonoBehaviour
         public int startChapter;
         public float captureAtSec = -1f;
         public string capturePath;
+        public bool captureStageCam;
         public float[] captureTimes;
         public string captureDir;
         public bool captureQuitAfter;
@@ -343,6 +344,11 @@ public partial class VirtualLiveViewer : MonoBehaviour
         }
         else if (!_captureDone && _cfg != null && _cfg.captureAtSec >= 0f && !string.IsNullOrEmpty(_cfg.capturePath))
         {
+            if (_cfg.captureStageCam && _directorCam != null && !_useDirectorCam)
+            {
+                _useDirectorCam = true;
+                ApplyActiveCamera();
+            }
             if (_time < _cfg.captureAtSec)
             {
                 SeekTo(_cfg.captureAtSec);
@@ -697,7 +703,7 @@ public partial class VirtualLiveViewer : MonoBehaviour
         urpData.renderPostProcessing = false;
         urpData.antialiasing = AntialiasingMode.SubpixelMorphologicalAntiAliasing;
         urpData.antialiasingQuality = AntialiasingQuality.High;
-        urpData.requiresDepthTexture = true;
+        urpData.requiresDepthTexture = false;
         if (_freePostEffect != null)
         {
             try

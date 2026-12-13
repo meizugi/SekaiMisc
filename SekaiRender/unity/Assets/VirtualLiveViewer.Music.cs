@@ -70,7 +70,7 @@ public partial class VirtualLiveViewer
         dUrp.renderPostProcessing = false;
         dUrp.antialiasing = AntialiasingMode.SubpixelMorphologicalAntiAliasing;
         dUrp.antialiasingQuality = AntialiasingQuality.High;
-        dUrp.requiresDepthTexture = true;
+        dUrp.requiresDepthTexture = false;
         if (_directorPostEffect != null)
         {
             try
@@ -78,6 +78,7 @@ public partial class VirtualLiveViewer
                 dUrp.SetRenderer(5);
                 _directorPostEffect.Setup(default, RenderingQuality.High);
                 _directorPostEffect.Reset();
+                _directorPostEffect.SetEnableSekaiDof(false);
                 _directorPostEffect.SetAntiAliasing(AntialiasingMode.SubpixelMorphologicalAntiAliasing);
                 _directorPostEffect.enabled = true;
             }
@@ -224,8 +225,9 @@ public partial class VirtualLiveViewer
         bindings["Camera"] = dirCamRoot;
         if (_directorPostEffect != null)
         {
+            // Omit Sekai Dof Track in Virtual Live: VL stage cameras do not run 3DMV depth-of-field blur
             string[] peTracks = {
-                "Sekai Dof Track", "Legacy Bloom Track", "Light Overlay Track", "Incident Light Track",
+                "Legacy Bloom Track", "Light Overlay Track", "Incident Light Track",
                 "Saturation Track", "Fade Out Track", "Vignette Track", "Lut Track"
             };
             for (int i = 0; i < peTracks.Length; i++)
@@ -349,11 +351,6 @@ public partial class VirtualLiveViewer
                         }
                         if (bindObj != null)
                             pd.SetGenericBinding(track, bindObj);
-                    }
-                    else if (_directorPostEffect != null && output.outputTargetType != null &&
-                             output.outputTargetType.IsAssignableFrom(_directorPostEffect.GetType()))
-                    {
-                        pd.SetGenericBinding(track, _directorPostEffect);
                     }
                 }
 

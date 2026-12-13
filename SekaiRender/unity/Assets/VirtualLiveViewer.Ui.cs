@@ -146,6 +146,7 @@ public partial class VirtualLiveViewer
         if (_freePostEffect != null) _freePostEffect.enabled = !useDir;
         if (_directorCam != null) _directorCam.enabled = useDir;
         if (_directorPostEffect != null) _directorPostEffect.enabled = useDir;
+        Shader.SetGlobalVector(ShaderPropertyID.CoCParams, Vector4.zero);
         // Point rim lights at active camera
         var activeCam = useDir ? _directorCam : _freeCam;
         for (int i = 0; i < _rimLights.Count; i++)
@@ -299,7 +300,7 @@ public partial class VirtualLiveViewer
         if (!_showHud || _chapter == null) return;
 
         // Top-left control bar
-        float topW = Mathf.Min(880f, Screen.width - 24f);
+        float topW = Mathf.Min(920f, Screen.width - 24f);
         Rect topRect = new Rect(12f, 12f, topW, 94f);
         _hudRects.Add(topRect);
         GUI.Box(topRect, GUIContent.none, _boxStyle);
@@ -346,6 +347,12 @@ public partial class VirtualLiveViewer
         x += 112;
         if (GUI.Button(new Rect(x, y, 96, 24), _showSubtitles ? "Sub: On [T]" : "Sub: Off [T]", _showSubtitles ? _btnActiveStyle : _btnStyle))
             _showSubtitles = !_showSubtitles;
+        x += 100;
+        if (GUI.Button(new Rect(x, y, 134, 24), _showCrowdPenlights ? "Penlights: On [P]" : "Penlights: Off [P]", _showCrowdPenlights ? _btnActiveStyle : _btnStyle))
+        {
+            _showCrowdPenlights = !_showCrowdPenlights;
+            if (_crowdPenlightsRoot != null) _crowdPenlightsRoot.SetActive(_showCrowdPenlights);
+        }
 
         float px = 22f;
         float py = 74f;
