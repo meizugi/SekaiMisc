@@ -54,17 +54,33 @@ public partial class StoryViewer
     private int _totalTalkCount;
     private readonly List<TalkLogEntry> _talkLogEntries = new List<TalkLogEntry>();
 
-    // Screen fade & ambient / shake effects
+    // Screen fade / directional wipe / full-screen text / choices & ambient / shake effects
+    private enum WipeMode
+    {
+        AlphaFade,
+        FromLeft,
+        FromRight,
+        FromTop,
+        FromBottom
+    }
+
     private Color _fadeColor = Color.black;
     private float _fadeAlpha = 1f;
     private float _fadeTargetAlpha = 0f;
     private float _fadeSpeed = 2.5f;
+    private WipeMode _fadeWipeMode = WipeMode.AlphaFade;
+    private bool _fadeWipeOpening; // false = wiping IN to cover screen (Out), true = wiping OUT to reveal screen (In)
+    private float _fadeWipeProgress = 1f;
     private AmbientMode _ambientMode = AmbientMode.Normal;
     private float _screenShakeTimer;
     private float _screenShakeAmp = 0.08f;
     private float _windowShakeTimer;
     private float _telopTimer;
     private float _telopDuration = 2.6f;
+    private float _fullScreenTextTimer;
+    private float _fullScreenTextDuration = 2.6f;
+    private bool _waitingForSelectable;
+    private float _selectableAutoTimer;
 
     private void InitializeScenario()
     {
@@ -114,7 +130,8 @@ public partial class StoryViewer
                 actor.Visible = true;
                 actor.Alpha = actor.TargetAlpha = 1f;
                 actor.Root.SetActive(true);
-                PlayActorMotion(actor, fl.MotionName, fl.FacialName);
+                if (actor.ModelRoot != null) actor.ModelRoot.SetActive(true);
+                PlayActorMotion(actor, fl.MotionName, fl.FacialName, forceSnap: true);
             }
         }
 
@@ -181,16 +198,21 @@ public partial class StoryViewer
                 _activeVoiceKey = null;
         }
 
-        // Smooth BGM volume & fade
+        // Smooth BGM volume, fade & native CriWare loop points
         if (_bgmSource != null)
         {
             _bgmCurrentVolume = Mathf.MoveTowards(_bgmCurrentVolume, _bgmTargetVolume, _bgmFadeSpeed * dt);
             _bgmSource.volume = (_muted || _cfg.muteBgm) ? 0f : (_bgmCurrentVolume * _bgmBaseVolume);
+            UpdateBgmLooping();
         }
         if (_voiceSource != null)
             _voiceSource.volume = (_muted || _cfg.muteVoices) ? 0f : 1f;
         if (_seSource != null)
             _seSource.volume = _muted ? 0f : 0.85f;
+
+        // Smooth background blur transition
+        if (Mathf.Abs(_bgBlurAmount - _bgBlurTarget) > 0.001f)
+            _bgBlurAmount = Mathf.MoveTowards(_bgBlurAmount, _bgBlurTarget, _bgBlurSpeed * effDt);
 
         // Crossfade backgrounds
         if (_bgFadeAlpha > 0f)
@@ -203,9 +225,22 @@ public partial class StoryViewer
                 _bgFadeGo.SetActive(false);
         }
 
-        // Screen fade overlay
-        if (Mathf.Abs(_fadeAlpha - _fadeTargetAlpha) > 0.001f)
-            _fadeAlpha = Mathf.MoveTowards(_fadeAlpha, _fadeTargetAlpha, _fadeSpeed * effDt);
+        // Screen fade / directional wipe overlay
+        if (_fadeWipeMode == WipeMode.AlphaFade)
+        {
+            if (Mathf.Abs(_fadeAlpha - _fadeTargetAlpha) > 0.001f)
+                _fadeAlpha = Mathf.MoveTowards(_fadeAlpha, _fadeTargetAlpha, _fadeSpeed * effDt);
+        }
+        else if (_fadeWipeProgress < 1f)
+        {
+            _fadeWipeProgress = Mathf.Min(1f, _fadeWipeProgress + _fadeSpeed * effDt);
+            if (_fadeWipeProgress >= 1f && _fadeWipeOpening)
+            {
+                _fadeWipeMode = WipeMode.AlphaFade;
+                _fadeAlpha = 0f;
+                _fadeTargetAlpha = 0f;
+            }
+        }
         UpdateFadeVisual();
 
         // Camera zoom / pan + screen shake
@@ -233,6 +268,21 @@ public partial class StoryViewer
         {
             _telopTimer = Mathf.Max(0f, _telopTimer - effDt);
             UpdateTelopVisual();
+        }
+
+        // Centered FullScreenText timer
+        if (_fullScreenTextTimer > 0f)
+        {
+            _fullScreenTextTimer = Mathf.Max(0f, _fullScreenTextTimer - effDt);
+            UpdateFullScreenTextVisual();
+        }
+
+        // SimpleSelectable auto-choice in render / skip / auto mode
+        if (_waitingForSelectable && (_renderMode || _skipping))
+        {
+            _selectableAutoTimer -= effDt;
+            if (_selectableAutoTimer <= 0f)
+                SelectSimpleChoice(0);
         }
 
         // Window shake
@@ -311,6 +361,9 @@ public partial class StoryViewer
                 }
                 break;
             }
+
+            if (_waitingForSelectable)
+                break;
 
             var next = _scenario.Snippets[_snippetCursor];
             if (next == null)
@@ -465,12 +518,13 @@ public partial class StoryViewer
             }
         }
 
-        string speaker = talk.WindowDisplayName ?? "";
-        string body = (talk.Body ?? "").Replace("\\n", "\n");
+        string playerName = (_cfg != null && !string.IsNullOrEmpty(_cfg.playerName)) ? _cfg.playerName : "プレイヤー";
+        string speaker = (talk.WindowDisplayName ?? "").Replace("{{playerName}}", playerName).Replace("{playerName}", playerName);
+        string body = (talk.Body ?? "").Replace("\\n", "\n").Replace("{{playerName}}", playerName).Replace("{playerName}", playerName);
         if (_translations.TryGetValue(refIdx, out var tr))
         {
-            if (!string.IsNullOrEmpty(tr.speaker)) speaker = tr.speaker;
-            if (!string.IsNullOrEmpty(tr.body)) body = tr.body.Replace("\\n", "\n");
+            if (!string.IsNullOrEmpty(tr.speaker)) speaker = tr.speaker.Replace("{{playerName}}", playerName).Replace("{playerName}", playerName);
+            if (!string.IsNullOrEmpty(tr.body)) body = tr.body.Replace("\\n", "\n").Replace("{{playerName}}", playerName).Replace("{playerName}", playerName);
         }
 
         _currentSpeaker = speaker;
@@ -586,6 +640,7 @@ public partial class StoryViewer
                     actor.MoveDuration = slides ? moveDur : 0.001f;
                 }
 
+                bool wasHidden = !actor.Visible || actor.Alpha <= 0.1f;
                 actor.CurrentSide = sideTo;
                 actor.OffsetX = ld.SideToOffsetX;
                 actor.ScaleCurrent = actor.ScaleTarget = CurrentModeActorScale();
@@ -593,8 +648,9 @@ public partial class StoryViewer
                 actor.TargetAlpha = 1f;
                 actor.AlphaSpeed = 1f / 0.10f;
                 actor.Root.SetActive(true);
+                if (actor.ModelRoot != null) actor.ModelRoot.SetActive(true);
                 ApplyDepthType(actor, ld.DepthType);
-                PlayActorMotion(actor, ld.MotionName, ld.FacialName);
+                PlayActorMotion(actor, ld.MotionName, ld.FacialName, forceSnap: wasHidden);
                 return actionDur;
             }
             case ScenarioSnippetCharacterLayout.ActionType.Move:
@@ -697,37 +753,82 @@ public partial class StoryViewer
         switch (ef.EffectType)
         {
             case ScenarioSnippetSpecialEffect.SpecialEffectType.BlackOut:
-            case ScenarioSnippetSpecialEffect.SpecialEffectType.LeftOut:
-            case ScenarioSnippetSpecialEffect.SpecialEffectType.RightOut:
-            case ScenarioSnippetSpecialEffect.SpecialEffectType.TopOut:
-            case ScenarioSnippetSpecialEffect.SpecialEffectType.BottomOut:
+                _fadeWipeMode = WipeMode.AlphaFade;
                 _fadeColor = Color.black;
                 _fadeTargetAlpha = 1f;
                 _fadeSpeed = 1f / dur;
                 return dur;
 
             case ScenarioSnippetSpecialEffect.SpecialEffectType.BlackIn:
-            case ScenarioSnippetSpecialEffect.SpecialEffectType.LeftIn:
-            case ScenarioSnippetSpecialEffect.SpecialEffectType.RightIn:
-            case ScenarioSnippetSpecialEffect.SpecialEffectType.TopIn:
-            case ScenarioSnippetSpecialEffect.SpecialEffectType.BottomIn:
+                _fadeWipeMode = WipeMode.AlphaFade;
                 _fadeColor = Color.black;
                 _fadeTargetAlpha = 0f;
                 _fadeSpeed = 1f / dur;
                 return dur;
 
+            case ScenarioSnippetSpecialEffect.SpecialEffectType.LeftOut:
+            case ScenarioSnippetSpecialEffect.SpecialEffectType.RightOut:
+            case ScenarioSnippetSpecialEffect.SpecialEffectType.TopOut:
+            case ScenarioSnippetSpecialEffect.SpecialEffectType.BottomOut:
+                _fadeColor = Color.black;
+                _fadeAlpha = 1f;
+                _fadeTargetAlpha = 1f;
+                _fadeWipeMode = ef.EffectType == ScenarioSnippetSpecialEffect.SpecialEffectType.LeftOut ? WipeMode.FromLeft
+                    : ef.EffectType == ScenarioSnippetSpecialEffect.SpecialEffectType.RightOut ? WipeMode.FromRight
+                    : ef.EffectType == ScenarioSnippetSpecialEffect.SpecialEffectType.TopOut ? WipeMode.FromTop
+                    : WipeMode.FromBottom;
+                _fadeWipeOpening = false;
+                _fadeWipeProgress = 0f;
+                _fadeSpeed = 1f / dur;
+                return dur;
+
+            case ScenarioSnippetSpecialEffect.SpecialEffectType.LeftIn:
+            case ScenarioSnippetSpecialEffect.SpecialEffectType.RightIn:
+            case ScenarioSnippetSpecialEffect.SpecialEffectType.TopIn:
+            case ScenarioSnippetSpecialEffect.SpecialEffectType.BottomIn:
+                _fadeColor = Color.black;
+                _fadeAlpha = 1f;
+                _fadeTargetAlpha = 0f;
+                _fadeWipeMode = ef.EffectType == ScenarioSnippetSpecialEffect.SpecialEffectType.LeftIn ? WipeMode.FromLeft
+                    : ef.EffectType == ScenarioSnippetSpecialEffect.SpecialEffectType.RightIn ? WipeMode.FromRight
+                    : ef.EffectType == ScenarioSnippetSpecialEffect.SpecialEffectType.TopIn ? WipeMode.FromTop
+                    : WipeMode.FromBottom;
+                _fadeWipeOpening = true;
+                _fadeWipeProgress = 0f;
+                _fadeSpeed = 1f / dur;
+                return dur;
+
             case ScenarioSnippetSpecialEffect.SpecialEffectType.WhiteOut:
-            case ScenarioSnippetSpecialEffect.SpecialEffectType.SekaiOut:
-            case ScenarioSnippetSpecialEffect.SpecialEffectType.SekaiOut3anv:
+                _fadeWipeMode = WipeMode.AlphaFade;
                 _fadeColor = Color.white;
                 _fadeTargetAlpha = 1f;
                 _fadeSpeed = 1f / dur;
                 return dur;
 
             case ScenarioSnippetSpecialEffect.SpecialEffectType.WhiteIn:
+                _fadeWipeMode = WipeMode.AlphaFade;
+                _fadeColor = Color.white;
+                _fadeTargetAlpha = 0f;
+                _fadeSpeed = 1f / dur;
+                return dur;
+
+            case ScenarioSnippetSpecialEffect.SpecialEffectType.SekaiOut:
+            case ScenarioSnippetSpecialEffect.SpecialEffectType.SekaiOut3anv:
+                _fadeWipeMode = WipeMode.AlphaFade;
+                _fadeColor = ef.EffectType == ScenarioSnippetSpecialEffect.SpecialEffectType.SekaiOut3anv
+                    ? new Color(0.92f, 0.98f, 1.0f, 1f)
+                    : Color.white;
+                _fadeTargetAlpha = 1f;
+                _fadeSpeed = 1f / dur;
+                PlaySe("se_area_transition_sekai", 0.9f);
+                return dur;
+
             case ScenarioSnippetSpecialEffect.SpecialEffectType.SekaiIn:
             case ScenarioSnippetSpecialEffect.SpecialEffectType.SekaiIn3anv:
-                _fadeColor = Color.white;
+                _fadeWipeMode = WipeMode.AlphaFade;
+                _fadeColor = ef.EffectType == ScenarioSnippetSpecialEffect.SpecialEffectType.SekaiIn3anv
+                    ? new Color(0.92f, 0.98f, 1.0f, 1f)
+                    : Color.white;
                 _fadeTargetAlpha = 0f;
                 _fadeSpeed = 1f / dur;
                 return dur;
@@ -741,13 +842,38 @@ public partial class StoryViewer
                 return ef.Duration > 0.05f ? ef.Duration : 0f;
             }
 
+            case ScenarioSnippetSpecialEffect.SpecialEffectType.PlayScenarioEffect:
+                PlayScenarioEffectByName(ef.StringVal);
+                return 0f;
+
+            case ScenarioSnippetSpecialEffect.SpecialEffectType.StopScenarioEffect:
+                StopScenarioEffectByName(ef.StringVal);
+                return 0f;
+
             case ScenarioSnippetSpecialEffect.SpecialEffectType.Telop:
             case ScenarioSnippetSpecialEffect.SpecialEffectType.PlaceInfo:
-            case ScenarioSnippetSpecialEffect.SpecialEffectType.FullScreenText:
             {
                 float telopDur = ef.Duration > 0.1f ? ef.Duration : 2.2f;
                 ShowTelopBanner(ef.StringVal, telopDur);
                 return Mathf.Clamp(telopDur * 0.85f, 1.8f, 3.0f);
+            }
+
+            case ScenarioSnippetSpecialEffect.SpecialEffectType.FullScreenText:
+            {
+                float fsDur = ef.Duration > 0.1f ? ef.Duration : 2.8f;
+                if (!string.IsNullOrEmpty(ef.StringValSub))
+                {
+                    float vDur = PlayVoice(ef.StringValSub, 1.0f);
+                    if (vDur > fsDur) fsDur = vDur + 0.45f;
+                }
+                ShowFullScreenTextBanner(ef.StringVal, fsDur);
+                return Mathf.Clamp(fsDur, 1.8f, 12.0f);
+            }
+
+            case ScenarioSnippetSpecialEffect.SpecialEffectType.SimpleSelectable:
+            {
+                ShowSimpleSelectableChoices(ef.StringVal);
+                return 0f;
             }
 
             case ScenarioSnippetSpecialEffect.SpecialEffectType.ShakeScreen:
@@ -796,10 +922,37 @@ public partial class StoryViewer
 
             case ScenarioSnippetSpecialEffect.SpecialEffectType.AttachCharacterShader:
             {
-                if (_actors.TryGetValue(ef.IntVal, out var holoActor))
+                if (_actors.TryGetValue(ef.IntVal, out var targetActor))
                 {
-                    holoActor.IsHologram = string.Equals(ef.StringVal, ScenarioSnippetSpecialEffect.CHARACTER_SHADER_TYPE_HOLOGRAM, StringComparison.OrdinalIgnoreCase);
+                    string st = (ef.StringVal ?? "").Trim().ToLowerInvariant();
+                    var effType = Sekai.Live2D.ScenarioModelView.ModelEffectType.None;
+                    if (st == "hologram") effType = Sekai.Live2D.ScenarioModelView.ModelEffectType.Hologram;
+                    else if (st == "monitor" || st == "hologrammonitor") effType = Sekai.Live2D.ScenarioModelView.ModelEffectType.HologramMonitor;
+                    else if (st == "blur") effType = Sekai.Live2D.ScenarioModelView.ModelEffectType.Blur;
+                    ApplyActorShaderEffect(targetActor, effType);
                 }
+                return 0f;
+            }
+
+            case ScenarioSnippetSpecialEffect.SpecialEffectType.BlurIn:
+                _bgBlurTarget = 1.0f;
+                _bgBlurSpeed = 1f / Mathf.Max(0.1f, dur);
+                return dur;
+
+            case ScenarioSnippetSpecialEffect.SpecialEffectType.BlurOut:
+                _bgBlurTarget = 0.0f;
+                _bgBlurSpeed = 1f / Mathf.Max(0.1f, dur);
+                return dur;
+
+            case ScenarioSnippetSpecialEffect.SpecialEffectType.BackGroundBlur:
+            {
+                float target = 0f;
+                if (float.TryParse(ef.StringVal, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float bv))
+                    target = Mathf.Clamp(bv, 0f, 3f);
+                else if (ef.IntVal > 0)
+                    target = Mathf.Clamp(ef.IntVal * 0.5f, 0f, 3f);
+                _bgBlurTarget = target;
+                _bgBlurSpeed = 1f / Mathf.Max(0.1f, dur);
                 return 0f;
             }
 
@@ -811,6 +964,11 @@ public partial class StoryViewer
                 {
                     var dp = new ScenarioSnippetSpecialEffect.DollyZoomParams(ef.StringVal);
                     if (dp.hasZoom && dp.zoom > 0.2f) zoom = dp.zoom;
+                    if (dp.hasBlur)
+                    {
+                        _bgBlurTarget = Mathf.Clamp(dp.blur, 0f, 3f);
+                        _bgBlurSpeed = 1f / Mathf.Max(0.15f, dur);
+                    }
                 }
                 else if (float.TryParse(ef.StringVal, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float z) && z > 0.2f)
                 {
@@ -822,9 +980,21 @@ public partial class StoryViewer
             }
 
             case ScenarioSnippetSpecialEffect.SpecialEffectType.CameraMove:
-                _camPanTarget = Vector2.zero;
+            {
+                Vector2 panTarget = Vector2.zero;
+                if (!string.IsNullOrEmpty(ef.StringVal))
+                {
+                    string[] parts = ef.StringVal.Split(',');
+                    float pxToWorld = (_camBaseOrtho * 2f * (16f / 9f)) / 1920f;
+                    if (parts.Length >= 1 && float.TryParse(parts[0].Trim(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float px))
+                        panTarget.x = Mathf.Clamp(px, -960f, 960f) * pxToWorld;
+                    if (parts.Length >= 2 && float.TryParse(parts[1].Trim(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float py))
+                        panTarget.y = Mathf.Clamp(py, -540f, 540f) * pxToWorld;
+                }
+                _camPanTarget = panTarget;
                 _camLerpSpeed = 1f / Mathf.Max(0.15f, dur);
                 return 0f;
+            }
 
             default:
                 return 0f;
@@ -859,7 +1029,10 @@ public partial class StoryViewer
 
         if (!string.IsNullOrEmpty(sd.Se))
         {
-            PlaySe(sd.Se, vol);
+            if (sd.PlayMode == ScenarioSnippetSound.SoundPlayMode.Stop)
+                StopSe();
+            else
+                PlaySe(sd.Se, vol);
         }
     }
 

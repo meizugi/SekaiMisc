@@ -5,8 +5,14 @@ using UnityEngine;
 public partial class StoryViewer
 {
     // =========================================================================
-    // Story BGM / SE / Voice Playback & RMS Envelope Lip-Sync
+    // Story BGM / SE / Voice Playback & Official Live2DVoice Nonlinear Lip-Sync
     // =========================================================================
+    private float _activeBgmLoopStartSec;
+    private float _activeBgmLoopEndSec;
+
+    private static readonly System.Collections.Generic.HashSet<int> _boostedLipSyncCharIds =
+        new System.Collections.Generic.HashSet<int> { 1, 4, 8, 12, 17, 18 };
+
     private void PlayBgm(string bgmKey, float volume, float fadeSec)
     {
         if (_activeBgmEvent != null && _activeBgmEvent.endSec <= 0.001)
@@ -14,6 +20,16 @@ public partial class StoryViewer
 
         if (!_audioPaths.TryGetValue(bgmKey, out string wavPath) || !File.Exists(wavPath))
             return;
+
+        float loopStart = 0f;
+        float loopEnd = 0f;
+        if (_bgmLoops.TryGetValue(bgmKey, out var lm) && lm != null && lm.loopEndSec > lm.loopStartSec + 0.2f)
+        {
+            loopStart = lm.loopStartSec;
+            loopEnd = lm.loopEndSec;
+        }
+        _activeBgmLoopStartSec = loopStart;
+        _activeBgmLoopEndSec = loopEnd;
 
         _activeBgmEvent = new AudioTimelineEvent
         {
@@ -24,6 +40,8 @@ public partial class StoryViewer
             endSec = 0.0,
             volume = volume * _bgmBaseVolume,
             loop = true,
+            loopStartSec = loopStart,
+            loopEndSec = loopEnd,
         };
         _audioEvents.Add(_activeBgmEvent);
 
@@ -33,11 +51,24 @@ public partial class StoryViewer
             if (clip != null)
             {
                 _bgmSource.clip = clip;
+                _bgmSource.time = 0f;
                 _bgmCurrentVolume = 0f;
                 _bgmTargetVolume = Mathf.Clamp01(volume);
                 _bgmFadeSpeed = 1f / Mathf.Max(0.15f, fadeSec);
                 _bgmSource.Play();
             }
+        }
+    }
+
+    private void UpdateBgmLooping()
+    {
+        if (_renderMode || _bgmSource == null || !_bgmSource.isPlaying || _bgmSource.clip == null)
+            return;
+        if (_activeBgmLoopEndSec > _activeBgmLoopStartSec + 0.2f)
+        {
+            float loopEnd = Mathf.Min(_activeBgmLoopEndSec, _bgmSource.clip.length - 0.04f);
+            if (_bgmSource.time >= loopEnd)
+                _bgmSource.time = Mathf.Min(_activeBgmLoopStartSec, loopEnd * 0.5f);
         }
     }
 
@@ -48,8 +79,16 @@ public partial class StoryViewer
             _activeBgmEvent.endSec = _storyTimeSec;
             _activeBgmEvent = null;
         }
+        _activeBgmLoopStartSec = 0f;
+        _activeBgmLoopEndSec = 0f;
         _bgmTargetVolume = 0f;
         _bgmFadeSpeed = 1f / Mathf.Max(0.15f, fadeSec);
+    }
+
+    private void StopSe()
+    {
+        if (!_renderMode && _seSource != null && _seSource.isPlaying)
+            _seSource.Stop();
     }
 
     private void PlaySe(string seKey, float volume)
@@ -117,7 +156,13 @@ public partial class StoryViewer
         _voiceSource.Play();
     }
 
-    private float SampleActiveVoiceMouthOpening()
+    /// <summary>
+    /// Exact Project SEKAI Live2DVoice.LipSync() nonlinear curve:
+    ///   v = (rms * scale) * pow(rms * scale + 1, 1.75)
+    ///   gate &lt; 0.06 -> 0, else clamp(v, 0.20, 1.0)
+    /// with 1.25x scale boost for Character2dIds {1, 4, 8, 12, 17, 18}.
+    /// </summary>
+    private float SampleActiveVoiceMouthTargetForActor(int character2dId)
     {
         if (_currentLipSyncMode == ScenarioSnippetTalk.LipSyncMode.Close)
             return 0f;
@@ -126,7 +171,15 @@ public partial class StoryViewer
         {
             int idx = Mathf.FloorToInt(_activeVoiceElapsed * 60f);
             if (idx >= 0 && idx < env.Length)
-                return Mathf.Clamp01(env[idx] * 3.6f);
+            {
+                float rms = env[idx];
+                // Base gain 2.4 maps WavLoader normalized RMS to CriAtomExOutputAnalyzer.GetRms(0) range
+                float scale = (_boostedLipSyncCharIds.Contains(character2dId) ? 1.25f : 1.0f) * 2.4f;
+                float s = rms * scale;
+                float v = s * Mathf.Pow(s + 1f, 1.75f);
+                if (v < 0.06f) return 0f;
+                return Mathf.Clamp(v, 0.20f, 1.0f);
+            }
             return 0f;
         }
 

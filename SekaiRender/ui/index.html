@@ -868,11 +868,12 @@
                 <option value="22">22 / Compact</option>
               </select>
             </label>
-            <label class="form-cell" title="x264 (Exact Quality) matches the live game pixels most closely with compact files; Auto GPU offloads encoding to NVENC / AMF / QSV for faster export on slower CPUs">
+            <label class="form-cell" title="GPU NV12 packs frames on the GPU (2.67x less pipe bandwidth) and uses NVENC / AMF / QSV with automatic x264 fallback; NV12 + x264 keeps compact x264 sizes; Legacy x264 uses classic RGBA CPU conversion">
               <span>Video Encoder</span>
               <select id="expEncoder" class="select-field">
-                <option value="libx264" selected>x264 (Exact Quality)</option>
-                <option value="auto">Auto GPU (NVENC / AMF / QSV)</option>
+                <option value="nv12_auto" selected>GPU NV12 (Fastest · HW → x264)</option>
+                <option value="nv12_x264">NV12 + x264 (Compact / Exact)</option>
+                <option value="libx264">Legacy x264 (RGBA Fallback)</option>
               </select>
             </label>
             <label class="form-cell">

@@ -1,4 +1,4 @@
-# SekaiRender (`v1.5.8`)
+# SekaiRender (`v1.6.0`)
 
 Standalone Windows desktop application (`SekaiRender.exe`) for **Project SEKAI: Colorful Stage! (JP)** 3D rendering, story playback, costume/chibi inspection, and free-roam Virtual Lives on Unity 2022.3 LTS (`OpenGLCore`).
 
@@ -6,9 +6,9 @@ Standalone Windows desktop application (`SekaiRender.exe`) for **Project SEKAI: 
 
 ## Features (6 Studios)
 
-- **3DMV Renderer:** Full JP 3DMV catalog, cast/costume/hair/accessory/color/cut-in customization, vocal selector, live 3D playback, and hardware-accelerated MP4 export (`NVENC` / `AMF` / `QSV` / `x264`).
-- **3D Gacha Renderer:** 3rd Anniversary gacha stage, 1/10-pull orb rarities, synced audio, live playback, and MP4 export.
-- **Live2D Story Reader:** Main, Event, Card Side Stories, and Area Conversations with Live2D models, JP voice/BGM/SE, official dialogue UI, live playback, and MP4 export.
+- **3DMV Renderer:** Full JP 3DMV catalog, cast/costume/hair/accessory/color/cut-in customization, vocal selector, URP SMAA High + exact SekaiDoF + water caustics, live 3D playback, and GPU NV12 hardware-accelerated MP4 export (`NVENC` / `AMF` / `QSV` / `x264`).
+- **3D Gacha Renderer:** 3rd Anniversary gacha stage, 1/10-pull orb rarities, URP SMAA High, SekaiDoF bokeh, lens flares, synced audio, live playback, and GPU NV12 MP4 export.
+- **Live2D Story Reader:** Main, Event, Card Side Stories, and Area Conversations with per-actor offscreen Live2D rendering (zero X-ray fade bleed + official Live2D shaders), Gaussian background blur, wipes/effects, native BGM loops, JP voice/BGM/SE, official dialogue UI, live playback, and MP4 export.
 - **3D Costume Viewer:** Interactive orbit/pan/zoom wardrobe viewer for all 26 characters, `MATCHING SET` quick-equip, live outfit swapping, and PNG snapshot export.
 - **MySEKAI Chibi Viewer:** All 31 SD chibi models, idle/walk/run/solo/emote motions, interactive furniture with Ground / Low Table / Table placement, customizable 2P/4P multi-character interactions, and real-time chibi hair/cloth physics.
 - **Virtual Live Viewer:** Free-roam 3D playback across all 508 JP Virtual Lives (MC & Music stages, subtitles toggle, stage/director cameras, chapter scrubber).

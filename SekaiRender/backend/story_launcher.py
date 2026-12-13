@@ -22,7 +22,7 @@ from .config import (
     find_standalone_player,
 )
 from .downloader import download_bundles
-from .story_audio import decode_story_audio_bundles
+from .story_audio import decode_story_audio_bundles_with_meta
 from .story_catalog import StoryCatalog
 
 ProgressCallback = Callable[[dict[str, Any]], None]
@@ -80,14 +80,35 @@ def mix_story_audio_into_mp4(
         end_sec = float(ev.get("endSec") or 0.0)
         vol = max(0.0, min(2.0, float(ev.get("volume") or 1.0)))
         if kind == "bgm":
-            cmd.extend(["-stream_loop", "-1", "-i", str(ev["path"])])
+            cmd.extend(["-i", str(ev["path"])])
             span = max(0.1, (end_sec if end_sec > float(ev.get("startSec") or 0.0) else duration) - float(ev.get("startSec") or 0.0))
             fade_out_start = max(0.0, span - 0.5)
             lbl = f"a{idx}"
-            filter_parts.append(
-                f"[{idx}:a]atrim=0:{span:.3f},asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.35,afade=t=out:st={fade_out_start:.3f}:d=0.5,"
-                f"volume={vol:.3f},adelay={start_ms}|{start_ms}[{lbl}]"
-            )
+            ls = float(ev.get("loopStartSec") or 0.0)
+            le = float(ev.get("loopEndSec") or 0.0)
+            if le > ls + 0.2:
+                # Native CriWare intro + seamless loop body (intro [0..le] then repeat [ls..le])
+                loop_len = le - ls
+                reps = max(1, int((span - le) / max(0.1, loop_len)) + 2) if span > le else 0
+                if reps > 0:
+                    filter_parts.append(
+                        f"[{idx}:a]asplit=2[bi{idx}][bl{idx}];"
+                        f"[bi{idx}]atrim=0:{le:.4f},asetpts=PTS-STARTPTS[bi_t{idx}];"
+                        f"[bl{idx}]atrim={ls:.4f}:{le:.4f},asetpts=PTS-STARTPTS,aloop=loop={reps}:size=2000000000[bl_t{idx}];"
+                        f"[bi_t{idx}][bl_t{idx}]concat=n=2:v=0:a=1,"
+                        f"atrim=0:{span:.3f},asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.35,afade=t=out:st={fade_out_start:.3f}:d=0.5,"
+                        f"volume={vol:.3f},adelay={start_ms}|{start_ms}[{lbl}]"
+                    )
+                else:
+                    filter_parts.append(
+                        f"[{idx}:a]atrim=0:{span:.3f},asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.35,afade=t=out:st={fade_out_start:.3f}:d=0.5,"
+                        f"volume={vol:.3f},adelay={start_ms}|{start_ms}[{lbl}]"
+                    )
+            else:
+                filter_parts.append(
+                    f"[{idx}:a]aloop=loop=-1:size=2000000000,atrim=0:{span:.3f},asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.35,afade=t=out:st={fade_out_start:.3f}:d=0.5,"
+                    f"volume={vol:.3f},adelay={start_ms}|{start_ms}[{lbl}]"
+                )
             mix_labels.append(f"[{lbl}]")
         else:
             cmd.extend(["-i", str(ev["path"])])
@@ -161,6 +182,7 @@ def run_story_session(
 
     want_audio = not payload.get("muteAudio")
     audio_map: dict[str, str] = {}
+    bgm_loops: dict[str, dict[str, float]] = {}
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as prep_pool:
         retarget_fut = prep_pool.submit(
             ensure_win64_bundles,
@@ -172,13 +194,13 @@ def run_story_session(
             }) if on_progress else None,
         )
         audio_fut = (
-            prep_pool.submit(decode_story_audio_bundles, plan["audioBundles"], scenario_id)
+            prep_pool.submit(decode_story_audio_bundles_with_meta, plan["audioBundles"], scenario_id)
             if want_audio
             else None
         )
         retarget_fut.result()
         if audio_fut is not None:
-            audio_map = audio_fut.result()
+            audio_map, bgm_loops = audio_fut.result()
 
     if cancel_event and cancel_event.is_set():
         return {"ok": False, "cancelled": True}
@@ -213,6 +235,11 @@ def run_story_session(
         "fallbackBackground": str(ep.get("fallbackBackground") or ""),
         "bundleFiles": win64_files,
         "audioMap": [{"key": k, "path": v} for k, v in sorted(audio_map.items())],
+        "bgmLoops": [
+            {"key": k, "loopStartSec": v.get("loopStartSec", 0.0), "loopEndSec": v.get("loopEndSec", 0.0)}
+            for k, v in sorted(bgm_loops.items())
+        ],
+        "playerName": str(payload.get("playerName") or "プレイヤー"),
         "translationMap": custom_tl,
         "width": width,
         "height": height,
@@ -276,6 +303,8 @@ def run_story_session(
         raw_video_mp4.unlink(missing_ok=True)
     if audio_events_json.is_file():
         audio_events_json.unlink(missing_ok=True)
+    if log_path.is_file():
+        log_path.unlink(missing_ok=True)
 
     if on_progress:
         on_progress({"stage": "render", "percent": 78, "message": f"Rendering {scenario_id} ({width}x{height} @ {fps}fps)..."})
@@ -285,6 +314,9 @@ def run_story_session(
         proc_holder.clear()
         proc_holder.append(proc)
 
+    last_pos = 0
+    last_frame_emitted = -1
+    last_pct = 78
     while proc.poll() is None:
         if cancel_event and cancel_event.is_set():
             proc.terminate()
@@ -293,7 +325,35 @@ def run_story_session(
             except subprocess.TimeoutExpired:
                 proc.kill()
             return {"ok": False, "cancelled": True}
-        time.sleep(0.35)
+        time.sleep(0.15)
+        if log_path.is_file():
+            try:
+                with open(log_path, "r", encoding="utf-8", errors="replace") as f:
+                    f.seek(last_pos)
+                    chunk = f.read()
+                    last_pos = f.tell()
+                latest_prog = None
+                for line in chunk.splitlines():
+                    m = re.search(r"\[StoryViewer\]\s+PROGRESS\s+frame=(\d+)\s+time=(\d+(?:\.\d+)?)s\s+snippet=(\d+)/(\d+)", line)
+                    if m:
+                        latest_prog = m
+                if latest_prog is not None:
+                    cur_f = int(latest_prog.group(1))
+                    cur_t = latest_prog.group(2)
+                    cur_s = int(latest_prog.group(3))
+                    tot_s = max(1, int(latest_prog.group(4)))
+                    if cur_f > last_frame_emitted:
+                        last_frame_emitted = cur_f
+                        pct = min(93, max(last_pct, 78 + int((cur_s / tot_s) * 15)))
+                        last_pct = pct
+                        if on_progress:
+                            on_progress({
+                                "stage": "render",
+                                "percent": pct,
+                                "message": f"Rendering frame {cur_f} ({cur_t}s · snippet {cur_s}/{tot_s})",
+                            })
+            except OSError:
+                pass
 
     if proc.returncode != 0 or not raw_video_mp4.is_file():
         return {

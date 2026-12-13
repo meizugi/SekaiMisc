@@ -452,6 +452,13 @@ public partial class MvViewer
             catch { }
 
             try { SekaiMusicItemSettings.ClearTransparentMusicItem(); } catch { }
+            try
+            {
+                SekaiGlobalFlipBookProjector.SetFlipBookActive(next.enableWaterCaustics);
+                if (next.enableWaterCaustics && next.waterCaustics != null)
+                    next.waterCaustics.Setup();
+            }
+            catch { }
         }
         _activePlayer = next;
     }
@@ -550,6 +557,7 @@ public partial class MvViewer
                     if (!seg.player.isWarming)
                     {
                         seg.player.isWarming = true;
+                        seg.player.SetVisualActive(false, suppressing: true);
                         for (int c = 0; c < seg.player.characters.Count; c++)
                         {
                             if (seg.player.characters[c] != null)
@@ -574,6 +582,7 @@ public partial class MvViewer
                     if (!_mainPlayer.isWarming)
                     {
                         _mainPlayer.isWarming = true;
+                        _mainPlayer.SetVisualActive(false, suppressing: true);
                         for (int c = 0; c < _mainPlayer.characters.Count; c++)
                         {
                             if (_mainPlayer.characters[c] != null)
@@ -699,6 +708,15 @@ public partial class MvViewer
                     }
                     lmm.Refresh();
                 }
+            }
+            catch { }
+        }
+        if (p.enableWaterCaustics && p.waterCaustics != null)
+        {
+            try
+            {
+                SekaiGlobalFlipBookProjector.SetTime((float)(_renderMode ? _pendingRenderTime : _currentTime));
+                p.waterCaustics.Setup();
             }
             catch { }
         }

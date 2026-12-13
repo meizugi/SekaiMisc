@@ -711,6 +711,7 @@ class StoryCatalog:
             needed_non_audio.add(bg_cand)
 
         need_extra_stills = False
+        need_sekai_se = False
         for ef in tt.get("SpecialEffectData") or []:
             etype = int(ef.get("EffectType") or 0)
             sv = str(ef.get("StringVal") or "")
@@ -722,9 +723,20 @@ class StoryCatalog:
                         needed_non_audio.add(bk)
                 if etype in (11, 17):
                     need_extra_stills = True
+            elif etype == 15 and sv:  # PlayScenarioEffect
+                eff_cand = sv if sv.startswith("scenario/effect/") else f"scenario/effect/{sv}"
+                if eff_cand in sizes:
+                    needed_non_audio.add(eff_cand)
+            elif etype in (20, 21, 40, 41):  # SekaiIn / SekaiOut / SekaiIn3anv / SekaiOut3anv
+                need_sekai_se = True
             for k in (sv, sv_sub):
                 if k and k in sizes:
                     needed_non_audio.add(k)
+
+        if need_sekai_se:
+            for cand in ("sound/scenario/se/se_pack00001", "sound/common/se/se_common"):
+                if cand in sizes:
+                    needed_audio.add(cand)
 
         if need_extra_stills:
             for eb in ep.get("extraBundles") or []:

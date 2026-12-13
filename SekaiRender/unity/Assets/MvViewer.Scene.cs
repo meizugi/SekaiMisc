@@ -54,6 +54,7 @@ public partial class MvViewer
         {
             camData.renderPostProcessing = false;
             camData.requiresDepthTexture = mvData.StageInfo.EnableLensFlare || mvData.StageInfo.EnableHeightFog;
+            camData.antialiasingQuality = AntialiasingQuality.High;
             camData.SetRenderer(5); // SekaiRendererLive
         }
 
@@ -66,7 +67,7 @@ public partial class MvViewer
             {
                 ctx.postEffect.Setup(mvData.PostEffectInfo, RenderingQuality.High);
                 ctx.postEffect.Reset();
-                ctx.postEffect.SetAntiAliasing(AntialiasingMode.None);
+                ctx.postEffect.SetAntiAliasing(AntialiasingMode.SubpixelMorphologicalAntiAliasing);
             }
             catch (Exception ex)
             {
@@ -301,6 +302,49 @@ public partial class MvViewer
             catch (Exception ex) { Debug.LogWarning($"[MvViewer] CharRim[{i}] warning ({ctx.mvId}): {ex.Message}"); }
         }
 
+        // Water caustics flipbook projector (matches LightNode.OnLoad -> SetupFlipBookProjectorUtility.SetupFlipBook)
+        ctx.enableWaterCaustics = mvData.StageInfo.EnableWaterCaustics;
+        if (ctx.enableWaterCaustics)
+        {
+            try
+            {
+                var wcPrefab = FindFirstAssetInFolder<GameObject>($"{OnDemandRoot}live_pv/model/water_caustics");
+                if (wcPrefab != null)
+                {
+                    var wcObj = Instantiate(wcPrefab, lightRoot, true);
+                    var proj = wcObj.GetComponent<SekaiGlobalFlipBookProjector>();
+                    if (proj != null)
+                    {
+                        proj.name = "WaterCausticsProjector";
+                        proj.Setup();
+                        ctx.waterCaustics = proj;
+                        ctx.bindings["WaterCausticsProjector"] = proj.gameObject;
+                        SekaiGlobalFlipBookProjector.SetFlipBookActive(true);
+                        Debug.Log($"[MvViewer] WaterCausticsProjector ready ({ctx.mvId})");
+                    }
+                    else
+                    {
+                        ctx.enableWaterCaustics = false;
+                        SekaiGlobalFlipBookProjector.SetFlipBookActive(false);
+                    }
+                }
+                else
+                {
+                    ctx.enableWaterCaustics = false;
+                    SekaiGlobalFlipBookProjector.SetFlipBookActive(false);
+                }
+            }
+            catch (Exception ex)
+            {
+                ctx.enableWaterCaustics = false;
+                Debug.LogWarning($"[MvViewer] WaterCausticsProjector warning ({ctx.mvId}): {ex.Message}");
+            }
+        }
+        else if (!ctx.isCutIn)
+        {
+            SekaiGlobalFlipBookProjector.SetFlipBookActive(false);
+        }
+
         var lightModel = new MusicVideoLightModel(globalSettings, ambient, dirLight, spotLight, rimArray, ambArray, shadowLight, null, null);
         if (ctx.isCutIn) mvModel.RegisterCutInLightModel(lightModel, ctx.cutInIndex);
         else mvModel.RegisterMainLightModel(lightModel);
@@ -341,6 +385,19 @@ public partial class MvViewer
             foreach (var kv in LoadOverrideTextureDict($"{OnDemandRoot}live_pv/model/stage_override_texture/{ctx.mvId}"))
                 overrideTexDict[kv.Key] = kv.Value;
         }
+        if (stageInfo.OverrideAdditionalStageTexture && stageInfo.AdditionalOverrideTextureMusicVideoIds != null)
+        {
+            for (int a = 0; a < stageInfo.AdditionalOverrideTextureMusicVideoIds.Length; a++)
+            {
+                int addId = stageInfo.AdditionalOverrideTextureMusicVideoIds[a];
+                if (addId <= 0) continue;
+                foreach (var kv in LoadOverrideTextureDict($"{OnDemandRoot}live_pv/model/stage_override_texture/{addId:D4}"))
+                {
+                    if (!overrideTexDict.ContainsKey(kv.Key))
+                        overrideTexDict[kv.Key] = kv.Value;
+                }
+            }
+        }
 
         GameObject stageObj = null;
         if (stageId > 0 && !skipBaseStage)
@@ -357,7 +414,9 @@ public partial class MvViewer
                 SetLayerRecursive(stageObj, LayerID.LiveMV);
                 ctx.bindings[stageObj.name] = stageObj;
                 ctx.bindings["stage"] = stageObj;
-                BindStageControlGroups(ctx, stageObj);
+                int unusedSelectIdx = 0;
+                // StageNode only binds StageObjDrawCameraSelectTrack on StageDecorations, never base Stage
+                BindStageControlGroups(ctx, stageObj, bindDrawSelect: false, ref unusedSelectIdx);
             }
             else
             {
@@ -420,14 +479,15 @@ public partial class MvViewer
         }
 
         var decoList = new List<GameObject>();
+        int drawSelectIdx = 0;
         var decos = stageInfo.StageDecorationInfos;
         if (decos != null)
         {
-            InstantiateStageDecorations(ctx, stageRoot, decos, 0, overrideTexDict, adjustDatas, decoList);
+            InstantiateStageDecorations(ctx, stageRoot, decos, 0, overrideTexDict, adjustDatas, decoList, ref drawSelectIdx);
         }
         if (inherit && parentMvData.StageInfo.StageDecorationInfos != null)
         {
-            InstantiateStageDecorations(ctx, stageRoot, parentMvData.StageInfo.StageDecorationInfos, decoList.Count, overrideTexDict, adjustDatas, decoList);
+            InstantiateStageDecorations(ctx, stageRoot, parentMvData.StageInfo.StageDecorationInfos, decoList.Count, overrideTexDict, adjustDatas, decoList, ref drawSelectIdx);
         }
 
         if (ctx.enablePlanarReflection)
@@ -459,7 +519,8 @@ public partial class MvViewer
         int baseIndex,
         Dictionary<string, Texture2D> overrideTexDict,
         CharacterAdjuster.CharacterAdjustData[] adjustDatas,
-        List<GameObject> decoList)
+        List<GameObject> decoList,
+        ref int drawSelectIdx)
     {
         for (int i = 0; i < decos.Length; i++)
         {
@@ -478,7 +539,7 @@ public partial class MvViewer
                 SetLayerRecursive(go, LayerID.LiveMV);
                 ctx.bindings[go.name] = go;
                 if (slotIdx == 0) ctx.bindings["StageDecoration"] = go;
-                BindStageControlGroups(ctx, go);
+                BindStageControlGroups(ctx, go, bindDrawSelect: true, ref drawSelectIdx);
                 decoList.Add(go);
             }
             else
@@ -488,16 +549,22 @@ public partial class MvViewer
         }
     }
 
-    private static void BindStageControlGroups(MvPlayerContext ctx, GameObject rootObj)
+    private static void BindStageControlGroups(MvPlayerContext ctx, GameObject rootObj, bool bindDrawSelect, ref int drawSelectIdx)
     {
         foreach (var tmp in rootObj.GetComponentsInChildren<TextMeshPro>(true))
         {
             if (tmp.name.StartsWith("TypeWriter", StringComparison.Ordinal) || tmp.name.StartsWith("TextOverwrite", StringComparison.Ordinal))
                 ctx.bindings[tmp.gameObject.name] = tmp;
         }
-        var selectCtrls = rootObj.GetComponentsInChildren<StageObjDrawCameraSelectController>(true);
-        for (int i = 0; i < selectCtrls.Length; i++)
-            ctx.bindings["StageObjDrawCameraSelectTrack" + i] = selectCtrls[i];
+        if (bindDrawSelect)
+        {
+            var selectCtrls = rootObj.GetComponentsInChildren<StageObjDrawCameraSelectController>(true);
+            for (int i = 0; i < selectCtrls.Length; i++)
+            {
+                ctx.bindings["StageObjDrawCameraSelectTrack" + drawSelectIdx] = selectCtrls[i];
+                drawSelectIdx++;
+            }
+        }
         foreach (var cg in rootObj.GetComponentsInChildren<ControlGroupBase>(true))
             ctx.bindings[cg.name] = cg;
     }

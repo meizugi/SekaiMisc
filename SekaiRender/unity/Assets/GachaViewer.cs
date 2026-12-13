@@ -96,7 +96,7 @@ public partial class GachaViewer : MonoBehaviour
     public bool tenPull = true;
     public int[] customSlotRarities = { 4, 2, 2, 2, 2, 3, 2, 2, 2, 2 };
     public bool enableSpringBones = false;
-    public bool enableDof = false;
+    public bool enableDof = true;
     public bool muteAudio = false;
     public bool showHud = true;
 
@@ -135,10 +135,14 @@ public partial class GachaViewer : MonoBehaviour
     private Camera _mainCam;
     private PostEffectV2 _postEffect;
     private Transform _fovParamTransform;
+    private MeshFlareParaController _meshFlare;
     private CharacterModel _chara;
     private SekaiCharacterHair _charaHair;
     private SpringManager[] _springManagers;
     private MethodInfo _charaUpdateMethod;
+    private MethodInfo _postEffectLateUpdateMethod;
+    private MethodInfo _applySekaiDofMethod;
+    private MethodInfo _meshFlareUpdateMethod;
 
     // Audio playback (interactive Live mode + FFmpeg muxing in Render mode)
     private const float WaitBgmLoopStartSec = 369028f / 44100f; // 8.368s (exact gacha_3rd cue #1 loop start)

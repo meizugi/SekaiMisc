@@ -24,6 +24,7 @@ public sealed class FfmpegPipeRecorder : IDisposable
     public int Height { get; private set; }
     public int Fps { get; private set; }
     public bool UsingAsyncReadback => _useAsyncReadback;
+    public bool UsingNv12 => _useNv12;
     public string ActiveEncoder => _lastSelectedEncoder;
     public Exception WriteError => _writeError;
     public bool HasError => _writeError != null;
@@ -43,6 +44,8 @@ public sealed class FfmpegPipeRecorder : IDisposable
     private static string _lastSelectedEncoder = "libx264";
 
     private bool _useAsyncReadback;
+    private bool _useNv12;
+    private Material _nv12Mat;
     private RenderTexture[] _flipRing;
     private int _nextSlot;
     private readonly Queue<PendingReadback> _pending = new Queue<PendingReadback>();
@@ -60,18 +63,43 @@ public sealed class FfmpegPipeRecorder : IDisposable
     private volatile Exception _writeError;
     private bool _disposed;
 
+    private static string GetEncoderOverride()
+    {
+        return (Environment.GetEnvironmentVariable("SEKAI_VIDEO_ENCODER") ?? "").Trim().ToLowerInvariant();
+    }
+
     /// <summary>
-    /// Auto-probes hardware H.264 encoders (NVENC -> AMF -> QSV) with a ~150ms 1-frame check
+    /// Returns true when the requested encoder mode uses GPU RGBA32 -> NV12 packing (Approach C).
+    /// Legacy RGBA32 fallback is used only when SEKAI_VIDEO_ENCODER is explicitly set to legacy_x264 / libx264 / rgba / cpu / software.
+    /// </summary>
+    public static bool IsNv12ModeRequested()
+    {
+        string env = GetEncoderOverride();
+        if (env == "libx264" || env == "legacy_x264" || env == "rgba" || env == "rgba_x264" || env == "cpu" || env == "software")
+            return false;
+        return true;
+    }
+
+    private static Shader FindNv12Shader()
+    {
+        Shader sh = Shader.Find("Hidden/SekaiRgbaToNv12");
+        if (sh != null && sh.isSupported) return sh;
+        sh = Resources.Load<Shader>("SekaiRgbaToNv12");
+        return (sh != null && sh.isSupported) ? sh : null;
+    }
+
+    /// <summary>
+    /// Auto-probes hardware H.264 encoders (NVENC -> AMF -> QSV -> VAAPI) with a ~150ms 1-frame check
     /// and caches the result per process. Falls back cleanly to libx264 if unavailable.
     /// </summary>
     public static string DetectBestEncoder(string ffmpegExe)
     {
         string exe = !string.IsNullOrEmpty(ffmpegExe) ? ffmpegExe : "ffmpeg";
-        // Default to libx264 (exact reference quality & compact files) unless "auto" or a specific HW encoder is requested.
-        string envOverride = (Environment.GetEnvironmentVariable("SEKAI_VIDEO_ENCODER") ?? "").Trim().ToLowerInvariant();
-        if (string.IsNullOrEmpty(envOverride) || envOverride == "libx264" || envOverride == "cpu" || envOverride == "software")
+        string envOverride = GetEncoderOverride();
+        if (envOverride == "libx264" || envOverride == "legacy_x264" || envOverride == "rgba" || envOverride == "rgba_x264" ||
+            envOverride == "nv12_x264" || envOverride == "c_x264" || envOverride == "cpu" || envOverride == "software")
             return "libx264";
-        if (envOverride == "nvenc" || envOverride == "h264_nvenc")
+        if (envOverride == "nvenc" || envOverride == "h264_nvenc" || envOverride == "nv12_nvenc")
             return "h264_nvenc";
         if (envOverride == "nvenc_basic")
             return "h264_nvenc_basic";
@@ -82,6 +110,7 @@ public sealed class FfmpegPipeRecorder : IDisposable
         if (envOverride == "vaapi" || envOverride == "h264_vaapi")
             return "h264_vaapi";
 
+        // Default ("", "nv12_auto", "nv12", "auto"): probe HW encoders and fall back to libx264
         lock (_probeLock)
         {
             if (_cachedEncoderName != null && string.Equals(_cachedProbeExe, exe, StringComparison.OrdinalIgnoreCase))
@@ -142,24 +171,25 @@ public sealed class FfmpegPipeRecorder : IDisposable
         }
     }
 
-    private static string BuildVideoCodecFlags(string encoderName, int crf)
+    private static string BuildVideoCodecFlags(string encoderName, int crf, bool inputIsNv12)
     {
         int q = Mathf.Clamp(crf, 12, 35);
         int nvQ = Mathf.Clamp(q + 4, 15, 38);
         int hwQ = Mathf.Clamp(q + 3, 15, 38);
+        string outPix = inputIsNv12 && encoderName.StartsWith("h264_nvenc", StringComparison.Ordinal) ? "nv12" : "yuv420p";
         switch (encoderName)
         {
             case "h264_nvenc":
                 return string.Format(
                     CultureInfo.InvariantCulture,
-                    "-c:v h264_nvenc -preset p5 -tune hq -rc vbr -cq {0} -b:v 0 -spatial-aq 1 -bf 2 -pix_fmt yuv420p",
-                    nvQ
+                    "-c:v h264_nvenc -preset p5 -tune hq -rc vbr -cq {0} -b:v 0 -spatial-aq 1 -bf 2 -pix_fmt {1}",
+                    nvQ, outPix
                 );
             case "h264_nvenc_basic":
                 return string.Format(
                     CultureInfo.InvariantCulture,
-                    "-c:v h264_nvenc -rc vbr -cq {0} -b:v 0 -pix_fmt yuv420p",
-                    nvQ
+                    "-c:v h264_nvenc -rc vbr -cq {0} -b:v 0 -pix_fmt {1}",
+                    nvQ, outPix
                 );
             case "h264_amf":
                 return string.Format(
@@ -197,35 +227,40 @@ public sealed class FfmpegPipeRecorder : IDisposable
         string audioWavPath = null,
         double audioStartSec = 0.0,
         bool padAudio = false,
-        string ffmpegExe = null)
+        string ffmpegExe = null,
+        bool? useNv12 = null)
     {
         string encoder = DetectBestEncoder(ffmpegExe);
         _lastSelectedEncoder = encoder;
-        string vcodec = BuildVideoCodecFlags(encoder, crf);
+        bool nv12 = useNv12.HasValue
+            ? useNv12.Value
+            : (IsNv12ModeRequested() && (width % 4 == 0) && (height % 2 == 0) && SystemInfo.supportsAsyncGPUReadback && FindNv12Shader() != null);
+        string vcodec = BuildVideoCodecFlags(encoder, crf, nv12);
+        string inPixFmt = nv12 ? "nv12" : "rgba";
 
-        // Input frames are already vertically flipped on the GPU in CaptureRenderTarget (no CPU -vf vflip needed)
-        // and sent in native 32-bit aligned RGBA32 (zero GPU/CPU swizzle in Unity AsyncGPUReadback).
+        // Input frames are already vertically flipped on the GPU (and optionally packed directly to NV12
+        // to eliminate FFmpeg CPU libswscale and cut PCIe/pipe bandwidth by 2.67x).
         bool muxAudio = !string.IsNullOrEmpty(audioWavPath) && File.Exists(audioWavPath);
         if (!muxAudio)
         {
             return string.Format(
                 CultureInfo.InvariantCulture,
-                "-y -f rawvideo -pix_fmt rgba -s {0}x{1} -r {2} -i - {3} -movflags +faststart \"{4}\"",
-                width, height, fps, vcodec, outputMp4
+                "-y -f rawvideo -pix_fmt {0} -s {1}x{2} -r {3} -i - {4} -movflags +faststart \"{5}\"",
+                inPixFmt, width, height, fps, vcodec, outputMp4
             );
         }
         if (padAudio || audioStartSec > 0.0001)
         {
             return string.Format(
                 CultureInfo.InvariantCulture,
-                "-y -f rawvideo -pix_fmt rgba -s {0}x{1} -r {2} -i - -ss {3:F3} -i \"{4}\" -af apad -map 0:v:0 -map 1:a:0 {5} -c:a aac -b:a 192k -movflags +faststart -shortest \"{6}\"",
-                width, height, fps, Math.Max(0.0, audioStartSec), audioWavPath, vcodec, outputMp4
+                "-y -f rawvideo -pix_fmt {0} -s {1}x{2} -r {3} -i - -ss {4:F3} -i \"{5}\" -af apad -map 0:v:0 -map 1:a:0 {6} -c:a aac -b:a 192k -movflags +faststart -shortest \"{7}\"",
+                inPixFmt, width, height, fps, Math.Max(0.0, audioStartSec), audioWavPath, vcodec, outputMp4
             );
         }
         return string.Format(
             CultureInfo.InvariantCulture,
-            "-y -f rawvideo -pix_fmt rgba -s {0}x{1} -r {2} -i - -i \"{3}\" -map 0:v:0 -map 1:a:0 {4} -c:a aac -b:a 192k -movflags +faststart -shortest \"{5}\"",
-            width, height, fps, audioWavPath, vcodec, outputMp4
+            "-y -f rawvideo -pix_fmt {0} -s {1}x{2} -r {3} -i - -i \"{4}\" -map 0:v:0 -map 1:a:0 {5} -c:a aac -b:a 192k -movflags +faststart -shortest \"{6}\"",
+            inPixFmt, width, height, fps, audioWavPath, vcodec, outputMp4
         );
     }
 
@@ -234,7 +269,6 @@ public sealed class FfmpegPipeRecorder : IDisposable
         Width = width;
         Height = height;
         Fps = fps;
-        _frameByteLength = width * height * 4;
 
         RenderTarget = new RenderTexture(width, height, 24, RenderTextureFormat.ARGB32) { antiAliasing = 1 };
         RenderTarget.Create();
@@ -242,8 +276,37 @@ public sealed class FfmpegPipeRecorder : IDisposable
         _bufferPool = new ConcurrentBag<byte[]>();
         _useAsyncReadback = SystemInfo.supportsAsyncGPUReadback;
 
-        if (_useAsyncReadback)
+        Shader nv12Shader = (IsNv12ModeRequested() && _useAsyncReadback && (width % 4 == 0) && (height % 2 == 0))
+            ? FindNv12Shader()
+            : null;
+        _useNv12 = nv12Shader != null;
+
+        if (_useNv12)
         {
+            _nv12Mat = new Material(nv12Shader) { hideFlags = HideFlags.HideAndDontSave };
+            _nv12Mat.SetFloat("_SrcWidth", width);
+            _nv12Mat.SetFloat("_SrcHeight", height);
+            _nv12Mat.SetFloat("_SrcFlipY", 1f);
+            int packedW = width / 4;
+            int packedH = height * 3 / 2;
+            _frameByteLength = packedW * packedH * 4;
+
+            _flipRing = new RenderTexture[AsyncRingSize];
+            for (int i = 0; i < AsyncRingSize; i++)
+            {
+                _flipRing[i] = new RenderTexture(packedW, packedH, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear)
+                {
+                    antiAliasing = 1,
+                    filterMode = FilterMode.Point,
+                };
+                _flipRing[i].Create();
+            }
+            _nextSlot = 0;
+            _pending.Clear();
+        }
+        else if (_useAsyncReadback)
+        {
+            _frameByteLength = width * height * 4;
             _flipRing = new RenderTexture[AsyncRingSize];
             for (int i = 0; i < AsyncRingSize; i++)
             {
@@ -255,10 +318,11 @@ public sealed class FfmpegPipeRecorder : IDisposable
         }
         else
         {
+            _frameByteLength = width * height * 4;
             AllocateFallbackTargets();
         }
 
-        Debug.Log($"[FfmpegPipeRecorder] Targets ready ({width}x{height} @ {fps}fps, asyncReadback={_useAsyncReadback}, ring={(_useAsyncReadback ? AsyncRingSize : 0)}).");
+        Debug.Log($"[FfmpegPipeRecorder] Targets ready ({width}x{height} @ {fps}fps, pixFmt={(_useNv12 ? "nv12" : "rgba")}, asyncReadback={_useAsyncReadback}, ring={(_useAsyncReadback ? AsyncRingSize : 0)}).");
     }
 
     private void AllocateFallbackTargets()
@@ -315,11 +379,13 @@ public sealed class FfmpegPipeRecorder : IDisposable
 
             if (_useAsyncReadback)
             {
-                // GPU vertical flip (eliminates FFmpeg CPU -vf vflip) into next free ring slot
                 int slot = _nextSlot;
                 _nextSlot = (_nextSlot + 1) % AsyncRingSize;
                 RenderTexture flipRt = _flipRing[slot];
-                Graphics.Blit(RenderTarget, flipRt, new Vector2(1f, -1f), new Vector2(0f, 1f));
+                if (_useNv12 && _nv12Mat != null)
+                    Graphics.Blit(RenderTarget, flipRt, _nv12Mat);
+                else
+                    Graphics.Blit(RenderTarget, flipRt, new Vector2(1f, -1f), new Vector2(0f, 1f));
 
                 var req = AsyncGPUReadback.Request(flipRt, 0, TextureFormat.RGBA32);
                 _pending.Enqueue(new PendingReadback { request = req, slotIndex = slot });
@@ -328,6 +394,11 @@ public sealed class FfmpegPipeRecorder : IDisposable
         }
 
         // Synchronous fallback when AsyncGPUReadback is unavailable
+        if (_useNv12)
+        {
+            Debug.LogError("[FfmpegPipeRecorder] AsyncGPUReadback failed mid-stream in NV12 mode; cannot switch rawvideo pix_fmt mid-pipe.");
+            return false;
+        }
         AllocateFallbackTargets();
         Graphics.Blit(RenderTarget, _fallbackFlipRt, new Vector2(1f, -1f), new Vector2(0f, 1f));
 
@@ -482,6 +553,11 @@ public sealed class FfmpegPipeRecorder : IDisposable
             RenderTarget.Release();
             UnityEngine.Object.Destroy(RenderTarget);
             RenderTarget = null;
+        }
+        if (_nv12Mat != null)
+        {
+            UnityEngine.Object.Destroy(_nv12Mat);
+            _nv12Mat = null;
         }
         if (_readTex != null)
         {

@@ -140,7 +140,7 @@ def write_gacha_config(
         "fps": int(exp.get("fps", 60)),
         "crf": int(exp.get("crf", 18)),
         "enableSpringBones": bool(exp.get("enableSpringBones", False)),
-        "enableDof": bool(exp.get("enableDof", False)),
+        "enableDof": bool(exp.get("enableDof", True)),
         "pauseFlagPath": str(pause_flag),
         "bundleFiles": [str(Path(p).resolve()) for p in (bundle_files or []) if Path(p).is_file()],
         "ffmpegPath": find_ffmpeg_exe(),
@@ -269,21 +269,29 @@ class UnityRunner:
         with self._lock:
             self._proc = proc
 
-        # Tail unity_render.log for [MvViewer] PROGRESS lines
+        # Tail unity_render.log for [MvViewer] PROGRESS lines (0.15s cadence for smooth UI bar)
         last_pos = 0
         last_pct = 2
+        last_frame_emitted = -1
         while proc.poll() is None:
-            time.sleep(0.5)
+            time.sleep(0.15)
             if log_path.is_file():
                 try:
                     with open(log_path, "r", encoding="utf-8", errors="replace") as f:
                         f.seek(last_pos)
                         chunk = f.read()
                         last_pos = f.tell()
+                    latest_prog = None
                     for line in chunk.splitlines():
                         m = re.search(r"\[MvViewer\]\s+PROGRESS\s+(\d+)/(\d+)\s+\((\d+(?:\.\d+)?)s/(\d+(?:\.\d+)?)s\)", line)
                         if m:
-                            cur_f, tot_f = int(m.group(1)), max(1, int(m.group(2)))
+                            latest_prog = m
+                        elif "[MvViewer] SETUP" in line and on_progress:
+                            on_progress({"stage": "render", "percent": 5, "message": line.split("[MvViewer]")[-1].strip()})
+                    if latest_prog is not None:
+                        cur_f, tot_f = int(latest_prog.group(1)), max(1, int(latest_prog.group(2)))
+                        if cur_f > last_frame_emitted:
+                            last_frame_emitted = cur_f
                             pct = min(99, max(last_pct, int(cur_f * 100 / tot_f)))
                             last_pct = pct
                             if on_progress:
@@ -291,11 +299,9 @@ class UnityRunner:
                                     {
                                         "stage": "render",
                                         "percent": pct,
-                                        "message": f"Rendering frame {cur_f}/{tot_f} ({m.group(3)}s / {m.group(4)}s)",
+                                        "message": f"Rendering frame {cur_f}/{tot_f} ({latest_prog.group(3)}s / {latest_prog.group(4)}s)",
                                     }
                                 )
-                        elif "[MvViewer] SETUP" in line and on_progress:
-                            on_progress({"stage": "render", "percent": 5, "message": line.split("[MvViewer]")[-1].strip()})
                 except OSError:
                     pass
 

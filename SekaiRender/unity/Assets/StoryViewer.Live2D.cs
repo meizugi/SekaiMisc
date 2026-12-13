@@ -24,7 +24,15 @@ public partial class StoryViewer
         public string CostumeType;
         public string CharMotionKey; // e.g. "v2_19ena" or "19ena"
         public bool IsV2Model;
-        public GameObject Root;
+        public GameObject Root;        // World-space Display Quad root (rendered by main _cam)
+        public GameObject ModelRoot;   // Isolated Layer-29 studio root (rendered by _actorStudioCam)
+        public float StudioX;
+        public RenderTexture OffscreenRt;
+        public MeshRenderer DisplayMr;
+        public Material DefaultDisplayMat;
+        public Material ActiveDisplayMat;
+        public Sekai.Live2D.ScenarioModelView.ModelEffectType ExplicitShaderEffect = Sekai.Live2D.ScenarioModelView.ModelEffectType.None;
+        public Sekai.Live2D.ScenarioModelView.ModelEffectType ActiveShaderEffect = Sekai.Live2D.ScenarioModelView.ModelEffectType.None;
         public CubismMoc Moc;
         public CubismModel Model;
         public CubismUpdateController UpdateController;
@@ -49,6 +57,8 @@ public partial class StoryViewer
         public bool HasFaceClip;
         public string CurrentMotionName = "";
         public string CurrentFacialName = "";
+        public string PendingMotionName = "";
+        public float LinkClipRemaining;
 
         public CubismParameter ParamEyeL;
         public CubismParameter ParamEyeR;
@@ -98,12 +108,45 @@ public partial class StoryViewer
     private ScenarioSnippetCharacterLayoutMode.ScenarioCharacterLayoutMode _layoutMode =
         ScenarioSnippetCharacterLayoutMode.ScenarioCharacterLayoutMode.DefaultMode;
 
+    private const int ActorStudioLayer = 29;
+    private const int ActorRtWidth = 1536;
+    private const int ActorRtHeight = 1024;
+    private Camera _actorStudioCam;
+    private int _nextStudioSlot;
+
     private int _nextActorSortBase = 1000;
     private int _frontSortCursor = 8000;
     private CubismMaskTexture _globalMaskTexture;
     private CommandBuffer _live2dMaskCmd;
     private readonly System.Random _blinkRng = new System.Random(2026);
     private static readonly Regex _charPrefixRx = new Regex(@"^(v2_)?(\d+[a-z]+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private void SetupActorStudioCamera()
+    {
+        var studioCamGo = new GameObject("StoryActorStudioCamera");
+        studioCamGo.transform.position = new Vector3(0f, 0f, -10f);
+        _actorStudioCam = studioCamGo.AddComponent<Camera>();
+        _actorStudioCam.orthographic = true;
+        _actorStudioCam.orthographicSize = 1.5f;
+        _actorStudioCam.aspect = (float)ActorRtWidth / ActorRtHeight;
+        _actorStudioCam.nearClipPlane = 0.1f;
+        _actorStudioCam.farClipPlane = 50f;
+        _actorStudioCam.clearFlags = CameraClearFlags.SolidColor;
+        _actorStudioCam.backgroundColor = new Color(0f, 0f, 0f, 0f);
+        _actorStudioCam.cullingMask = 1 << ActorStudioLayer;
+        _actorStudioCam.allowHDR = false;
+        _actorStudioCam.allowMSAA = false;
+        _actorStudioCam.enabled = false;
+    }
+
+    private static void SetLayerRecursively(GameObject go, int layer)
+    {
+        if (go == null) return;
+        go.layer = layer;
+        Transform tr = go.transform;
+        for (int i = 0; i < tr.childCount; i++)
+            SetLayerRecursively(tr.GetChild(i).gameObject, layer);
+    }
 
     private void RegisterMotionAssetsFromBundle(AssetBundle ab)
     {
@@ -335,14 +378,40 @@ public partial class StoryViewer
             }
         }
 
-        // Exact 1:1 Project SEKAI Live2DRenderStudio + Live2DModelView framing:
-        // renderCamera.ortho = 1.5, stageRoot.y = -1.5, standPositionLandscape.y = +0.383, standScale = 2.8,
-        // RawImage (2304x1536) scaled by ContentSize.y/1024 = 1.5x anchored at bottom (y = -1.5):
-        // => localPosition.y = -1.5 + 0.383 * 1.5 = -0.9255f, localScale = 2.8 * 1.5 = 4.20f
-        var root = new GameObject($"ActorRoot_{char2dId}_{costumeType}");
-        cubismModel.transform.SetParent(root.transform, false);
+        // Exact 1:1 Project SEKAI Live2DRenderStudio + Live2DModelView offscreen RenderTexture architecture:
+        // CubismModel lives in an isolated Layer-29 studio rendered at 1536x1024 (3:2) with Opacity=1.0,
+        // eliminating internal X-ray overlap bleed during fades and enabling real official Live2D UI shaders.
+        float studioX = (_nextStudioSlot++) * 20f;
+        var modelRoot = new GameObject($"ActorStudio_{char2dId}_{costumeType}");
+        modelRoot.transform.position = new Vector3(studioX, 0f, 0f);
+        cubismModel.transform.SetParent(modelRoot.transform, false);
         cubismModel.transform.localPosition = new Vector3(0f, -0.9255f, 0f);
         cubismModel.transform.localScale = new Vector3(4.20f, 4.20f, 1f);
+        SetLayerRecursively(modelRoot, ActorStudioLayer);
+
+        var offscreenRt = new RenderTexture(ActorRtWidth, ActorRtHeight, 0, RenderTextureFormat.ARGB32)
+        {
+            filterMode = FilterMode.Bilinear,
+            wrapMode = TextureWrapMode.Clamp,
+            antiAliasing = 1,
+        };
+        offscreenRt.Create();
+
+        var root = new GameObject($"ActorRoot_{char2dId}_{costumeType}");
+        var quad = GameObject.CreatePrimitive(PrimitiveType.Quad);
+        quad.name = "ActorDisplayQuad";
+        var qCol = quad.GetComponent<Collider>();
+        if (qCol != null) Destroy(qCol);
+        quad.transform.SetParent(root.transform, false);
+        quad.transform.localPosition = Vector3.zero;
+        quad.transform.localScale = new Vector3(4.5f, 3.0f, 1f); // 3:2 matching ortho=1.5 studio camera 1:1
+        Shader dispShader = Shader.Find("Sprites/Default") ?? Shader.Find("UI/Default");
+        var defaultDisplayMat = new Material(dispShader) { mainTexture = offscreenRt, color = Color.white };
+        var dispMr = quad.GetComponent<MeshRenderer>();
+        dispMr.sharedMaterial = defaultDisplayMat;
+        dispMr.shadowCastingMode = ShadowCastingMode.Off;
+        dispMr.receiveShadows = false;
+        dispMr.sortingOrder = sortBase;
 
         var animator = cubismModel.gameObject.AddComponent<Animator>();
         animator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
@@ -372,6 +441,12 @@ public partial class StoryViewer
             CharMotionKey = ExtractMotionScopeKey(costumeType),
             IsV2Model = isV2,
             Root = root,
+            ModelRoot = modelRoot,
+            StudioX = studioX,
+            OffscreenRt = offscreenRt,
+            DisplayMr = dispMr,
+            DefaultDisplayMat = defaultDisplayMat,
+            ActiveDisplayMat = defaultDisplayMat,
             Moc = moc,
             Model = cubismModel,
             UpdateController = updateCtrl,
@@ -418,55 +493,100 @@ public partial class StoryViewer
             }
         }
 
-        rc.Opacity = 0f;
+        rc.Opacity = 1f;
         updateCtrl.Refresh();
         cubismModel.ForceUpdateNow();
+        modelRoot.SetActive(false);
         root.SetActive(false);
+        if (_bgModelEffect != Sekai.Live2D.ScenarioModelView.ModelEffectType.None)
+            RefreshActorDisplayMaterial(actor);
 
         Debug.Log($"[StoryViewer] Built Live2D actor char2d={char2dId} ({costumeType}, key={actor.CharMotionKey}): drawables={drawables.Length}, masked={hasAnyMasked}, physics={(physCtrl != null)}, unmatchedMats={unmatchedMats}");
         return actor;
     }
 
-    private void PlayActorMotion(StoryActor actor, string motionName, string facialName)
+    private static string ExtractPoseCategory(string motionName)
+    {
+        if (string.IsNullOrEmpty(motionName)) return "";
+        // Format: w-adult-nod01 -> category "w-adult" (ScenarioModel.cs:216-279)
+        int firstDash = motionName.IndexOf('-');
+        if (firstDash <= 0) return "";
+        int secondDash = motionName.IndexOf('-', firstDash + 1);
+        if (secondDash <= firstDash + 1) return "";
+        return motionName.Substring(0, secondDash).ToLowerInvariant();
+    }
+
+    private void StartBodyClipImmediate(StoryActor actor, AnimationClip clip, float fadeIn, bool forceSnap)
+    {
+        if (actor.BodyPrev.IsValid())
+        {
+            actor.BodyMixer.DisconnectInput(0);
+            actor.BodyPrev.Destroy();
+        }
+        if (!forceSnap && actor.BodyCur.IsValid())
+        {
+            actor.BodyMixer.DisconnectInput(1);
+            actor.BodyPrev = actor.BodyCur;
+            actor.Graph.Connect(actor.BodyPrev, 0, actor.BodyMixer, 0);
+            actor.BodyBlend = 0f;
+            actor.BodyBlendSpeed = 1f / Mathf.Max(0.08f, fadeIn);
+        }
+        else
+        {
+            if (actor.BodyCur.IsValid())
+            {
+                actor.BodyMixer.DisconnectInput(1);
+                actor.BodyCur.Destroy();
+            }
+            actor.BodyBlend = 1f;
+        }
+
+        actor.BodyCur = AnimationClipPlayable.Create(actor.Graph, clip);
+        actor.BodyCur.SetTime(0.0);
+        actor.Graph.Connect(actor.BodyCur, 0, actor.BodyMixer, 1);
+        actor.BodyMixer.SetInputWeight(0, 1f - actor.BodyBlend);
+        actor.BodyMixer.SetInputWeight(1, actor.BodyBlend);
+        actor.HasBodyClip = true;
+        actor.LayerMixer.SetInputWeight(0, 1f);
+    }
+
+    private void PlayActorMotion(StoryActor actor, string motionName, string facialName, bool forceSnap = false)
     {
         if (actor == null || !actor.Graph.IsValid()) return;
 
         if (!string.IsNullOrEmpty(motionName) &&
-            !string.Equals(actor.CurrentMotionName, motionName, StringComparison.OrdinalIgnoreCase))
+            (forceSnap || !string.Equals(actor.CurrentMotionName, motionName, StringComparison.OrdinalIgnoreCase)))
         {
-            if (TryFindMotionClip(actor, motionName, out var clip, out float fadeIn))
-            {
-                if (actor.BodyPrev.IsValid())
-                {
-                    actor.BodyMixer.DisconnectInput(0);
-                    actor.BodyPrev.Destroy();
-                }
-                if (actor.BodyCur.IsValid())
-                {
-                    actor.BodyMixer.DisconnectInput(1);
-                    actor.BodyPrev = actor.BodyCur;
-                    actor.Graph.Connect(actor.BodyPrev, 0, actor.BodyMixer, 0);
-                    actor.BodyBlend = 0f;
-                    actor.BodyBlendSpeed = 1f / Mathf.Max(0.08f, fadeIn);
-                }
-                else
-                {
-                    actor.BodyBlend = 1f;
-                }
+            string prevCat = ExtractPoseCategory(actor.CurrentMotionName);
+            string nextCat = ExtractPoseCategory(motionName);
+            actor.PendingMotionName = "";
+            actor.LinkClipRemaining = 0f;
 
-                actor.BodyCur = AnimationClipPlayable.Create(actor.Graph, clip);
-                actor.BodyCur.SetTime(0.0);
-                actor.Graph.Connect(actor.BodyCur, 0, actor.BodyMixer, 1);
-                actor.BodyMixer.SetInputWeight(0, 1f - actor.BodyBlend);
-                actor.BodyMixer.SetInputWeight(1, actor.BodyBlend);
-                actor.HasBodyClip = true;
-                actor.LayerMixer.SetInputWeight(0, 1f);
+            // Check official <fromCat>_to_<toCat> link motion (ScenarioModel.cs:216-279)
+            bool playedLink = false;
+            if (!forceSnap && !string.IsNullOrEmpty(prevCat) && !string.IsNullOrEmpty(nextCat) &&
+                !string.Equals(prevCat, nextCat, StringComparison.OrdinalIgnoreCase))
+            {
+                string linkName = prevCat + "_to_" + nextCat;
+                if (TryFindMotionClip(actor, linkName, out var linkClip, out float linkFade) && linkClip != null && linkClip.length > 0.05f)
+                {
+                    StartBodyClipImmediate(actor, linkClip, linkFade, forceSnap: false);
+                    actor.PendingMotionName = motionName;
+                    actor.LinkClipRemaining = Mathf.Max(0.05f, linkClip.length - 0.08f);
+                    actor.CurrentMotionName = linkName;
+                    playedLink = true;
+                }
+            }
+
+            if (!playedLink && TryFindMotionClip(actor, motionName, out var clip, out float fadeIn))
+            {
+                StartBodyClipImmediate(actor, clip, fadeIn, forceSnap);
                 actor.CurrentMotionName = motionName;
             }
         }
 
         if (!string.IsNullOrEmpty(facialName) &&
-            !string.Equals(actor.CurrentFacialName, facialName, StringComparison.OrdinalIgnoreCase))
+            (forceSnap || !string.Equals(actor.CurrentFacialName, facialName, StringComparison.OrdinalIgnoreCase)))
         {
             if (TryFindMotionClip(actor, facialName, out var fclip, out float fFade))
             {
@@ -475,7 +595,7 @@ public partial class StoryViewer
                     actor.FaceMixer.DisconnectInput(0);
                     actor.FacePrev.Destroy();
                 }
-                if (actor.FaceCur.IsValid())
+                if (!forceSnap && actor.FaceCur.IsValid())
                 {
                     actor.FaceMixer.DisconnectInput(1);
                     actor.FacePrev = actor.FaceCur;
@@ -485,6 +605,11 @@ public partial class StoryViewer
                 }
                 else
                 {
+                    if (actor.FaceCur.IsValid())
+                    {
+                        actor.FaceMixer.DisconnectInput(1);
+                        actor.FaceCur.Destroy();
+                    }
                     actor.FaceBlend = 1f;
                 }
 
@@ -497,6 +622,14 @@ public partial class StoryViewer
                 actor.LayerMixer.SetInputWeight(1, 1f);
                 actor.CurrentFacialName = facialName;
             }
+        }
+
+        if (forceSnap && (actor.HasBodyClip || actor.HasFaceClip))
+        {
+            actor.Graph.Evaluate(0.016f);
+            SnapDiscreteHandParams(actor.HandParamsL);
+            SnapDiscreteHandParams(actor.HandParamsR);
+            actor.Model?.ForceUpdateNow();
         }
     }
 
@@ -594,9 +727,85 @@ public partial class StoryViewer
         return new Vector3(s, s, 1f);
     }
 
+    private void ApplyActorShaderEffect(StoryActor actor, Sekai.Live2D.ScenarioModelView.ModelEffectType effectType)
+    {
+        if (actor == null) return;
+        actor.ExplicitShaderEffect = effectType;
+        actor.IsHologram = (effectType == Sekai.Live2D.ScenarioModelView.ModelEffectType.Hologram ||
+                            effectType == Sekai.Live2D.ScenarioModelView.ModelEffectType.HologramMonitor);
+        RefreshActorDisplayMaterial(actor);
+    }
+
+    private void ApplyBackgroundModelEffectToAllActors(Sekai.Live2D.ScenarioModelView.ModelEffectType bgEffect)
+    {
+        foreach (var kv in _actors)
+        {
+            if (kv.Value != null)
+                RefreshActorDisplayMaterial(kv.Value);
+        }
+    }
+
+    private void RefreshActorDisplayMaterial(StoryActor actor)
+    {
+        if (actor == null || actor.DisplayMr == null) return;
+        var want = actor.ExplicitShaderEffect != Sekai.Live2D.ScenarioModelView.ModelEffectType.None
+            ? actor.ExplicitShaderEffect
+            : _bgModelEffect;
+        if (actor.ActiveShaderEffect == want && actor.ActiveDisplayMat != null)
+            return;
+
+        if (actor.ActiveDisplayMat != null && actor.ActiveDisplayMat != actor.DefaultDisplayMat)
+        {
+            Destroy(actor.ActiveDisplayMat);
+            actor.ActiveDisplayMat = null;
+        }
+
+        Material chosen = actor.DefaultDisplayMat;
+        string matResPath = null;
+        switch (want)
+        {
+            case Sekai.Live2D.ScenarioModelView.ModelEffectType.Hologram:
+            case Sekai.Live2D.ScenarioModelView.ModelEffectType.HologramMonitor:
+                matResPath = "live2d/materials/live2dhologram";
+                break;
+            case Sekai.Live2D.ScenarioModelView.ModelEffectType.Blur:
+                matResPath = "live2d/materials/live2dblur";
+                break;
+            case Sekai.Live2D.ScenarioModelView.ModelEffectType.ShadeTree:
+                matResPath = "live2d/materials/live2dshadetree";
+                break;
+            case Sekai.Live2D.ScenarioModelView.ModelEffectType.ShadeTreeWide:
+                matResPath = "live2d/materials/live2dshadetreewide";
+                break;
+            case Sekai.Live2D.ScenarioModelView.ModelEffectType.Cloud:
+                matResPath = "live2d/materials/live2dcloud";
+                break;
+            case Sekai.Live2D.ScenarioModelView.ModelEffectType.LossLikely:
+                matResPath = "live2d/materials/live2dlosslikely";
+                break;
+        }
+
+        if (!string.IsNullOrEmpty(matResPath))
+        {
+            var srcMat = Resources.Load<Material>(matResPath);
+            if (srcMat != null && srcMat.shader != null && srcMat.shader.isSupported)
+            {
+                var inst = new Material(srcMat) { mainTexture = actor.OffscreenRt };
+                if (inst.HasProperty("_StencilComp")) inst.SetFloat("_StencilComp", (float)CompareFunction.Always);
+                if (inst.HasProperty("unity_GUIZTestMode")) inst.SetFloat("unity_GUIZTestMode", (float)CompareFunction.LessEqual);
+                if (want == Sekai.Live2D.ScenarioModelView.ModelEffectType.Blur && inst.HasProperty("_Blur"))
+                    inst.SetFloat("_Blur", 2.0f);
+                chosen = inst;
+            }
+        }
+
+        actor.ActiveShaderEffect = want;
+        actor.ActiveDisplayMat = chosen;
+        actor.DisplayMr.sharedMaterial = chosen;
+    }
+
     private void UpdateAllActors(float dt, float animDt)
     {
-        float voiceMouthTarget = SampleActiveVoiceMouthOpening();
         Color ambientChar = GetAmbientCharacterTint();
 
         foreach (var kv in _actors)
@@ -611,7 +820,25 @@ public partial class StoryViewer
             bool shouldBeActive = a.Alpha > 0.002f || a.TargetAlpha > 0.002f;
             if (a.Root.activeSelf != shouldBeActive)
                 a.Root.SetActive(shouldBeActive);
+            if (a.ModelRoot != null && a.ModelRoot.activeSelf != shouldBeActive)
+                a.ModelRoot.SetActive(shouldBeActive);
             if (!shouldBeActive) continue;
+
+            // Advance queued link motion (<fromCat>_to_<toCat> -> target motion)
+            if (!string.IsNullOrEmpty(a.PendingMotionName))
+            {
+                a.LinkClipRemaining -= animDt;
+                if (a.LinkClipRemaining <= 0f)
+                {
+                    string nextM = a.PendingMotionName;
+                    a.PendingMotionName = "";
+                    if (TryFindMotionClip(a, nextM, out var nextClip, out float nextFade))
+                    {
+                        StartBodyClipImmediate(a, nextClip, nextFade, forceSnap: false);
+                        a.CurrentMotionName = nextM;
+                    }
+                }
+            }
 
             if (a.MoveElapsed < a.MoveDuration)
             {
@@ -639,7 +866,9 @@ public partial class StoryViewer
                 shakeOff.y = Mathf.Sin(a.ShakeYTimer * 44f) * 0.07f * Mathf.Clamp01(a.ShakeYTimer * 3f);
             }
 
-            a.Root.transform.position = a.PosCurrent + shakeOff;
+            // Anchor DisplayQuad scaling to the bottom viewport edge (-_camBaseOrtho) so ThreeMode (0.90x) never lifts the quad off the bottom.
+            float bottomAnchorY = (a.ScaleCurrent.y - 1f) * _camBaseOrtho;
+            a.Root.transform.position = a.PosCurrent + new Vector3(0f, bottomAnchorY, 0f) + shakeOff;
             a.Root.transform.localScale = a.ScaleCurrent;
 
             if (a.Graph.IsValid() && (a.HasBodyClip || a.HasFaceClip))
@@ -667,47 +896,88 @@ public partial class StoryViewer
                 a.ParamBreath.Value = 0.5f + 0.5f * Mathf.Sin(a.BreathPhase);
             }
 
-            a.BlinkTimer -= dt;
-            if (a.BlinkTimer <= -a.BlinkDuration)
-                a.BlinkTimer = 2.6f + (float)_blinkRng.NextDouble() * 3.2f;
-            if (a.BlinkTimer < 0f)
+            // Motion-gated auto-blink (matches Live2DEyeBlinkController.Sleep/WakeUp when facial clip closes eyes)
+            bool eyesClosedByFacial = (a.ParamEyeL != null && a.ParamEyeL.Value < 0.5f) ||
+                                      (a.ParamEyeR != null && a.ParamEyeR.Value < 0.5f);
+            if (!eyesClosedByFacial)
             {
-                float p = -a.BlinkTimer / a.BlinkDuration;
-                float eyeMul = Mathf.Abs(p * 2f - 1f);
-                if (a.ParamEyeL != null) a.ParamEyeL.Value *= eyeMul;
-                if (a.ParamEyeR != null) a.ParamEyeR.Value *= eyeMul;
+                a.BlinkTimer -= dt;
+                if (a.BlinkTimer <= -a.BlinkDuration)
+                    a.BlinkTimer = 2.6f + (float)_blinkRng.NextDouble() * 3.2f;
+                if (a.BlinkTimer < 0f)
+                {
+                    float p = -a.BlinkTimer / a.BlinkDuration;
+                    float eyeMul = Mathf.Abs(p * 2f - 1f);
+                    if (a.ParamEyeL != null) a.ParamEyeL.Value *= eyeMul;
+                    if (a.ParamEyeR != null) a.ParamEyeR.Value *= eyeMul;
+                }
+            }
+            else if (a.BlinkTimer < 0f)
+            {
+                a.BlinkTimer = 1.8f;
             }
 
+            // Exact Live2DVoice.UpdateParam() asymmetric attack/release smoothing (0.60 / 0.25 / 0.20)
             bool speaking = _speakingCharIds.Contains(a.Character2dId);
             a.IsSpeaking = speaking;
-            float mouthTarget = speaking ? voiceMouthTarget : 0f;
-            a.SmoothedMouth = Mathf.Lerp(a.SmoothedMouth, mouthTarget, Mathf.Min(1f, dt * 22f));
+            float mouthTarget = speaking ? SampleActiveVoiceMouthTargetForActor(a.Character2dId) : 0f;
+            float wNew = (a.SmoothedMouth < 0.1f) ? 0.60f : (Mathf.Abs(mouthTarget - a.SmoothedMouth) >= 0.1f ? 0.25f : 0.20f);
+            float frameScale = Mathf.Clamp(dt * 60f, 0.2f, 2.0f);
+            a.SmoothedMouth = Mathf.Lerp(a.SmoothedMouth, mouthTarget, Mathf.Clamp01(wNew * frameScale));
             if (a.ParamMouthOpen != null && (speaking || a.SmoothedMouth > 0.01f))
             {
                 a.ParamMouthOpen.Value = Mathf.Clamp01(a.SmoothedMouth);
             }
 
+            // Keep Cubism model fully opaque inside its offscreen RT; fade/tint/shader runs on DisplayMat (zero X-ray bleed!)
             if (a.RenderController != null)
             {
-                a.RenderController.Opacity = a.IsHologram ? (a.Alpha * 0.72f) : a.Alpha;
-                float speakDim = (_speakingCharIds.Count > 0 && !speaking) ? 0.82f : 1.0f;
-                Color tint = ambientChar * speakDim;
-                if (a.IsHologram) tint = new Color(0.55f, 0.92f, 1.0f, 1f);
-                tint.a = 1f;
+                a.RenderController.Opacity = 1f;
                 var renderers = a.RenderController.Renderers;
                 if (renderers != null)
                 {
                     for (int i = 0; i < renderers.Length; i++)
                     {
                         if (renderers[i] != null)
-                            renderers[i].Color = tint;
+                            renderers[i].Color = Color.white;
                     }
                 }
+            }
+
+            if (a.ActiveDisplayMat != null)
+            {
+                float speakDim = (_speakingCharIds.Count > 0 && !speaking) ? 0.82f : 1.0f;
+                Color tint = ambientChar * speakDim;
+                bool usingFallbackHoloTint = a.IsHologram && a.ActiveDisplayMat == a.DefaultDisplayMat;
+                if (usingFallbackHoloTint)
+                    tint = new Color(0.55f, 0.92f, 1.0f, 1f);
+                tint.a = usingFallbackHoloTint ? (a.Alpha * 0.75f) : a.Alpha;
+                if (a.ActiveDisplayMat.HasProperty("_Color"))
+                    a.ActiveDisplayMat.SetColor("_Color", tint);
+                else
+                    a.ActiveDisplayMat.color = tint;
+                if (a.IsHologram && a.ActiveDisplayMat.HasProperty("_Line"))
+                    a.ActiveDisplayMat.SetFloat("_Line", Mathf.Repeat((float)_storyTimeSec * 0.35f, 1f));
             }
 
             if (a.Model != null)
                 a.Model.ForceUpdateNow();
         }
+    }
+
+    private void RenderLive2DActorsToTextures()
+    {
+        if (_actorStudioCam == null) return;
+        foreach (var kv in _actors)
+        {
+            var a = kv.Value;
+            if (a == null || a.Root == null || !a.Root.activeInHierarchy || a.OffscreenRt == null)
+                continue;
+            _actorStudioCam.transform.position = new Vector3(a.StudioX, 0f, -10f);
+            _actorStudioCam.targetTexture = a.OffscreenRt;
+            _actorStudioCam.Render();
+        }
+        _actorStudioCam.targetTexture = null;
     }
 
     private static void SnapDiscreteHandParams(List<CubismParameter> handParams)
@@ -741,18 +1011,18 @@ public partial class StoryViewer
 
     private void BringActorToFront(StoryActor actor)
     {
-        if (actor == null || actor.RenderController == null) return;
+        if (actor == null) return;
         _frontSortCursor += 1000;
         actor.BaseSortingOrder = _frontSortCursor;
-        actor.RenderController.SortingOrder = _frontSortCursor;
+        if (actor.DisplayMr != null) actor.DisplayMr.sortingOrder = _frontSortCursor;
         actor.PosTarget.z = Mathf.Max(0.5f, 5.0f - (_frontSortCursor * 0.0001f));
     }
 
     private void SendActorToBack(StoryActor actor)
     {
-        if (actor == null || actor.RenderController == null) return;
+        if (actor == null) return;
         actor.BaseSortingOrder = 500;
-        actor.RenderController.SortingOrder = 500;
+        if (actor.DisplayMr != null) actor.DisplayMr.sortingOrder = 500;
         actor.PosTarget.z = 6.0f;
     }
 
@@ -764,7 +1034,7 @@ public partial class StoryViewer
         foreach (var kv in _actors)
         {
             var a = kv.Value;
-            if (a == null || a.Root == null || !a.Root.activeInHierarchy || a.MaskController == null) continue;
+            if (a == null || a.ModelRoot == null || !a.ModelRoot.activeInHierarchy || a.MaskController == null) continue;
             a.MaskController.OnLateUpdate();
             anyMaskedVisible = true;
         }
@@ -791,6 +1061,11 @@ public partial class StoryViewer
             DestroyActor(kv.Value);
         }
         _actors.Clear();
+        if (_actorStudioCam != null)
+        {
+            Destroy(_actorStudioCam.gameObject);
+            _actorStudioCam = null;
+        }
     }
 
     private void DestroyActor(StoryActor a)
@@ -798,6 +1073,17 @@ public partial class StoryViewer
         if (a == null) return;
         if (a.Graph.IsValid())
             a.Graph.Destroy();
+        if (a.ActiveDisplayMat != null && a.ActiveDisplayMat != a.DefaultDisplayMat)
+            Destroy(a.ActiveDisplayMat);
+        if (a.DefaultDisplayMat != null)
+            Destroy(a.DefaultDisplayMat);
+        if (a.OffscreenRt != null)
+        {
+            a.OffscreenRt.Release();
+            Destroy(a.OffscreenRt);
+        }
+        if (a.ModelRoot != null)
+            Destroy(a.ModelRoot);
         if (a.Root != null)
             Destroy(a.Root);
         if (a.Moc != null)

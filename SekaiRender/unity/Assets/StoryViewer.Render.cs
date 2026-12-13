@@ -46,8 +46,8 @@ public partial class StoryViewer
             throw new InvalidOperationException("outputMp4Path is required for render mode.");
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outPath)));
 
-        string args = FfmpegPipeRecorder.BuildArgs(w, h, fps, crf, outPath, ffmpegExe: _cfg.ffmpegPath);
-        Debug.Log($"[StoryViewer] SETUP Starting FFmpeg ({w}x{h} @ {fps}fps, crf={crf}, encoder={_recorder.ActiveEncoder}, async={_recorder.UsingAsyncReadback}): {outPath}");
+        string args = FfmpegPipeRecorder.BuildArgs(w, h, fps, crf, outPath, ffmpegExe: _cfg.ffmpegPath, useNv12: _recorder.UsingNv12);
+        Debug.Log($"[StoryViewer] SETUP Starting FFmpeg ({w}x{h} @ {fps}fps, crf={crf}, encoder={_recorder.ActiveEncoder}, nv12={_recorder.UsingNv12}, async={_recorder.UsingAsyncReadback}): {outPath}");
         _recorder.StartProcess(_cfg.ffmpegPath, args, "StoryFfmpegWriter");
 
         var hookGo = new GameObject("StoryRenderEndHook");
@@ -79,8 +79,10 @@ public partial class StoryViewer
             return;
         }
 
-        // Update Live2D clipping masks deterministically before rendering the frame
+        // Update Live2D clipping masks and render each visible actor to its offscreen RenderTexture
         RenderLive2DMasksNow();
+        RenderLive2DActorsToTextures();
+        UpdateBackgroundBlurTexture();
 
         // Render camera + ScreenSpaceCamera UI Canvas directly into the recorder RenderTarget
         Canvas.ForceUpdateCanvases();
@@ -93,9 +95,14 @@ public partial class StoryViewer
         }
 
         _renderedFrames++;
-        if (_renderedFrames % 60 == 0)
+        if (_renderedFrames % 10 == 0 || _storyFinished || _renderedFrames >= _maxRenderFrames)
         {
-            Debug.Log($"[StoryViewer] RENDER frame={_renderedFrames} time={_storyTimeSec:F1}s snippet={_snippetCursor}/{(_scenario?.Snippets?.Length ?? 0)}");
+            int totSnips = _scenario?.Snippets?.Length ?? 0;
+            Debug.Log(string.Format(
+                System.Globalization.CultureInfo.InvariantCulture,
+                "[StoryViewer] PROGRESS frame={0} time={1:F2}s snippet={2}/{3}",
+                _renderedFrames, _storyTimeSec, _snippetCursor, totSnips
+            ));
         }
 
         if (_storyFinished || _renderedFrames >= _maxRenderFrames)

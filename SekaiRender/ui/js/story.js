@@ -788,7 +788,7 @@
       height: h || 1080,
       fps: Number(state.settings.fps || 60),
       crf: Number(state.settings.crf || 18),
-      videoEncoder: state.settings.videoEncoder || "libx264",
+      videoEncoder: state.settings.videoEncoder || "nv12_auto",
       autoAdvance: Boolean($("storyAutoToggle")?.checked ?? true),
       muteAudio: Boolean($("storyMuteToggle")?.checked ?? false),
       muteBgm: Boolean($("storyMuteBgmToggle")?.checked ?? false),

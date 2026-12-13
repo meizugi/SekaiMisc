@@ -252,7 +252,7 @@ public partial class MysekaiViewer
                 if (!seen.TryGetValue(orig, out var fresh))
                 {
                     Color baseCol = ExtractBaseColor(orig);
-                    bool isTransparent = isParticle || IsTransparentMaterial(orig, mn);
+                    bool isTransparent = isParticle || IsTransparentMaterial(orig, mn, unlitSh);
                     bool isCutout = !isTransparent && IsCutoutMaterial(orig, mn);
 
                     // Use dedicated unstripped Sekai/Desktop/FixtureCutout (ZWrite On + clip()) for _USE_ALPHA_CLIP
@@ -405,13 +405,57 @@ public partial class MysekaiViewer
         return Color.white;
     }
 
-    private static bool IsTransparentMaterial(Material m, string lowerName)
+    private static bool IsTransparentMaterial(Material m, string lowerName, Shader probeShader = null)
     {
-        if (lowerName.Contains("glass") || lowerName.Contains("alpha") || lowerName.Contains("trans") || lowerName.Contains("water") || lowerName.Contains("eff"))
-            return true;
-        if (m.HasProperty("_Surface") && m.GetFloat("_Surface") >= 0.5f) return true;
-        if (m.HasProperty("_Mode") && m.GetFloat("_Mode") >= 2.0f) return true;
         if (m.renderQueue >= 2900) return true;
+
+        bool hasSurface = false;
+        float surfaceVal = 0f;
+        float modeVal = 0f;
+        float zWriteVal = 1f;
+        float dstBlendVal = 0f;
+        bool readProps = false;
+
+        if (m.HasProperty("_Surface") || m.HasProperty("_ZWrite") || m.HasProperty("_DstBlend"))
+        {
+            readProps = true;
+            if (m.HasProperty("_Surface")) { hasSurface = true; surfaceVal = m.GetFloat("_Surface"); }
+            if (m.HasProperty("_Mode")) modeVal = m.GetFloat("_Mode");
+            if (m.HasProperty("_ZWrite")) zWriteVal = m.GetFloat("_ZWrite");
+            if (m.HasProperty("_DstBlend")) dstBlendVal = m.GetFloat("_DstBlend");
+        }
+        else if (probeShader != null)
+        {
+            // Recover serialized m_Floats even when mobile shader fell back to Hidden/InternalErrorShader
+            Shader savedSh = m.shader;
+            try
+            {
+                m.shader = probeShader;
+                readProps = true;
+                if (m.HasProperty("_Surface")) { hasSurface = true; surfaceVal = m.GetFloat("_Surface"); }
+                if (m.HasProperty("_Mode")) modeVal = m.GetFloat("_Mode");
+                if (m.HasProperty("_ZWrite")) zWriteVal = m.GetFloat("_ZWrite");
+                if (m.HasProperty("_DstBlend")) dstBlendVal = m.GetFloat("_DstBlend");
+            }
+            finally
+            {
+                m.shader = savedSh;
+            }
+        }
+
+        if (hasSurface && surfaceVal >= 0.5f) return true;
+        if (modeVal >= 2.0f) return true;
+        if (readProps && (zWriteVal < 0.5f || dstBlendVal > 0.5f)) return true;
+
+        // Explicitly opaque materials (e.g. mat_env0001_fixture_waterbottle1_base with queue=2065, _ZWrite=1, _DstBlend=0)
+        // must never be forced transparent by object-name substrings like "water" inside "waterbottle".
+        if (readProps && m.renderQueue >= 1900 && m.renderQueue < 2700)
+            return false;
+
+        if (lowerName.EndsWith("_alpha") || lowerName.EndsWith("_glass") || lowerName.EndsWith("_trans") ||
+            lowerName.EndsWith("_transparent") || lowerName.EndsWith("_water") || lowerName.EndsWith("_eff") ||
+            lowerName.Contains("_alpha_") || lowerName.Contains("_glass_") || lowerName.Contains("_trans_"))
+            return true;
         return false;
     }
 

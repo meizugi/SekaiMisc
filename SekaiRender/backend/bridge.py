@@ -459,7 +459,7 @@ class DesktopApi(BridgeGachaStoryMixin, BridgeViewersMixin):
                 },
                 bundle_files=bundle_files,
             )
-            video_enc = str(payload.get("videoEncoder") or load_app_settings().get("videoEncoder") or "libx264")
+            video_enc = str(payload.get("videoEncoder") or load_app_settings().get("videoEncoder") or "nv12_auto")
             res = self.runner.render_mp4(cfg["outputMp4Path"], on_progress=self._emit_progress, video_encoder=video_enc)
             res["renders"] = list_renders()
             return res

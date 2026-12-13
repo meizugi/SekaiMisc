@@ -321,6 +321,8 @@ public partial class GachaViewer
             {
                 _chara.Setup(21, new CharacterSetupSignals(false), 1.58f, dirLight != null ? new CharacterLightData(dirLight) : null, null);
                 _chara.SetupHairShadow(true);
+                try { _chara.SetupShadowController(); } catch { }
+                try { _chara.CalmDownSpringBone(); } catch { }
                 _charaHair = _chara.GetComponentInChildren<SekaiCharacterHair>(true);
                 _springManagers = _chara.GetComponentsInChildren<SpringManager>(true);
                 if (_springManagers != null)
@@ -346,10 +348,15 @@ public partial class GachaViewer
         foreach (var smr in _instance.GetComponentsInChildren<SkinnedMeshRenderer>(true))
         {
             if (smr != null)
+            {
                 smr.forceMatrixRecalculationPerRender = true;
+                smr.shadowCastingMode = global::UnityEngine.Rendering.ShadowCastingMode.Off;
+                smr.receiveShadows = false;
+            }
         }
 
         _mainCam = _instance.GetComponentInChildren<Camera>(true);
+        _meshFlare = null;
         var bindings = new Dictionary<string, UnityEngine.Object>();
         if (_mainCam != null)
         {
@@ -361,7 +368,16 @@ public partial class GachaViewer
             {
                 camData.SetRenderer(5);
                 camData.renderPostProcessing = false;
+                camData.requiresDepthTexture = true;
+                camData.antialiasingQuality = global::UnityEngine.Rendering.Universal.AntialiasingQuality.High;
             }
+            try
+            {
+                if (_mainCam.gameObject.GetComponent<Sekai.Rendering.Components.EnablePostEffectToCameraDecoration>() == null)
+                    _mainCam.gameObject.AddComponent<Sekai.Rendering.Components.EnablePostEffectToCameraDecoration>();
+            }
+            catch { }
+
             _mainCam.targetTexture = overrideTarget;
             try { _mainCam.cullingMask = LayerID.GetGachaMainCameraLayerMask(); }
             catch { _mainCam.cullingMask = ~0; }
@@ -372,9 +388,15 @@ public partial class GachaViewer
                 var paramField = typeof(PostEffectV2).GetField("parameterTransform", BindingFlags.Instance | BindingFlags.NonPublic);
                 if (paramField != null)
                     _fovParamTransform = paramField.GetValue(_postEffect) as Transform;
+                if (_postEffectLateUpdateMethod == null)
+                    _postEffectLateUpdateMethod = typeof(PostEffectV2).GetMethod("LateUpdate", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+                if (_applySekaiDofMethod == null)
+                    _applySekaiDofMethod = typeof(PostEffectV2).GetMethod("ApplySekaiDoF", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
                 try
                 {
                     _postEffect.Setup(default, RenderingQuality.High);
+                    _postEffect.Reset();
+                    _postEffect.SetAntiAliasing(global::UnityEngine.Rendering.Universal.AntialiasingMode.SubpixelMorphologicalAntiAliasing);
                     _postEffect.enabled = true;
                 }
                 catch (Exception e)
@@ -388,8 +410,43 @@ public partial class GachaViewer
             var flare = _mainCam.GetComponentInChildren<MeshFlareParaController>(true);
             if (flare != null)
             {
-                flare.enabled = false;
-                flare.gameObject.SetActive(false);
+                MeshFlareParaTexData texData = null;
+                foreach (var kv in _bundleAssetIndex)
+                {
+                    if (kv.Key.Contains("mesh_flare_para/textures/9200") && kv.Value != null)
+                    {
+                        texData = kv.Value.LoadAsset<MeshFlareParaTexData>(kv.Key);
+                        if (texData != null) break;
+                    }
+                }
+                if (texData != null && texData.Texture2Ds != null && texData.Texture2Ds.Length > 0)
+                {
+                    try
+                    {
+                        flare.gameObject.SetActive(true);
+                        flare.enabled = true;
+                        flare.Setup(_mainCam, texData.Texture2Ds);
+                        flare.gameObject.layer = LayerID.MainCamera;
+                        foreach (Transform child in flare.GetComponentsInChildren<Transform>(true))
+                            child.gameObject.layer = LayerID.MainCamera;
+                        _meshFlare = flare;
+                        if (_meshFlareUpdateMethod == null)
+                            _meshFlareUpdateMethod = typeof(MeshFlareParaController).GetMethod("Update", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+                        bindings["MeshFlareParaTrack"] = flare;
+                        Debug.Log($"[GachaViewer] MeshFlarePara ready (9200): textures={texData.Texture2Ds.Length}");
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.LogWarning($"[GachaViewer] MeshFlarePara.Setup warning: {ex.Message}");
+                        flare.enabled = false;
+                        flare.gameObject.SetActive(false);
+                    }
+                }
+                else
+                {
+                    flare.enabled = false;
+                    flare.gameObject.SetActive(false);
+                }
             }
         }
 

@@ -20,6 +20,7 @@ GACHA_UNITY_BUNDLES = [
     "live_pv/sp/gacha/model/stage",
     "live_pv/sp/gacha/signal",
     "live_pv/sp/gacha/timeline",
+    "live_pv/model/mesh_flare_para/textures/9200",
 ]
 
 
@@ -125,7 +126,7 @@ class BridgeGachaStoryMixin:
                 mode="live",
                 export_opts={
                     "enableSpringBones": bool(payload.get("enableSpringBones", False)),
-                    "enableDof": bool(payload.get("enableDof", False)),
+                    "enableDof": bool(payload.get("enableDof", True)),
                 },
                 bundle_files=bundle_files,
             )
@@ -162,11 +163,11 @@ class BridgeGachaStoryMixin:
                     "fps": int(payload.get("fps", 60)),
                     "crf": int(payload.get("crf", 18)),
                     "enableSpringBones": bool(payload.get("enableSpringBones", False)),
-                    "enableDof": bool(payload.get("enableDof", False)),
+                    "enableDof": bool(payload.get("enableDof", True)),
                 },
                 bundle_files=bundle_files,
             )
-            video_enc = str(payload.get("videoEncoder") or load_app_settings().get("videoEncoder") or "libx264")
+            video_enc = str(payload.get("videoEncoder") or load_app_settings().get("videoEncoder") or "nv12_auto")
             res = self.runner.render_mp4(cfg["outputMp4Path"], on_progress=self._emit_progress, label="Gacha", video_encoder=video_enc)
             res["renders"] = list_renders()
             return res
@@ -317,7 +318,7 @@ class BridgeGachaStoryMixin:
             req = dict(payload or {})
             req["mode"] = "render"
             if not req.get("videoEncoder"):
-                req["videoEncoder"] = load_app_settings().get("videoEncoder") or "libx264"
+                req["videoEncoder"] = load_app_settings().get("videoEncoder") or "nv12_auto"
             res = run_story_session(
                 req,
                 self.story_catalog,

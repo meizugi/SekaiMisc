@@ -50,6 +50,14 @@ public partial class StoryViewer : MonoBehaviour
     }
 
     [Serializable]
+    public class BgmLoopEntry
+    {
+        public string key;
+        public float loopStartSec;
+        public float loopEndSec;
+    }
+
+    [Serializable]
     public class StoryConfig
     {
         public string appMode = "story";
@@ -58,8 +66,10 @@ public partial class StoryViewer : MonoBehaviour
         public string title = "Story";
         public string scenarioBundlePath = "";
         public string fallbackBackground = "";
+        public string playerName = "プレイヤー";
         public string[] bundleFiles;
         public KeyPathPair[] audioMap;
+        public BgmLoopEntry[] bgmLoops;
         public TranslationEntry[] translationMap;
         public int width = 1280;
         public int height = 720;
@@ -88,6 +98,8 @@ public partial class StoryViewer : MonoBehaviour
         public double endSec;
         public float volume;
         public bool loop;
+        public float loopStartSec;
+        public float loopEndSec;
     }
 
     [Serializable]
@@ -113,15 +125,33 @@ public partial class StoryViewer : MonoBehaviour
     private Vector2 _camPanTarget = Vector2.zero;
     private float _camLerpSpeed = 4f;
 
-    // Background / CG quads
+    // Background / CG quads & official ScenarioGuassianBlur + ScenarioBackgroundBuildData layers
     private GameObject _bgPrimaryGo;
     private MeshRenderer _bgPrimaryMr;
     private Material _bgPrimaryMat;
+    private Texture _bgPrimarySourceTex;
     private GameObject _bgFadeGo;
     private MeshRenderer _bgFadeMr;
     private Material _bgFadeMat;
     private float _bgFadeAlpha;
     private float _bgFadeSpeed = 3f;
+    private float _bgBlurAmount;
+    private float _bgBlurTarget;
+    private float _bgBlurSpeed = 2.5f;
+    private Material _bgBlurMat;
+    private RenderTexture _bgBlurTmpRt;
+    private RenderTexture _bgBlurOutRt;
+    private GameObject _bgPrefabInstance;
+    private GameObject _fgPrefabInstance;
+    private Sekai.Live2D.ScenarioModelView.ModelEffectType _bgModelEffect = Sekai.Live2D.ScenarioModelView.ModelEffectType.None;
+    private readonly Dictionary<string, ScenarioBackgroundBuildData> _bgBuildDatas =
+        new Dictionary<string, ScenarioBackgroundBuildData>(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, GameObject> _effectPrefabs =
+        new Dictionary<string, GameObject>(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, GameObject> _activeEffects =
+        new Dictionary<string, GameObject>(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, BgmLoopEntry> _bgmLoops =
+        new Dictionary<string, BgmLoopEntry>(StringComparer.OrdinalIgnoreCase);
 
     // Audio playback (live mode) & timeline tracking (render mode)
     private AudioSource _bgmSource;
@@ -187,6 +217,14 @@ public partial class StoryViewer : MonoBehaviour
                     _audioPaths[kv.key] = kv.path;
             }
         }
+        if (_cfg.bgmLoops != null)
+        {
+            foreach (var bl in _cfg.bgmLoops)
+            {
+                if (bl != null && !string.IsNullOrEmpty(bl.key))
+                    _bgmLoops[bl.key] = bl;
+            }
+        }
         if (_cfg.translationMap != null)
         {
             foreach (var tr in _cfg.translationMap)
@@ -244,12 +282,20 @@ public partial class StoryViewer : MonoBehaviour
     {
         if (!_ready || _renderMode) return;
         RenderLive2DMasksNow();
+        RenderLive2DActorsToTextures();
+        UpdateBackgroundBlurTexture();
     }
 
     private void OnDestroy()
     {
         StopRenderResources();
         CleanupLive2DActors();
+        ClearAllScenarioEffects();
+        if (_bgPrefabInstance != null) Destroy(_bgPrefabInstance);
+        if (_fgPrefabInstance != null) Destroy(_fgPrefabInstance);
+        if (_bgBlurTmpRt != null) { _bgBlurTmpRt.Release(); Destroy(_bgBlurTmpRt); _bgBlurTmpRt = null; }
+        if (_bgBlurOutRt != null) { _bgBlurOutRt.Release(); Destroy(_bgBlurOutRt); _bgBlurOutRt = null; }
+        if (_bgBlurMat != null) { Destroy(_bgBlurMat); _bgBlurMat = null; }
         foreach (var ab in _loadedBundles)
         {
             if (ab != null)
@@ -283,7 +329,11 @@ public partial class StoryViewer : MonoBehaviour
         _cam.depth = 0;
         _cam.allowHDR = false;
         _cam.allowMSAA = false;
+        // Layer 29 is reserved for the isolated per-actor offscreen Live2D studio camera
+        _cam.cullingMask &= ~(1 << ActorStudioLayer);
         camGo.AddComponent<AudioListener>();
+
+        SetupActorStudioCamera();
 
         Shader unlitTexShader = Shader.Find("Sprites/Default");
         if (unlitTexShader == null) unlitTexShader = Shader.Find("Unlit/Texture");
@@ -291,6 +341,10 @@ public partial class StoryViewer : MonoBehaviour
 
         _bgPrimaryMat = new Material(unlitTexShader) { color = Color.white };
         _bgFadeMat = new Material(unlitTexShader) { color = new Color(1f, 1f, 1f, 0f) };
+
+        Shader blurSh = Resources.Load<Shader>("shaders/ui/scenarioblur") ?? Shader.Find("Sekai/Scenario/ScenarioGuassianBlur");
+        if (blurSh != null && blurSh.isSupported)
+            _bgBlurMat = new Material(blurSh) { hideFlags = HideFlags.HideAndDontSave };
 
         _bgPrimaryGo = CreateBackgroundQuad("StoryBgPrimary", 12f, _bgPrimaryMat, out _bgPrimaryMr);
         _bgFadeGo = CreateBackgroundQuad("StoryBgFade", 11.5f, _bgFadeMat, out _bgFadeMr);
@@ -397,6 +451,13 @@ public partial class StoryViewer : MonoBehaviour
         }
         else if (lower.Contains("/scenario/background/") || lower.Contains("/episode_image") || lower.Contains("/screen_image"))
         {
+            foreach (var bd in ab.LoadAllAssets<ScenarioBackgroundBuildData>())
+            {
+                if (bd == null) continue;
+                _bgBuildDatas[bd.name] = bd;
+                if (!_bgBuildDatas.ContainsKey(fileName))
+                    _bgBuildDatas[fileName] = bd;
+            }
             foreach (var tex in ab.LoadAllAssets<Texture2D>())
             {
                 if (tex == null) continue;
@@ -407,6 +468,20 @@ public partial class StoryViewer : MonoBehaviour
                 var texs = ab.LoadAllAssets<Texture2D>();
                 if (texs != null && texs.Length > 0 && texs[0] != null)
                     _bgTextures[fileName] = texs[0];
+            }
+        }
+        else if (lower.Contains("/scenario/effect/"))
+        {
+            var prefabs = ab.LoadAllAssets<GameObject>();
+            if (prefabs != null && prefabs.Length > 0)
+            {
+                for (int i = 0; i < prefabs.Length; i++)
+                {
+                    if (prefabs[i] == null) continue;
+                    _effectPrefabs[prefabs[i].name] = prefabs[i];
+                }
+                if (!_effectPrefabs.ContainsKey(fileName) && prefabs[0] != null)
+                    _effectPrefabs[fileName] = prefabs[0];
             }
         }
         else if (lower.Contains("/area/"))
@@ -456,6 +531,46 @@ public partial class StoryViewer : MonoBehaviour
     private void SetBackgroundByName(string bgName, float fadeDuration = 0.35f)
     {
         if (string.IsNullOrEmpty(bgName)) return;
+
+        // Clean up any previous ScenarioBackgroundBuildData prefab layers
+        if (_bgPrefabInstance != null) { Destroy(_bgPrefabInstance); _bgPrefabInstance = null; }
+        if (_fgPrefabInstance != null) { Destroy(_fgPrefabInstance); _fgPrefabInstance = null; }
+        _bgModelEffect = Sekai.Live2D.ScenarioModelView.ModelEffectType.None;
+
+        string shortKey = Path.GetFileNameWithoutExtension(bgName.Replace('\\', '/'));
+        if (_bgBuildDatas.TryGetValue(bgName, out var bd) || _bgBuildDatas.TryGetValue(shortKey, out bd))
+        {
+            if (bd != null)
+            {
+                // Apply official ScenarioBackgroundBuildData ambient lighting & character shader effect
+                if (bd.AmbientColor == Sekai.Live2D.ScenarioModelView.AmbientColorType.Evening)
+                    _ambientMode = AmbientMode.Evening;
+                else if (bd.AmbientColor == Sekai.Live2D.ScenarioModelView.AmbientColorType.Night)
+                    _ambientMode = AmbientMode.Night;
+                else if (_ambientMode == AmbientMode.Evening || _ambientMode == AmbientMode.Night)
+                    _ambientMode = AmbientMode.Normal;
+
+                _bgModelEffect = bd.ModelEffect;
+                ApplyBackgroundModelEffectToAllActors(_bgModelEffect);
+
+                if (bd.ForegroundPrefab != null)
+                {
+                    try
+                    {
+                        _fgPrefabInstance = Instantiate(bd.ForegroundPrefab);
+                        _fgPrefabInstance.name = "ScenarioFgPrefab_" + shortKey;
+                        _fgPrefabInstance.transform.position = new Vector3(0f, 0f, 1.5f);
+                        RebindScenarioEffectShaders(_fgPrefabInstance);
+                    }
+                    catch { }
+                }
+            }
+        }
+        else
+        {
+            ApplyBackgroundModelEffectToAllActors(Sekai.Live2D.ScenarioModelView.ModelEffectType.None);
+        }
+
         Texture2D tex = ResolveBackgroundTexture(bgName);
         if (tex == null)
         {
@@ -463,8 +578,9 @@ public partial class StoryViewer : MonoBehaviour
             return;
         }
 
-        if (_bgPrimaryMat.mainTexture == null || fadeDuration <= 0.01f)
+        if (_bgPrimarySourceTex == null || fadeDuration <= 0.01f)
         {
+            _bgPrimarySourceTex = tex;
             _bgPrimaryMat.mainTexture = tex;
             _bgPrimaryMat.color = GetAmbientBackgroundTint();
             FitBackgroundQuadToTexture(_bgPrimaryGo.transform, tex);
@@ -479,6 +595,7 @@ public partial class StoryViewer : MonoBehaviour
             _bgFadeAlpha = 1f;
             _bgFadeSpeed = 1f / Mathf.Max(0.05f, fadeDuration);
             _bgFadeGo.SetActive(true);
+            _bgPrimarySourceTex = tex;
             _bgPrimaryMat.mainTexture = tex;
             _bgPrimaryMat.color = GetAmbientBackgroundTint();
             FitBackgroundQuadToTexture(_bgPrimaryGo.transform, tex);
@@ -489,6 +606,116 @@ public partial class StoryViewer : MonoBehaviour
             _cam.backgroundColor = bgName.IndexOf("area28", StringComparison.OrdinalIgnoreCase) >= 0
                 ? new Color(0.46f, 0.82f, 0.93f, 1f)
                 : Color.black;
+        }
+    }
+
+    private void UpdateBackgroundBlurTexture()
+    {
+        if (_bgPrimaryMat == null || _bgPrimarySourceTex == null) return;
+        if (_bgBlurAmount <= 0.01f || _bgBlurMat == null)
+        {
+            if (_bgPrimaryMat.mainTexture != _bgPrimarySourceTex)
+                _bgPrimaryMat.mainTexture = _bgPrimarySourceTex;
+            return;
+        }
+        int bw = Mathf.Clamp(_bgPrimarySourceTex.width / 2, 256, 1024);
+        int bh = Mathf.Clamp(_bgPrimarySourceTex.height / 2, 256, 1024);
+        if (_bgBlurTmpRt == null || _bgBlurTmpRt.width != bw || _bgBlurTmpRt.height != bh)
+        {
+            if (_bgBlurTmpRt != null) { _bgBlurTmpRt.Release(); Destroy(_bgBlurTmpRt); }
+            if (_bgBlurOutRt != null) { _bgBlurOutRt.Release(); Destroy(_bgBlurOutRt); }
+            _bgBlurTmpRt = new RenderTexture(bw, bh, 0, RenderTextureFormat.ARGB32);
+            _bgBlurOutRt = new RenderTexture(bw, bh, 0, RenderTextureFormat.ARGB32);
+            _bgBlurTmpRt.Create();
+            _bgBlurOutRt.Create();
+        }
+        _bgBlurMat.SetFloat("_BlurSize", Mathf.Clamp(_bgBlurAmount * 3.5f, 0.25f, 6.0f));
+        Graphics.Blit(_bgPrimarySourceTex, _bgBlurTmpRt, _bgBlurMat, 0);
+        Graphics.Blit(_bgBlurTmpRt, _bgBlurOutRt, _bgBlurMat, 1);
+        _bgPrimaryMat.mainTexture = _bgBlurOutRt;
+    }
+
+    private void PlayScenarioEffectByName(string effectName)
+    {
+        if (string.IsNullOrEmpty(effectName)) return;
+        string key = Path.GetFileNameWithoutExtension(effectName.Replace('\\', '/'));
+        if (!_effectPrefabs.TryGetValue(effectName, out var prefab) && !_effectPrefabs.TryGetValue(key, out prefab))
+        {
+            foreach (var kv in _effectPrefabs)
+            {
+                if (kv.Key.IndexOf(key, StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    prefab = kv.Value;
+                    break;
+                }
+            }
+        }
+        if (prefab == null) return;
+        StopScenarioEffectByName(key);
+        try
+        {
+            var inst = Instantiate(prefab);
+            inst.name = "ScenarioEff_" + key;
+            inst.transform.position = new Vector3(0f, 0f, 1.2f);
+            RebindScenarioEffectShaders(inst);
+            _activeEffects[key] = inst;
+        }
+        catch (Exception ex)
+        {
+            Debug.LogWarning($"[StoryViewer] PlayScenarioEffect '{effectName}' warning: {ex.Message}");
+        }
+    }
+
+    private void StopScenarioEffectByName(string effectName)
+    {
+        if (string.IsNullOrEmpty(effectName))
+        {
+            ClearAllScenarioEffects();
+            return;
+        }
+        string key = Path.GetFileNameWithoutExtension(effectName.Replace('\\', '/'));
+        if (_activeEffects.TryGetValue(key, out var go))
+        {
+            if (go != null) Destroy(go);
+            _activeEffects.Remove(key);
+        }
+    }
+
+    private void ClearAllScenarioEffects()
+    {
+        foreach (var kv in _activeEffects)
+        {
+            if (kv.Value != null) Destroy(kv.Value);
+        }
+        _activeEffects.Clear();
+    }
+
+    private static void RebindScenarioEffectShaders(GameObject root)
+    {
+        if (root == null) return;
+        Shader fallback = Shader.Find("Sprites/Default") ?? Shader.Find("UI/Default");
+        foreach (var r in root.GetComponentsInChildren<Renderer>(true))
+        {
+            if (r == null) continue;
+            var mats = r.sharedMaterials;
+            if (mats == null) continue;
+            bool changed = false;
+            for (int i = 0; i < mats.Length; i++)
+            {
+                var m = mats[i];
+                if (m == null) continue;
+                if (m.shader == null || !m.shader.isSupported || m.shader.name == "Hidden/InternalErrorShader")
+                {
+                    Shader found = (m.shader != null ? Shader.Find(m.shader.name) : null) ?? fallback;
+                    if (found != null && found.isSupported)
+                    {
+                        var clone = new Material(m) { shader = found };
+                        mats[i] = clone;
+                        changed = true;
+                    }
+                }
+            }
+            if (changed) r.sharedMaterials = mats;
         }
     }
 

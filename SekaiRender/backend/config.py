@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 IS_FROZEN = bool(getattr(sys, "frozen", False))
-APP_VERSION = "1.5.8"
+APP_VERSION = "1.6.0"
 GITHUB_RELEASES_API = "https://api.github.com/repos/meizugi/SekaiMisc/releases/latest"
 APP_ROOT = Path(sys.executable).resolve().parent if IS_FROZEN else Path(__file__).resolve().parents[1]
 WORKSPACE_ROOT = APP_ROOT.parent
@@ -231,7 +231,7 @@ DEFAULT_EXPORT_SETTINGS = {
     "resolution": "1920x1080",
     "fps": 60,
     "crf": 18,
-    "videoEncoder": "libx264",
+    "videoEncoder": "nv12_auto",
     "startSec": 0.0,
     "maxDurationSec": 0.0,
     "enableSpringBones": True,
@@ -240,6 +240,17 @@ DEFAULT_EXPORT_SETTINGS = {
     "syncInsertCharacters": True,
     "theme": "light",
 }
+
+
+def _normalize_video_encoder(val: str) -> str:
+    v = (val or "").strip().lower()
+    if v in ("", "auto", "nv12", "nv12_auto"):
+        return "nv12_auto"
+    if v in ("nv12_x264", "c_x264"):
+        return "nv12_x264"
+    if v in ("libx264", "legacy_x264", "rgba", "rgba_x264"):
+        return "libx264"
+    return "nv12_auto"
 
 
 def load_app_settings() -> dict:
@@ -252,6 +263,7 @@ def load_app_settings() -> dict:
                 for k in DEFAULT_EXPORT_SETTINGS:
                     if k in raw and raw[k] is not None:
                         cfg[k] = raw[k]
+                cfg["videoEncoder"] = _normalize_video_encoder(str(cfg.get("videoEncoder") or ""))
         except Exception:
             pass
     return cfg

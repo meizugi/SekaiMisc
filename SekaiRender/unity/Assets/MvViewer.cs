@@ -141,13 +141,15 @@ public partial class MvViewer : MonoBehaviour
         public SubCamera subCam;
         public CameraAdjustment subCamAdjustment;
         public MeshFlareParaController meshFlare;
+        public SekaiGlobalFlipBookProjector waterCaustics;
+        public bool enableWaterCaustics;
         public bool enablePlanarReflection;
         public bool enablePlanarReflectionSorting;
         public bool enableEffectDistortion;
         public double timelineDuration;
         public bool isWarming;
 
-        public void SetVisualActive(bool active)
+        public void SetVisualActive(bool active, bool suppressing = false)
         {
             if (contentRoot != null && contentRoot.activeSelf != active)
                 contentRoot.SetActive(active);
@@ -155,6 +157,17 @@ public partial class MvViewer : MonoBehaviour
                 effectRoot.SetActive(active);
             if (effectTimelineManager != null)
                 effectTimelineManager.SetTimelineActive(active);
+            var targetState = active
+                ? CharacterModel.ModelState.Normal
+                : (suppressing ? CharacterModel.ModelState.Suppressing : CharacterModel.ModelState.Disable);
+            for (int i = 0; i < characters.Count; i++)
+            {
+                var cm = characters[i];
+                if (cm != null)
+                {
+                    try { cm.UpdateModelState(targetState); } catch { }
+                }
+            }
         }
     }
 

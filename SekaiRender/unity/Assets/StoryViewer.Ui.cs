@@ -21,6 +21,13 @@ public partial class StoryViewer
     private CanvasGroup _telopGroup;
     private TMP_Text _telopTmpText;
 
+    // Centered FullScreenText narration overlay & SimpleSelectable choice overlay
+    private GameObject _fullScreenTextRoot;
+    private CanvasGroup _fullScreenTextGroup;
+    private TMP_Text _fullScreenTextTmp;
+    private GameObject _selectableRoot;
+    private readonly List<GameObject> _selectableButtons = new List<GameObject>();
+
     // Real Project SEKAI TalkWindow prefab
     private GameObject _dialogueRoot;
     private RectTransform _dialogueRect;
@@ -104,6 +111,9 @@ public partial class StoryViewer
 
         // 3. Official Project SEKAI ScenarioTelop prefab (Resources/scenario/prefabs/scenariotelop.prefab)
         SetupOfficialTelop(canvasGo.transform);
+
+        // 3b. FullScreenText narration & SimpleSelectable choice overlays
+        SetupFullScreenAndSelectableOverlays(canvasGo.transform);
 
         // 4. Official Top-Right circular MenuButton (from screenlayerscenario.prefab) + collapsible drawer
         SetupOfficialMenuHud(canvasGo.transform);
@@ -755,13 +765,176 @@ public partial class StoryViewer
         if (_bodyOutlineTmp != null) _bodyOutlineTmp.text = slice;
     }
 
+    private void SetupFullScreenAndSelectableOverlays(Transform canvasParent)
+    {
+        // FullScreenText centered narration layer
+        var fsGo = new GameObject("FullScreenTextOverlay");
+        fsGo.transform.SetParent(canvasParent, false);
+        var fsRt = fsGo.AddComponent<RectTransform>();
+        StretchFull(fsRt);
+        _fullScreenTextGroup = fsGo.AddComponent<CanvasGroup>();
+        _fullScreenTextGroup.alpha = 0f;
+        _fullScreenTextGroup.blocksRaycasts = false;
+
+        var fsBg = CreateUiPanel("FullScreenTextBg", fsGo.transform, new Color(0.03f, 0.04f, 0.07f, 0.62f));
+        StretchFull(fsBg.rectTransform);
+        fsBg.raycastTarget = false;
+
+        var txtGo = new GameObject("FullScreenTextLabel");
+        txtGo.transform.SetParent(fsGo.transform, false);
+        var txtRt = txtGo.AddComponent<RectTransform>();
+        StretchFull(txtRt, 180f, 180f, 140f, 140f);
+        _fullScreenTextTmp = txtGo.AddComponent<TextMeshProUGUI>();
+        _fullScreenTextTmp.fontSize = 44f;
+        _fullScreenTextTmp.alignment = TextAlignmentOptions.Center;
+        _fullScreenTextTmp.enableWordWrapping = true;
+        ApplyJapaneseTmpFont(_fullScreenTextTmp, bold: false, isOutline: false);
+        _fullScreenTextRoot = fsGo;
+        _fullScreenTextRoot.SetActive(false);
+
+        // SimpleSelectable choice container
+        var selGo = new GameObject("SimpleSelectableOverlay");
+        selGo.transform.SetParent(canvasParent, false);
+        var selRt = selGo.AddComponent<RectTransform>();
+        StretchFull(selRt);
+        _selectableRoot = selGo;
+        _selectableRoot.SetActive(false);
+    }
+
+    private void ShowFullScreenTextBanner(string text, float duration)
+    {
+        if (_fullScreenTextRoot == null || string.IsNullOrEmpty(text)) return;
+        string playerName = (_cfg != null && !string.IsNullOrEmpty(_cfg.playerName)) ? _cfg.playerName : "プレイヤー";
+        string clean = text.Replace("\\n", "\n").Replace("{{playerName}}", playerName).Replace("{playerName}", playerName);
+        if (_fullScreenTextTmp != null) _fullScreenTextTmp.text = clean;
+        _fullScreenTextDuration = Mathf.Max(1.0f, duration);
+        _fullScreenTextTimer = _fullScreenTextDuration;
+        _fullScreenTextRoot.SetActive(true);
+        UpdateFullScreenTextVisual();
+    }
+
+    private void UpdateFullScreenTextVisual()
+    {
+        if (_fullScreenTextRoot == null || _fullScreenTextGroup == null) return;
+        if (_fullScreenTextTimer <= 0.001f)
+        {
+            _fullScreenTextGroup.alpha = 0f;
+            _fullScreenTextRoot.SetActive(false);
+            return;
+        }
+        float elapsed = _fullScreenTextDuration - _fullScreenTextTimer;
+        float alpha = 1f;
+        if (elapsed < 0.25f) alpha = elapsed / 0.25f;
+        else if (_fullScreenTextTimer < 0.35f) alpha = _fullScreenTextTimer / 0.35f;
+        _fullScreenTextGroup.alpha = Mathf.Clamp01(alpha);
+    }
+
+    private void ShowSimpleSelectableChoices(string rawChoices)
+    {
+        if (_selectableRoot == null) return;
+        for (int i = 0; i < _selectableButtons.Count; i++)
+        {
+            if (_selectableButtons[i] != null) Destroy(_selectableButtons[i]);
+        }
+        _selectableButtons.Clear();
+
+        string[] options = string.IsNullOrEmpty(rawChoices)
+            ? new[] { "Continue" }
+            : rawChoices.Split(new[] { '\n', ',' }, StringSplitOptions.RemoveEmptyEntries);
+        if (options.Length == 0) options = new[] { "Continue" };
+
+        string playerName = (_cfg != null && !string.IsNullOrEmpty(_cfg.playerName)) ? _cfg.playerName : "プレイヤー";
+        float spacing = 104f;
+        float startY = (options.Length - 1) * spacing * 0.5f;
+
+        for (int i = 0; i < options.Length; i++)
+        {
+            int choiceIdx = i;
+            string label = options[i].Trim().Replace("{{playerName}}", playerName).Replace("{playerName}", playerName);
+            var btnImg = CreateUiPanel($"ChoiceBtn_{i}", _selectableRoot.transform, new Color(0.97f, 0.98f, 1.0f, 0.94f));
+            var rt = btnImg.rectTransform;
+            rt.anchorMin = rt.anchorMax = new Vector2(0.5f, 0.5f);
+            rt.sizeDelta = new Vector2(780f, 76f);
+            rt.anchoredPosition = new Vector2(0f, startY - i * spacing);
+            btnImg.raycastTarget = true;
+
+            var btn = btnImg.gameObject.AddComponent<Button>();
+            btn.targetGraphic = btnImg;
+            btn.onClick.AddListener(() => SelectSimpleChoice(choiceIdx));
+
+            var lblGo = new GameObject("Label");
+            lblGo.transform.SetParent(btnImg.transform, false);
+            var lblRt = lblGo.AddComponent<RectTransform>();
+            StretchFull(lblRt, 24f, 24f, 8f, 8f);
+            var tmp = lblGo.AddComponent<TextMeshProUGUI>();
+            ApplyMenuTmpFont(tmp, bold: true);
+            tmp.fontSize = 30f;
+            tmp.alignment = TextAlignmentOptions.Center;
+            tmp.color = new Color(0.20f, 0.22f, 0.34f, 1f);
+            tmp.text = label;
+            _selectableButtons.Add(btnImg.gameObject);
+        }
+
+        _waitingForSelectable = true;
+        _selectableAutoTimer = 0.65f;
+        _selectableRoot.SetActive(true);
+    }
+
+    private void SelectSimpleChoice(int choiceIndex)
+    {
+        _waitingForSelectable = false;
+        if (_selectableRoot != null) _selectableRoot.SetActive(false);
+        for (int i = 0; i < _selectableButtons.Count; i++)
+        {
+            if (_selectableButtons[i] != null) Destroy(_selectableButtons[i]);
+        }
+        _selectableButtons.Clear();
+    }
+
     private void UpdateFadeVisual()
     {
         if (_fadeOverlayImg == null) return;
-        Color c = _fadeColor;
-        c.a = Mathf.Clamp01(_fadeAlpha);
-        _fadeOverlayImg.color = c;
-        _fadeOverlayImg.enabled = c.a > 0.002f;
+        var rt = _fadeOverlayImg.rectTransform;
+        if (_fadeWipeMode == WipeMode.AlphaFade)
+        {
+            if (rt != null) rt.anchoredPosition = Vector2.zero;
+            Color c = _fadeColor;
+            c.a = Mathf.Clamp01(_fadeAlpha);
+            _fadeOverlayImg.color = c;
+            _fadeOverlayImg.enabled = c.a > 0.002f;
+            return;
+        }
+
+        // Directional slide wipe matching ScenarioSideFadePlayer (smooth ease-out)
+        float t = 1f - Mathf.Pow(1f - Mathf.Clamp01(_fadeWipeProgress), 2f);
+        float w = 1920f;
+        float h = 1080f;
+        Vector2 startPos = Vector2.zero;
+        Vector2 endPos = Vector2.zero;
+        switch (_fadeWipeMode)
+        {
+            case WipeMode.FromLeft:
+                startPos = _fadeWipeOpening ? Vector2.zero : new Vector2(-w, 0f);
+                endPos = _fadeWipeOpening ? new Vector2(w, 0f) : Vector2.zero;
+                break;
+            case WipeMode.FromRight:
+                startPos = _fadeWipeOpening ? Vector2.zero : new Vector2(w, 0f);
+                endPos = _fadeWipeOpening ? new Vector2(-w, 0f) : Vector2.zero;
+                break;
+            case WipeMode.FromTop:
+                startPos = _fadeWipeOpening ? Vector2.zero : new Vector2(0f, h);
+                endPos = _fadeWipeOpening ? new Vector2(0f, -h) : Vector2.zero;
+                break;
+            case WipeMode.FromBottom:
+                startPos = _fadeWipeOpening ? Vector2.zero : new Vector2(0f, -h);
+                endPos = _fadeWipeOpening ? new Vector2(0f, h) : Vector2.zero;
+                break;
+        }
+        if (rt != null) rt.anchoredPosition = Vector2.Lerp(startPos, endPos, t);
+        Color wc = _fadeColor;
+        wc.a = 1f;
+        _fadeOverlayImg.color = wc;
+        _fadeOverlayImg.enabled = !(_fadeWipeOpening && _fadeWipeProgress >= 0.999f);
     }
 
     private void ShowTelopBanner(string text, float duration)

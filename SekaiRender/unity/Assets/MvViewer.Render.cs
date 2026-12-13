@@ -55,9 +55,9 @@ public partial class MvViewer
             ? _cfg.audioWavPath
             : null;
         double audioStart = Math.Max(0.0, _renderStartSec + _audioOffsetSec);
-        string args = FfmpegPipeRecorder.BuildArgs(w, h, fps, crf, outPath, audioWav, audioStart, padAudio: true, ffmpegExe: _cfg.ffmpegPath);
+        string args = FfmpegPipeRecorder.BuildArgs(w, h, fps, crf, outPath, audioWav, audioStart, padAudio: true, ffmpegExe: _cfg.ffmpegPath, useNv12: _recorder.UsingNv12);
 
-        Debug.Log($"[MvViewer] SETUP Starting FFmpeg ({w}x{h} @ {fps}fps, {_totalRenderFrames} frames, encoder={_recorder.ActiveEncoder}, async={_recorder.UsingAsyncReadback}, audio={audioWav != null}): {outPath}");
+        Debug.Log($"[MvViewer] SETUP Starting FFmpeg ({w}x{h} @ {fps}fps, {_totalRenderFrames} frames, encoder={_recorder.ActiveEncoder}, nv12={_recorder.UsingNv12}, async={_recorder.UsingAsyncReadback}, audio={audioWav != null}): {outPath}");
         _recorder.StartProcess(_cfg.ffmpegPath, args, "MvFfmpegWriter");
 
         EvaluateAll(_renderStartSec);
@@ -112,7 +112,7 @@ public partial class MvViewer
 
         _renderedFrames++;
 
-        if (_renderedFrames % 30 == 0 || _renderedFrames == _totalRenderFrames)
+        if (_renderedFrames % 10 == 0 || _renderedFrames == _totalRenderFrames)
         {
             Debug.Log(string.Format(
                 CultureInfo.InvariantCulture,

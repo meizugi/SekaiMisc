@@ -107,7 +107,7 @@ public partial class GachaViewer
         string audioWav = (!muteAudio && !string.IsNullOrEmpty(_audioWavPath) && File.Exists(_audioWavPath))
             ? _audioWavPath
             : null;
-        string ffArgs = FfmpegPipeRecorder.BuildArgs(width, height, fps, crf, _recordOutMp4, audioWav, 0.0, padAudio: false, ffmpegExe: ffmpegExe);
+        string ffArgs = FfmpegPipeRecorder.BuildArgs(width, height, fps, crf, _recordOutMp4, audioWav, 0.0, padAudio: false, ffmpegExe: ffmpegExe, useNv12: _recorder.UsingNv12);
         _recorder.StartProcess(ffmpegExe, ffArgs, "GachaFfmpegWriter");
 
         _frameEvaluated = false;
@@ -115,7 +115,7 @@ public partial class GachaViewer
         _renderHookGo.AddComponent<GachaRenderEndHook>().Owner = this;
         _recording = true;
 
-        Debug.Log($"[MvViewer] SETUP Starting Gacha FFmpeg ({width}x{height} @ {fps}fps, {_totalRecordFrames} frames, encoder={_recorder.ActiveEncoder}, async={_recorder.UsingAsyncReadback}, audio={audioWav != null}): {_recordOutMp4}");
+        Debug.Log($"[MvViewer] SETUP Starting Gacha FFmpeg ({width}x{height} @ {fps}fps, {_totalRecordFrames} frames, encoder={_recorder.ActiveEncoder}, nv12={_recorder.UsingNv12}, async={_recorder.UsingAsyncReadback}, audio={audioWav != null}): {_recordOutMp4}");
     }
 
     internal void OnLateRenderCapture()
@@ -126,10 +126,23 @@ public partial class GachaViewer
         try { _charaUpdateMethod?.Invoke(_chara, null); } catch { }
         try { _charaHair?.OnUpdate(); } catch { }
 
-        if (!enableDof && _postEffect != null)
+        if (_postEffect != null)
         {
-            _postEffect.SetFocalLength(0f);
-            Shader.SetGlobalVector(ShaderPropertyID.CoCParams, Vector4.zero);
+            if (!enableDof)
+                _postEffect.SetFocalLength(0f);
+            try { _postEffectLateUpdateMethod?.Invoke(_postEffect, null); } catch { }
+            if (enableDof)
+            {
+                try { _applySekaiDofMethod?.Invoke(_postEffect, null); } catch { }
+            }
+            else
+            {
+                Shader.SetGlobalVector(ShaderPropertyID.CoCParams, Vector4.zero);
+            }
+        }
+        if (_meshFlare != null)
+        {
+            try { _meshFlareUpdateMethod?.Invoke(_meshFlare, null); } catch { }
         }
 
         if (_mainCam != null)
@@ -156,7 +169,7 @@ public partial class GachaViewer
         _elapsedSimTime = _recordedFrames / (double)_recordFps;
         double rawDurRec = (_director != null && _director.duration > 1.0) ? _director.duration : 19.3667;
         double targetDuration = Math.Min(rawDurRec - 0.06, GachaEndHoldSec);
-        if (_recordedFrames % Math.Max(1, _recordFps / 2) == 0 || _recordedFrames >= _totalRecordFrames)
+        if (_recordedFrames % 10 == 0 || _recordedFrames >= _totalRecordFrames)
             Debug.Log($"[MvViewer] PROGRESS {_recordedFrames}/{_totalRecordFrames} ({_elapsedSimTime:F2}s/{targetDuration:F2}s)");
 
         bool finished = (_elapsedSimTime >= targetDuration) || (_recordedFrames >= _recordFps * 25);

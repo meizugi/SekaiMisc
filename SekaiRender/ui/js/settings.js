@@ -27,7 +27,8 @@
     $("expRes").value = state.settings.resolution || "1920x1080";
     $("expFps").value = String(state.settings.fps || 60);
     $("expCrf").value = String(state.settings.crf || 18);
-    if ($("expEncoder")) $("expEncoder").value = state.settings.videoEncoder || "libx264";
+    const normEnc = (v) => (v === "auto" || !v ? "nv12_auto" : v);
+    if ($("expEncoder")) $("expEncoder").value = normEnc(state.settings.videoEncoder);
     $("expStart").value = String(state.settings.startSec || 0);
     $("expDur").value = String(state.settings.maxDurationSec || 0);
     $("expSpring").checked = state.settings.enableSpringBones !== false;
@@ -42,7 +43,7 @@
     state.settings.resolution = $("expRes").value || "1920x1080";
     state.settings.fps = parseInt($("expFps").value, 10) || 60;
     state.settings.crf = parseInt($("expCrf").value, 10) || 18;
-    if ($("expEncoder")) state.settings.videoEncoder = $("expEncoder").value || "libx264";
+    if ($("expEncoder")) state.settings.videoEncoder = $("expEncoder").value || "nv12_auto";
     state.settings.startSec = Math.max(0, parseFloat($("expStart").value) || 0);
     state.settings.maxDurationSec = Math.max(0, parseFloat($("expDur").value) || 0);
     const prevSyncInsert = state.settings.syncInsertCharacters !== false;
@@ -60,7 +61,8 @@
 
   function updateExportSummary() {
     const [, h] = (state.settings.resolution || "1920x1080").split("x");
-    const encTag = (state.settings.videoEncoder || "libx264") === "auto" ? "GPU" : "x264";
+    const encVal = state.settings.videoEncoder || "nv12_auto";
+    const encTag = encVal === "libx264" ? "Legacy x264" : (encVal === "nv12_x264" ? "NV12 x264" : "NV12 GPU");
     const parts = [`${h || "1080"}p`, `${state.settings.fps || 60} fps`, `CRF ${state.settings.crf || 18}`, encTag];
     if (state.settings.startSec > 0 || state.settings.maxDurationSec > 0) {
       const endTag = state.settings.maxDurationSec > 0 ? `+${state.settings.maxDurationSec}s` : "end";
