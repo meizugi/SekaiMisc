@@ -7,7 +7,7 @@ Offline 3D rendering, story playback, costume/chibi inspection, and Virtual Live
 ## Downloads
 
 - **Windows (Primary — Latest):** [SekaiRender `v1.6.2`](https://github.com/meizugi/SekaiMisc/releases/tag/v1.6.2) (`SekaiRender-Setup-1.6.2.exe` + in-app updater)
-- **Linux x86_64 (Experimental):** [SekaiRender `v1.5.6` for Linux](https://github.com/meizugi/SekaiMisc/releases/tag/v1.5.6) (`.tar.gz` & `.AppImage`, `glibc >= 2.35`)
+- **Linux x86_64 (Experimental):** [SekaiRender `v1.6.2` for Linux](https://github.com/meizugi/SekaiMisc/releases/tag/v1.6.2) (`.tar.gz` & `.AppImage`, `glibc >= 2.35`)
 
 ## Projects
 
