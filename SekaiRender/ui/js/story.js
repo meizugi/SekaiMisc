@@ -112,19 +112,34 @@
 
   async function ensureHubMetaLoaded() {
     if (state.story.meta) return state.story.meta;
-    const res = await apiCall("get_story_hub_meta");
-    if (!res || !res.ok) return null;
-    state.story.meta = res;
+    const setHubError = (errMsg) => {
+      if ($("storyHubTotalBadge")) $("storyHubTotalBadge").textContent = "Offline / Error";
+      if ($("storyHubMainCount")) $("storyHubMainCount").textContent = "—";
+      if ($("storyHubCardCount")) $("storyHubCardCount").textContent = "—";
+      if ($("storyHubAreaCount")) $("storyHubAreaCount").textContent = "—";
+      setProgress(0, errMsg);
+    };
+    try {
+      const res = await apiCall("get_story_hub_meta");
+      if (!res || !res.ok) {
+        setHubError(`Story catalog error: ${(res && res.error) || "unknown error"}`);
+        return null;
+      }
+      state.story.meta = res;
 
-    const c = res.counts || {};
-    const totalStories = (c.mainEventTotal || 0) + (c.card || 0) + (c.area || 0);
-    if ($("storyHubTotalBadge")) $("storyHubTotalBadge").textContent = `${totalStories.toLocaleString()} entries`;
-    if ($("storyHubMainCount")) $("storyHubMainCount").textContent = `${c.unit || 6} Main · ${c.event || 0} Events`;
-    if ($("storyHubCardCount")) $("storyHubCardCount").textContent = `${(c.card || 0).toLocaleString()} Cards`;
-    if ($("storyHubAreaCount")) $("storyHubAreaCount").textContent = `${(c.area || 0).toLocaleString()} Talks`;
+      const c = res.counts || {};
+      const totalStories = (c.mainEventTotal || 0) + (c.card || 0) + (c.area || 0);
+      if ($("storyHubTotalBadge")) $("storyHubTotalBadge").textContent = `${totalStories.toLocaleString()} entries`;
+      if ($("storyHubMainCount")) $("storyHubMainCount").textContent = `${c.unit || 6} Main · ${c.event || 0} Events`;
+      if ($("storyHubCardCount")) $("storyHubCardCount").textContent = `${(c.card || 0).toLocaleString()} Cards`;
+      if ($("storyHubAreaCount")) $("storyHubAreaCount").textContent = `${(c.area || 0).toLocaleString()} Talks`;
 
-    buildCharacterFilterStrips();
-    return res;
+      buildCharacterFilterStrips();
+      return res;
+    } catch (err) {
+      setHubError(`Story catalog error: ${err && err.message ? err.message : String(err)}`);
+      return null;
+    }
   }
 
   function buildCharStrip(containerId, onSelect) {
@@ -532,25 +547,29 @@
   async function reloadAreaLocationDetail() {
     const loc = state.story.detailArea;
     if (!loc) return;
-    const res = await apiCall(
-      "list_area_location_convos",
-      loc.id,
-      state.story.detailCharFilter || 0,
-      state.story.detailQuery || "",
-      400,
-      0
-    );
-    const eps = (res && res.ok && res.items) ? res.items : [];
-    const grp = {
-      id: `area:${loc.id}`,
-      category: "area",
-      title: loc.name || `Area #${loc.id}`,
-      subtitle: `${loc.areaType === "spirit_world" ? "SEKAI" : "Real World"} · ${res && typeof res.total === "number" ? res.total : eps.length} conversations`,
-      fallbackBackground: loc.fallbackBackground || "bg_a002301",
-      outline: "",
-      episodes: eps,
-    };
-    openStoryDetail(grp);
+    try {
+      const res = await apiCall(
+        "list_area_location_convos",
+        loc.id,
+        state.story.detailCharFilter || 0,
+        state.story.detailQuery || "",
+        400,
+        0
+      );
+      const eps = (res && res.ok && res.items) ? res.items : [];
+      const grp = {
+        id: `area:${loc.id}`,
+        category: "area",
+        title: loc.name || `Area #${loc.id}`,
+        subtitle: `${loc.areaType === "spirit_world" ? "SEKAI" : "Real World"} · ${res && typeof res.total === "number" ? res.total : eps.length} conversations`,
+        fallbackBackground: loc.fallbackBackground || "bg_a002301",
+        outline: "",
+        episodes: eps,
+      };
+      openStoryDetail(grp);
+    } catch (err) {
+      setProgress(0, `Area conversations error: ${err && err.message ? err.message : String(err)}`);
+    }
   }
 
   function openStoryDetail(grp, selectUid = "") {
@@ -806,6 +825,8 @@
       } else {
         await selectEpisode(state.story.currentEpisode);
       }
+    } catch (err) {
+      setProgress(0, `Story launch error: ${err && err.message ? err.message : String(err)}`);
     } finally {
       setBusy(false);
     }
@@ -821,6 +842,8 @@
       }
       if (res && res.renders && S.renderRendersList) S.renderRendersList(res.renders);
       await selectEpisode(state.story.currentEpisode);
+    } catch (err) {
+      setProgress(0, `Story export error: ${err && err.message ? err.message : String(err)}`);
     } finally {
       setBusy(false);
     }
@@ -912,4 +935,12 @@
   S.enterStoryMode = enterStoryMode;
   S.showStoryHub = showStoryHub;
   S.launchStoryLive = launchStoryLive;
+  S.onCacheClearedStory = () => {
+    if (state.appMode === "story" && state.story.currentEpisode) selectEpisode(state.story.currentEpisode);
+  };
+  S.resetStoryCatalogState = (reload = true) => {
+    state.story.meta = null;
+    state.story.loadedOnce = false;
+    if (reload && state.appMode === "story") enterStoryMode();
+  };
 })();

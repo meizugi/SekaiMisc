@@ -84,6 +84,7 @@ ProgressCallback = Callable[[dict], None]
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
 
 _ABCACHE_LOCK = threading.Lock()
+_SIG_REFRESH_LOCK = threading.Lock()
 _CACHED_ABCACHE_SIG: tuple[int, int] = (0, 0)
 _CACHED_ABCACHE: AbCache | None = None
 _CACHED_FS: AbCacheFilesystem | None = None
@@ -246,20 +247,26 @@ def refresh_abcache_signatures() -> bool:
     """Refresh only the anonymous CloudFront signed cookie inside data/abcache.db (no user auth)."""
     if not ABCACHE_PATH.is_file():
         return False
-    for attempt in range(2):
-        try:
-            with open(ABCACHE_PATH, "rb") as f:
-                cache = AbCache.from_file(f)
-            cache.update_signatures()
-            tmp_path = ABCACHE_PATH.with_suffix(".db.tmp")
-            with open(tmp_path, "wb") as f:
-                cache.save(f)
-            tmp_path.replace(ABCACHE_PATH)
-            _invalidate_cached_abcache()
-            return True
-        except Exception:
-            if attempt == 0:
-                time.sleep(1.0)
+    with _SIG_REFRESH_LOCK:
+        for attempt in range(2):
+            tmp_path = ABCACHE_PATH.with_name(f"{ABCACHE_PATH.name}.tmp.{os.getpid()}.{threading.get_ident()}")
+            try:
+                with open(ABCACHE_PATH, "rb") as f:
+                    cache = AbCache.from_file(f)
+                cache.update_signatures()
+                with open(tmp_path, "wb") as f:
+                    cache.save(f)
+                tmp_path.replace(ABCACHE_PATH)
+                _invalidate_cached_abcache()
+                return True
+            except Exception:
+                if attempt == 0:
+                    time.sleep(1.0)
+            finally:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
     return False
 
 
@@ -368,9 +375,9 @@ def download_bundles(
                 return bname, True, ""
             dst.parent.mkdir(parents=True, exist_ok=True)
             tmp = dst.with_name(f"{dst.name}.tmp.{threading.get_ident()}")
+            moved = False
             try:
-                src = fs.open(bname)
-                with open(tmp, "wb") as out_f:
+                with fs.open(bname) as src, open(tmp, "wb") as out_f:
                     while True:
                         if cancel_event and cancel_event.is_set():
                             return bname, False, "cancelled"
@@ -379,13 +386,16 @@ def download_bundles(
                             break
                         out_f.write(chunk)
                 tmp.replace(dst)
+                moved = True
                 return bname, True, ""
             except Exception as exc:
-                try:
-                    tmp.unlink(missing_ok=True)
-                except OSError:
-                    pass
                 return bname, False, str(exc)
+            finally:
+                if not moved:
+                    try:
+                        tmp.unlink(missing_ok=True)
+                    except OSError:
+                        pass
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
             futs = [pool.submit(_download_one, b) for b in active_batch]

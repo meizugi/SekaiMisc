@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import json
+import os
 import sys
 import threading
 import warnings
@@ -43,6 +44,19 @@ _POSTPROCESS_SHADOW_PREFIXES = (
     "Hidden/Sekai/Live/ApplyDistortion",
 )
 _STATE_LOCK = threading.Lock()
+_BUNDLE_LOCKS_LOCK = threading.Lock()
+_BUNDLE_LOCKS: dict[str, threading.Lock] = {}
+_RETARGETED_SIGS: dict[str, tuple[int, int]] = {}
+
+
+def _get_bundle_lock(rel: str) -> threading.Lock:
+    norm = rel.replace("\\", "/").lstrip("/")
+    with _BUNDLE_LOCKS_LOCK:
+        lock = _BUNDLE_LOCKS.get(norm)
+        if lock is None:
+            lock = threading.Lock()
+            _BUNDLE_LOCKS[norm] = lock
+        return lock
 
 
 def _is_mobile_tex_format(fmt_val: int) -> bool:
@@ -68,56 +82,97 @@ def _save_state(state: dict[str, int]) -> None:
     WIN64_BUNDLES_DIR.mkdir(parents=True, exist_ok=True)
     payload: dict[str, int] = {"_v": RETARGET_VERSION}
     payload.update(state)
-    RETARGET_STATE_PATH.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+    tmp = RETARGET_STATE_PATH.with_name(f".retarget_state.json.tmp.{os.getpid()}")
+    moved = False
+    try:
+        tmp.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+        tmp.replace(RETARGET_STATE_PATH)
+        moved = True
+    finally:
+        if not moved:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def _retarget_one(rel: str) -> tuple[str, int, int]:
-    src = BUNDLES_DIR / rel
-    dst = WIN64_BUNDLES_DIR / rel
-    dst.parent.mkdir(parents=True, exist_ok=True)
+    norm_rel = rel.replace("\\", "/").lstrip("/")
+    with _get_bundle_lock(norm_rel):
+        src = BUNDLES_DIR / norm_rel
+        dst = WIN64_BUNDLES_DIR / norm_rel
+        src_st = src.stat()
+        src_size = src_st.st_size
+        src_sig = (src_size, src_st.st_mtime_ns)
 
-    env = UnityPy.load(str(src))
-    bf = env.file
-    transcoded = 0
+        if dst.is_file():
+            with _STATE_LOCK:
+                cached_sig = _RETARGETED_SIGS.get(str(dst))
+                if cached_sig is not None:
+                    already_done = cached_sig == src_sig
+                else:
+                    already_done = _load_state().get(norm_rel) == src_size
+            if already_done:
+                return norm_rel, src_size, 0
 
-    is_shader_bundle = rel.replace("\\", "/").startswith("shader/")
-    for obj in env.objects:
-        if obj.type.name == "Texture2D":
-            tex = obj.read()
-            fmt_val = int(tex.m_TextureFormat)
-            if _is_mobile_tex_format(fmt_val):
-                orig_mips = int(getattr(tex, "m_MipCount", 1) or 1)
-                img = tex.image
-                if img is None:
-                    raise RuntimeError(f"Failed to decode mobile Texture2D {getattr(tex, 'm_Name', '?')} (fmt={fmt_val}) in {rel}")
-                tex.set_image(img, target_format=TextureFormat.RGBA32, mipmap_count=max(1, orig_mips))
-                tex.save()
-                transcoded += 1
-        elif is_shader_bundle and obj.type.name == "Shader":
-            sh = obj.read()
-            pf = getattr(sh, "m_ParsedForm", None)
-            nm = getattr(pf, "m_Name", "") if pf is not None else ""
-            if nm and any(nm.startswith(pref) for pref in _POSTPROCESS_SHADOW_PREFIXES):
-                pf.m_Name = "_AndroidShadow_" + nm
-                sh.save()
+        dst.parent.mkdir(parents=True, exist_ok=True)
 
-    if hasattr(bf, "version_engine"):
-        bf.version_engine = UNITY_FALLBACK_VERSION
+        with open(src, "rb") as src_f:
+            env = UnityPy.load(src_f)
+            bf = env.file
+            transcoded = 0
 
-    for sub in bf.files.values():
-        if hasattr(sub, "_m_target_platform") or hasattr(sub, "target_platform"):
-            sub.unity_version = UNITY_FALLBACK_VERSION
-            sub._m_target_platform = int(_TARGET_PLATFORM)
-            sub.target_platform = _TARGET_PLATFORM
-            if hasattr(sub, "mark_changed"):
-                sub.mark_changed()
-            else:
-                sub.is_changed = True
+            is_shader_bundle = norm_rel.startswith("shader/")
+            for obj in env.objects:
+                if obj.type.name == "Texture2D":
+                    tex = obj.read()
+                    fmt_val = int(tex.m_TextureFormat)
+                    if _is_mobile_tex_format(fmt_val):
+                        orig_mips = int(getattr(tex, "m_MipCount", 1) or 1)
+                        img = tex.image
+                        if img is None:
+                            raise RuntimeError(f"Failed to decode mobile Texture2D {getattr(tex, 'm_Name', '?')} (fmt={fmt_val}) in {norm_rel}")
+                        tex.set_image(img, target_format=TextureFormat.RGBA32, mipmap_count=max(1, orig_mips))
+                        tex.save()
+                        transcoded += 1
+                elif is_shader_bundle and obj.type.name == "Shader":
+                    sh = obj.read()
+                    pf = getattr(sh, "m_ParsedForm", None)
+                    nm = getattr(pf, "m_Name", "") if pf is not None else ""
+                    if nm and any(nm.startswith(pref) for pref in _POSTPROCESS_SHADOW_PREFIXES):
+                        pf.m_Name = "_AndroidShadow_" + nm
+                        sh.save()
 
-    tmp = dst.with_name(dst.name + ".tmp")
-    tmp.write_bytes(bf.save(packer="lz4"))
-    tmp.replace(dst)
-    return rel, src.stat().st_size, transcoded
+            if hasattr(bf, "version_engine"):
+                bf.version_engine = UNITY_FALLBACK_VERSION
+
+            for sub in bf.files.values():
+                if hasattr(sub, "_m_target_platform") or hasattr(sub, "target_platform"):
+                    sub.unity_version = UNITY_FALLBACK_VERSION
+                    sub._m_target_platform = int(_TARGET_PLATFORM)
+                    sub.target_platform = _TARGET_PLATFORM
+                    if hasattr(sub, "mark_changed"):
+                        sub.mark_changed()
+                    else:
+                        sub.is_changed = True
+
+            packed = bf.save(packer="lz4")
+
+        tmp = dst.with_name(f"{dst.name}.tmp.{os.getpid()}.{threading.get_ident()}")
+        moved = False
+        try:
+            tmp.write_bytes(packed)
+            tmp.replace(dst)
+            moved = True
+        finally:
+            if not moved:
+                try:
+                    tmp.unlink(missing_ok=True)
+                except OSError:
+                    pass
+        with _STATE_LOCK:
+            _RETARGETED_SIGS[str(dst)] = src_sig
+        return norm_rel, src_size, transcoded
 
 
 def ensure_win64_bundles(

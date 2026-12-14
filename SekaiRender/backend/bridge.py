@@ -76,6 +76,7 @@ class DesktopApi(BridgeGachaStoryMixin, BridgeViewersMixin):
         self._preflight: dict[str, Any] | None = preflight_report
         self._window: Any = None
         self._busy = False
+        self._viewer_loads_in_flight: int = 0
         self._lock = threading.Lock()
         self._cancel_event = threading.Event()
         self._last_progress: dict[str, Any] = {"stage": "idle", "percent": 0, "message": "Ready"}
@@ -84,6 +85,24 @@ class DesktopApi(BridgeGachaStoryMixin, BridgeViewersMixin):
         self._window = window
         self.costume_viewer.attach_window(window)
         self.mysekai_viewer.attach_window(window)
+
+    @staticmethod
+    def _stop_procs(procs: list[Any]) -> bool:
+        stopped = False
+        for p in list(procs):
+            try:
+                if p is not None and p.poll() is None:
+                    p.terminate()
+                    try:
+                        p.wait(timeout=5)
+                    except Exception:
+                        p.kill()
+                        p.wait(timeout=2)
+                    stopped = True
+            except Exception:
+                pass
+        procs.clear()
+        return stopped
 
     def _emit_progress(self, payload: dict[str, Any]) -> None:
         self._last_progress = dict(payload)
@@ -156,62 +175,65 @@ class DesktopApi(BridgeGachaStoryMixin, BridgeViewersMixin):
         }
 
     def get_mv_details(self, mv_id: str) -> dict[str, Any]:
-        self.catalog.load()
-        mv_bundle = f"live_pv/mv_data/{mv_id}"
-        if not (BUNDLES_DIR / mv_bundle).is_file() and mv_bundle in self.catalog.bundle_sizes:
-            self._emit_progress({"stage": "mv_data", "percent": 30, "message": f"Fetching mv_data/{mv_id}..."})
-            download_bundles([mv_bundle], on_progress=self._emit_progress, workers=4)
-            self._emit_progress({"stage": "idle", "percent": 100, "message": "Loaded MV metadata."})
+        try:
+            self.catalog.load()
+            mv_bundle = f"live_pv/mv_data/{mv_id}"
+            if not (BUNDLES_DIR / mv_bundle).is_file() and mv_bundle in self.catalog.bundle_sizes:
+                self._emit_progress({"stage": "mv_data", "percent": 30, "message": f"Fetching mv_data/{mv_id}..."})
+                download_bundles([mv_bundle], on_progress=self._emit_progress, workers=4)
+                self._emit_progress({"stage": "idle", "percent": 100, "message": "Loaded MV metadata."})
 
-        mv_data = self.catalog.read_mv_data(mv_id)
-        if mv_data is None:
-            return {"ok": False, "error": f"Could not load mv_data/{mv_id}"}
+            mv_data = self.catalog.read_mv_data(mv_id)
+            if mv_data is None:
+                return {"ok": False, "error": f"Could not load mv_data/{mv_id}"}
 
-        mv_data["slots"] = self._enrich_slots(mv_data["slots"])
-        slot_thumbs = []
-        for s in mv_data["slots"]:
-            for k in ("bodyThumb", "faceThumb", "headThumb"):
-                if s.get(k):
-                    slot_thumbs.append(s[k])
-        thumbnail_store.ensure_costume_thumbs(slot_thumbs)
+            mv_data["slots"] = self._enrich_slots(mv_data["slots"])
+            slot_thumbs = []
+            for s in mv_data["slots"]:
+                for k in ("bodyThumb", "faceThumb", "headThumb"):
+                    if s.get(k):
+                        slot_thumbs.append(s[k])
+            thumbnail_store.ensure_costume_thumbs(slot_thumbs)
 
-        music_id = resolve_music_id(mv_id)
-        m = self.catalog.musics.get(music_id, {})
-        vocals = self.catalog.vocals_by_music.get(music_id, [])
-        for v in vocals:
-            v["downloaded"] = (BUNDLES_DIR / v["bundle"]).is_file()
+            music_id = resolve_music_id(mv_id)
+            m = self.catalog.musics.get(music_id, {})
+            vocals = self.catalog.vocals_by_music.get(music_id, [])
+            for v in vocals:
+                v["downloaded"] = (BUNDLES_DIR / v["bundle"]).is_file()
 
-        default_vocal = next((v["assetbundleName"] for v in vocals if v["type"] == "sekai"), "")
-        if not default_vocal and vocals:
-            default_vocal = vocals[0]["assetbundleName"]
+            default_vocal = next((v["assetbundleName"] for v in vocals if v["type"] == "sekai"), "")
+            if not default_vocal and vocals:
+                default_vocal = vocals[0]["assetbundleName"]
 
-        has_cutin = bool(mv_data.get("cutInChildIds")) and f"live_pv/timeline/{mv_id}/cutin" in self.catalog.bundle_sizes
-        is_solo_vl = len(mv_id) == 6 and mv_id.startswith("3") and mv_id.isdigit()
-        if is_solo_vl:
-            base_cand = mv_id[1:5]
-            base_mv_id = base_cand if f"live_pv/mv_data/{base_cand}" in self.catalog.bundle_sizes else mv_id
-            solo_vl_mv_id = mv_id
-        else:
-            base_mv_id = mv_id
-            solo_cand = f"3{mv_id}0"
-            solo_vl_mv_id = solo_cand if f"live_pv/mv_data/{solo_cand}" in self.catalog.bundle_sizes else ""
+            has_cutin = bool(mv_data.get("cutInChildIds")) and f"live_pv/timeline/{mv_id}/cutin" in self.catalog.bundle_sizes
+            is_solo_vl = len(mv_id) == 6 and mv_id.startswith("3") and mv_id.isdigit()
+            if is_solo_vl:
+                base_cand = mv_id[1:5]
+                base_mv_id = base_cand if f"live_pv/mv_data/{base_cand}" in self.catalog.bundle_sizes else mv_id
+                solo_vl_mv_id = mv_id
+            else:
+                base_mv_id = mv_id
+                solo_cand = f"3{mv_id}0"
+                solo_vl_mv_id = solo_cand if f"live_pv/mv_data/{solo_cand}" in self.catalog.bundle_sizes else ""
 
-        return {
-            "ok": True,
-            "mvId": mv_id,
-            "baseMvId": base_mv_id,
-            "soloVlMvId": solo_vl_mv_id,
-            "isSoloVl": is_solo_vl,
-            "title": m.get("title") or f"MV {mv_id}",
-            "composer": m.get("composer") or "",
-            "fillerSec": float(m.get("fillerSec", 0.0) or 0.0),
-            "durationEst": float(m.get("secForMusicScoreMaker", 120.0) or 120.0),
-            "jacketAsset": m.get("assetbundleName") or "",
-            "hasCutIn": has_cutin,
-            "mvData": mv_data,
-            "vocals": vocals,
-            "defaultVocal": default_vocal,
-        }
+            return {
+                "ok": True,
+                "mvId": mv_id,
+                "baseMvId": base_mv_id,
+                "soloVlMvId": solo_vl_mv_id,
+                "isSoloVl": is_solo_vl,
+                "title": m.get("title") or f"MV {mv_id}",
+                "composer": m.get("composer") or "",
+                "fillerSec": float(m.get("fillerSec", 0.0) or 0.0),
+                "durationEst": float(m.get("secForMusicScoreMaker", 120.0) or 120.0),
+                "jacketAsset": m.get("assetbundleName") or "",
+                "hasCutIn": has_cutin,
+                "mvData": mv_data,
+                "vocals": vocals,
+                "defaultVocal": default_vocal,
+            }
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
 
     def get_char_costumes(self, character_id: int, search: str = "", limit: int = 0) -> dict[str, Any]:
         self.catalog.load()
@@ -270,28 +292,31 @@ class DesktopApi(BridgeGachaStoryMixin, BridgeViewersMixin):
         return ensure_win64_bundles(req_all, on_progress=on_progress)
 
     def check_assets(self, mv_id: str, slots: list[dict[str, Any]], vocal_ab: str = "", enable_cutin: bool = False) -> dict[str, Any]:
-        self.catalog.load()
-        vocal_bundle = f"music/long/{vocal_ab}" if vocal_ab else None
-        req = self.catalog.collect_mv_bundles(mv_id, slots, vocal_bundle, enable_cutin=bool(enable_cutin))
-        standalone = use_standalone_player()
-        disk = compute_disk_stats()
-        return {
-            "ok": True,
-            "totalCount": req["totalCount"],
-            "missingCount": req["missingCount"],
-            "unsyncedCount": 0,
-            "totalBytes": req["totalBytes"],
-            "missingBytes": req["missingBytes"],
-            "missing": req["missing"][:40],
-            "readyToPlay": req["missingCount"] == 0,
-            "standalone": standalone,
-            "downloadedBundleCount": disk["downloadedBundleCount"],
-            "downloadedBytes": disk["downloadedBytes"],
-        }
+        try:
+            self.catalog.load()
+            vocal_bundle = f"music/long/{vocal_ab}" if vocal_ab else None
+            req = self.catalog.collect_mv_bundles(mv_id, slots, vocal_bundle, enable_cutin=bool(enable_cutin))
+            standalone = use_standalone_player()
+            disk = compute_disk_stats()
+            return {
+                "ok": True,
+                "totalCount": req["totalCount"],
+                "missingCount": req["missingCount"],
+                "unsyncedCount": 0,
+                "totalBytes": req["totalBytes"],
+                "missingBytes": req["missingBytes"],
+                "missing": req["missing"][:40],
+                "readyToPlay": req["missingCount"] == 0,
+                "standalone": standalone,
+                "downloadedBundleCount": disk["downloadedBundleCount"],
+                "downloadedBytes": disk["downloadedBytes"],
+            }
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
 
     def download_and_sync(self, mv_id: str, slots: list[dict[str, Any]], vocal_ab: str = "", enable_cutin: bool = False) -> dict[str, Any]:
         with self._lock:
-            if self._busy:
+            if self._busy or self._viewer_loads_in_flight > 0:
                 return {"ok": False, "error": "Another operation is already running."}
             self._busy = True
             self._cancel_event.clear()
@@ -316,25 +341,37 @@ class DesktopApi(BridgeGachaStoryMixin, BridgeViewersMixin):
 
     def refresh_cdn_index(self) -> dict[str, Any]:
         with self._lock:
-            if self._busy:
+            if self._busy or self._viewer_loads_in_flight > 0:
                 return {"ok": False, "error": "Another operation is already running."}
             self._busy = True
             self._cancel_event.clear()
         try:
             self._emit_progress({"stage": "master", "percent": 10, "message": "Updating JP master DB..."})
-            ensure_master_db(force=True)
+            ensure_master_db(force=True, cancel_event=self._cancel_event)
+            if self._cancel_event.is_set():
+                self._emit_progress({"stage": "idle", "percent": 0, "message": "Cancelled."})
+                return {"ok": False, "cancelled": True, "error": "Cancelled."}
             try:
-                ensure_story_master_db(force=True)
+                ensure_story_master_db(force=True, cancel_event=self._cancel_event)
             except Exception:
                 pass
+            if self._cancel_event.is_set():
+                self._emit_progress({"stage": "idle", "percent": 0, "message": "Cancelled."})
+                return {"ok": False, "cancelled": True, "error": "Cancelled."}
             try:
-                ensure_vl_master_db(force=True)
+                ensure_vl_master_db(force=True, cancel_event=self._cancel_event)
             except Exception:
                 pass
+            if self._cancel_event.is_set():
+                self._emit_progress({"stage": "idle", "percent": 0, "message": "Cancelled."})
+                return {"ok": False, "cancelled": True, "error": "Cancelled."}
             try:
-                ensure_mysekai_master_db(force=True)
+                ensure_mysekai_master_db(force=True, cancel_event=self._cancel_event)
             except Exception:
                 pass
+            if self._cancel_event.is_set():
+                self._emit_progress({"stage": "idle", "percent": 0, "message": "Cancelled."})
+                return {"ok": False, "cancelled": True, "error": "Cancelled."}
             refresh_abcache(on_progress=self._emit_progress)
             self.catalog.load(force_reload=True)
             self.story_catalog._loaded = False
@@ -345,6 +382,9 @@ class DesktopApi(BridgeGachaStoryMixin, BridgeViewersMixin):
             )
             return {"ok": True, "bundleCount": self.catalog.abcache.total_count, "mvCount": len(self.catalog.mv_list)}
         except Exception as exc:
+            if self._cancel_event.is_set():
+                self._emit_progress({"stage": "idle", "percent": 0, "message": "Cancelled."})
+                return {"ok": False, "cancelled": True, "error": "Cancelled."}
             self._emit_progress({"stage": "error", "percent": 0, "message": str(exc)})
             return {"ok": False, "error": str(exc)}
         finally:
@@ -380,44 +420,57 @@ class DesktopApi(BridgeGachaStoryMixin, BridgeViewersMixin):
         return out
 
     def launch_live(self, payload: dict[str, Any]) -> dict[str, Any]:
-        mv_id = str(payload["mvId"])
-        slots = self._enrich_slots(list(payload["slots"]))
-        vocal_ab = str(payload.get("vocalAssetName") or "")
-        enable_cutin = bool(payload.get("enableCutIn", False))
-        check = self.check_assets(mv_id, slots, vocal_ab, enable_cutin=enable_cutin)
-        if not check["readyToPlay"]:
-            dl = self.download_and_sync(mv_id, slots, vocal_ab, enable_cutin=enable_cutin)
-            if not dl.get("ok"):
-                return dl
+        with self._lock:
+            if self._busy or self._viewer_loads_in_flight > 0:
+                return {"ok": False, "error": "Another operation is already running."}
+            self._busy = True
+            self._cancel_event.clear()
+        try:
+            self.catalog.load()
+            mv_id = str(payload["mvId"])
+            slots = self._enrich_slots(list(payload["slots"]))
+            vocal_ab = str(payload.get("vocalAssetName") or "")
+            enable_cutin = bool(payload.get("enableCutIn", False))
+            vocal_bundle = f"music/long/{vocal_ab}" if vocal_ab else None
+            req = self.catalog.collect_mv_bundles(mv_id, slots, vocal_bundle, enable_cutin=enable_cutin)
+            if req["missingCount"] > 0:
+                dl = download_bundles(req["all"], on_progress=self._emit_progress, workers=8, cancel_event=self._cancel_event)
+                if dl.get("cancelled"):
+                    self._emit_progress({"stage": "idle", "percent": 0, "message": "Download cancelled."})
+                    return {"ok": False, "cancelled": True, "error": "Download cancelled by user."}
+                if not dl.get("ok"):
+                    return dl
+            bundle_files = self._resolve_runtime_bundle_files(req["all"], on_progress=self._emit_progress)
 
-        self.catalog.load()
-        vocal_bundle = f"music/long/{vocal_ab}" if vocal_ab else None
-        req = self.catalog.collect_mv_bundles(mv_id, slots, vocal_bundle, enable_cutin=enable_cutin)
-        bundle_files = self._resolve_runtime_bundle_files(req["all"], on_progress=self._emit_progress)
-
-        cutin_opts = self._resolve_cutin_run_opts(mv_id, enable_cutin)
-        cfg = write_mv_config(
-            mv_id=mv_id,
-            title=str(payload.get("title") or f"MV {mv_id}"),
-            slots=self._resolve_slots_for_unity(slots),
-            filler_sec=float(payload.get("fillerSec", 0.0) or 0.0),
-            vocal_assetbundle_name=vocal_ab or None,
-            mute_audio=bool(payload.get("muteAudio", False)),
-            mode="live",
-            export_opts={
-                "enableSpringBones": bool(payload.get("enableSpringBones", True)),
-                "enableDof": bool(payload.get("enableDof", True)),
-                "trimSilentIntro": bool(payload.get("trimSilentIntro", True)),
-                **cutin_opts,
-            },
-            bundle_files=bundle_files,
-        )
-        res = self.runner.launch_live(on_progress=self._emit_progress)
-        return {"ok": True, "runner": res, "config": cfg}
+            cutin_opts = self._resolve_cutin_run_opts(mv_id, enable_cutin)
+            cfg = write_mv_config(
+                mv_id=mv_id,
+                title=str(payload.get("title") or f"MV {mv_id}"),
+                slots=self._resolve_slots_for_unity(slots),
+                filler_sec=float(payload.get("fillerSec", 0.0) or 0.0),
+                vocal_assetbundle_name=vocal_ab or None,
+                mute_audio=bool(payload.get("muteAudio", False)),
+                mode="live",
+                export_opts={
+                    "enableSpringBones": bool(payload.get("enableSpringBones", True)),
+                    "enableDof": bool(payload.get("enableDof", True)),
+                    "trimSilentIntro": bool(payload.get("trimSilentIntro", True)),
+                    **cutin_opts,
+                },
+                bundle_files=bundle_files,
+            )
+            res = self.runner.launch_live(on_progress=self._emit_progress)
+            return {"ok": True, "runner": res, "config": cfg}
+        except Exception as exc:
+            self._emit_progress({"stage": "error", "percent": 0, "message": str(exc)})
+            return {"ok": False, "error": str(exc)}
+        finally:
+            with self._lock:
+                self._busy = False
 
     def export_mp4(self, payload: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
-            if self._busy:
+            if self._busy or self._viewer_loads_in_flight > 0:
                 return {"ok": False, "error": "Another operation is already running."}
             self._busy = True
             self._cancel_event.clear()
@@ -473,15 +526,10 @@ class DesktopApi(BridgeGachaStoryMixin, BridgeViewersMixin):
     def stop_unity(self) -> dict[str, Any]:
         self._cancel_event.set()
         stopped = self.runner.stop()
-        for p in list(self._story_procs) + list(self._vl_procs):
-            try:
-                if p is not None and p.poll() is None:
-                    p.terminate()
-                    stopped = True
-            except Exception:
-                pass
-        self._story_procs.clear()
-        self._vl_procs.clear()
+        if self._stop_procs(self._story_procs):
+            stopped = True
+        if self._stop_procs(self._vl_procs):
+            stopped = True
         if self.costume_viewer.is_running():
             self.costume_viewer.stop()
             stopped = True
@@ -527,7 +575,7 @@ class DesktopApi(BridgeGachaStoryMixin, BridgeViewersMixin):
 
     def download_studio_assets(self, studio_key: str) -> dict[str, Any]:
         with self._lock:
-            if self._busy:
+            if self._busy or self._viewer_loads_in_flight > 0:
                 return {"ok": False, "error": "Another operation is already running."}
             self._busy = True
             self._cancel_event.clear()
@@ -569,21 +617,19 @@ class DesktopApi(BridgeGachaStoryMixin, BridgeViewersMixin):
                 stopped = True
         except Exception:
             pass
-        for p in list(self._story_procs) + list(self._vl_procs):
-            try:
-                if p is not None and p.poll() is None:
-                    p.terminate()
-                    stopped = True
-            except Exception:
-                pass
-        self._story_procs.clear()
-        self._vl_procs.clear()
+        if self._stop_procs(self._story_procs):
+            stopped = True
+        if self._stop_procs(self._vl_procs):
+            stopped = True
         return stopped
 
     def clear_cache(self) -> dict[str, Any]:
         with self._lock:
-            if self._busy:
-                return {"ok": False, "error": "Stop the running render or download before clearing cache."}
+            if self._busy or self._viewer_loads_in_flight > 0:
+                return {
+                    "ok": False,
+                    "error": "Another operation is already running." if self._viewer_loads_in_flight > 0 else "Stop the running render or download before clearing cache.",
+                }
             self._busy = True
         try:
             self._emit_progress({"stage": "cache", "percent": 25, "message": "Closing active 3D viewports to release cached files..."})
@@ -642,8 +688,11 @@ class DesktopApi(BridgeGachaStoryMixin, BridgeViewersMixin):
 
     def install_app_update(self, update_info: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
-            if self._busy:
-                return {"ok": False, "error": "Stop any active download or render before updating."}
+            if self._busy or self._viewer_loads_in_flight > 0:
+                return {
+                    "ok": False,
+                    "error": "Another operation is already running." if self._viewer_loads_in_flight > 0 else "Stop any active download or render before updating.",
+                }
             self._busy = True
             self._cancel_event.clear()
         try:

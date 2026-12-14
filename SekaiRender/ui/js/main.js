@@ -11,37 +11,44 @@
   async function refreshAssetCheck() {
     if (!state.currentMv) return;
     const vocal = $("vocalSelect").value || "";
-    const res = await apiCall("check_assets", state.currentMv.mvId, state.slots, vocal, isCutInChecked());
-    if (!res.ok) return;
+    try {
+      const res = await apiCall("check_assets", state.currentMv.mvId, state.slots, vocal, isCutInChecked());
+      if (!res || !res.ok) {
+        if (res && res.error) setProgress(0, `Asset check failed: ${res.error}`);
+        return;
+      }
 
-    state.lastAssetCheck = res;
-    if (typeof res.downloadedBytes === "number") {
-      $("cacheDiskBadge").textContent = `${fmtBytes(res.downloadedBytes)} cached`;
-    }
+      state.lastAssetCheck = res;
+      if (typeof res.downloadedBytes === "number") {
+        $("cacheDiskBadge").textContent = `${fmtBytes(res.downloadedBytes)} cached`;
+      }
 
-    const badge = $("assetBadge");
-    const alertText = $("assetAlertText");
-    const downloadRow = $("assetDownloadRow");
-    const downloadBtn = $("btnDownloadSync");
+      const badge = $("assetBadge");
+      const alertText = $("assetAlertText");
+      const downloadRow = $("assetDownloadRow");
+      const downloadBtn = $("btnDownloadSync");
 
-    if (res.readyToPlay) {
-      badge.className = "status-pill pill-ok";
-      badge.textContent = "Ready";
-      alertText.className = "asset-status-msg is-ok";
-      alertText.textContent = "Ready on this computer.";
-      downloadRow.classList.add("hidden");
-      downloadBtn.disabled = true;
-    } else {
-      badge.className = "status-pill pill-danger";
-      badge.textContent = "Missing";
-      alertText.className = "asset-status-msg is-missing";
-      alertText.textContent =
-        res.missingCount > 0
-          ? "Missing assets for this 3DMV."
-          : "Assets cached, needs setup for this 3DMV.";
-      downloadRow.classList.remove("hidden");
-      downloadBtn.disabled = state.busy;
-      downloadBtn.textContent = "Download";
+      if (res.readyToPlay) {
+        badge.className = "status-pill pill-ok";
+        badge.textContent = "Ready";
+        alertText.className = "asset-status-msg is-ok";
+        alertText.textContent = "Ready on this computer.";
+        downloadRow.classList.add("hidden");
+        downloadBtn.disabled = true;
+      } else {
+        badge.className = "status-pill pill-danger";
+        badge.textContent = "Missing";
+        alertText.className = "asset-status-msg is-missing";
+        alertText.textContent =
+          res.missingCount > 0
+            ? "Missing assets for this 3DMV."
+            : "Assets cached, needs setup for this 3DMV.";
+        downloadRow.classList.remove("hidden");
+        downloadBtn.disabled = state.busy;
+        downloadBtn.textContent = "Download";
+      }
+    } catch (err) {
+      setProgress(0, `Asset check error: ${err && err.message ? err.message : String(err)}`);
     }
   }
 
@@ -224,6 +231,8 @@
       S.renderPresetsDropdown(res.presets || []);
       S.renderMvList();
       if (state.appMode === "costume") S.enterCostumeMode?.();
+      else if (state.appMode === "mysekai") S.enterMysekaiMode?.();
+      else if (state.appMode === "story") S.enterStoryMode?.();
       else if (state.appMode === "vl") S.enterVirtualLiveMode?.();
       setProgress(100, `Catalog ready (${state.mvs.length} 3DMVs).`);
       S.checkCatalogUpdateAsync?.();
@@ -248,8 +257,10 @@
       setBusy(true);
       try {
         const res = await apiCall("download_and_sync", state.currentMv.mvId, state.slots, $("vocalSelect").value || "", isCutInChecked());
-        if (!res.ok) setProgress(0, `Error: ${res.error}`);
+        if (!res || !res.ok) setProgress(0, `Error: ${(res && res.error) || "unknown error"}`);
         await refreshAssetCheck();
+      } catch (err) {
+        setProgress(0, `Download error: ${err && err.message ? err.message : String(err)}`);
       } finally {
         setBusy(false);
       }
@@ -285,9 +296,15 @@
               S.renderMvList?.();
             }
             S.resetCostumeThumbCache?.();
+            S.resetVlState?.();
+            await S.onCacheClearedCostume?.();
+            await S.onCacheClearedMysekai?.();
+            S.onCacheClearedStory?.();
             await refreshAssetCheck();
             await S.refreshGachaAssetCheck?.();
           }
+        } catch (err) {
+          setProgress(0, `Clear cache error: ${err && err.message ? err.message : String(err)}`);
         } finally {
           clearCacheBtn.textContent = "Clear Cache";
           setBusy(false);
@@ -306,11 +323,31 @@
         return;
       }
       if (state.appMode === "costume") {
-        if (S.launchCostumeLive) await S.launchCostumeLive();
+        if (state.busy || S.isCostumeLoading?.()) return;
+        if (S.launchCostumeLive) {
+          setBusy(true);
+          try {
+            await S.launchCostumeLive();
+          } catch (err) {
+            setProgress(0, `Costume Viewer error: ${err && err.message ? err.message : String(err)}`);
+          } finally {
+            setBusy(false);
+          }
+        }
         return;
       }
       if (state.appMode === "mysekai") {
-        if (S.reloadMysekaiChibi) await S.reloadMysekaiChibi();
+        if (state.busy) return;
+        if (S.reloadMysekaiChibi) {
+          setBusy(true);
+          try {
+            await S.reloadMysekaiChibi();
+          } catch (err) {
+            setProgress(0, `MySEKAI error: ${err && err.message ? err.message : String(err)}`);
+          } finally {
+            setBusy(false);
+          }
+        }
         return;
       }
       if (state.appMode === "vl") {
@@ -321,8 +358,10 @@
       setBusy(true);
       try {
         const res = await apiCall("launch_live", buildRunPayload());
-        if (!res.ok) setProgress(0, `Live launch failed: ${res.error}`);
+        if (!res || !res.ok) setProgress(0, `Live launch failed: ${(res && res.error) || "unknown error"}`);
         await refreshAssetCheck();
+      } catch (err) {
+        setProgress(0, `Live launch error: ${err && err.message ? err.message : String(err)}`);
       } finally {
         setBusy(false);
       }
@@ -333,18 +372,27 @@
       setBusy(true);
       try {
         const res = await apiCall("export_mp4", buildRunPayload());
-        if (!res.ok) setProgress(0, `Export failed: ${res.error || "check unity_render.log"}`);
-        if (res.renders) renderRendersList(res.renders);
+        if (!res || !res.ok) setProgress(0, `Export failed: ${(res && res.error) || "check unity_render.log"}`);
+        if (res && res.renders) renderRendersList(res.renders);
         await refreshAssetCheck();
+      } catch (err) {
+        setProgress(0, `Export error: ${err && err.message ? err.message : String(err)}`);
       } finally {
         setBusy(false);
       }
     });
 
-    $("btnStop").addEventListener("click", async () => {
-      await apiCall("stop_unity");
-      setBusy(false);
-    });
+    const handleStopClick = async () => {
+      try {
+        await apiCall("stop_unity");
+      } catch (err) {
+        setProgress(0, `Stop error: ${err && err.message ? err.message : String(err)}`);
+      } finally {
+        setBusy(false);
+      }
+    };
+    $("btnStop").addEventListener("click", handleStopClick);
+    $("btnPickerStop")?.addEventListener("click", handleStopClick);
 
     $("btnOpenOut").addEventListener("click", async () => {
       await apiCall("open_output_folder");

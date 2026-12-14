@@ -183,6 +183,27 @@
   color: #8b5cf6;
 }
 
+.mode-picker-progress {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 22px;
+  background: var(--surface-2);
+  border-top: 1px solid var(--line);
+}
+
+.mode-picker-progress.hidden {
+  display: none;
+}
+
+.mode-picker-progress-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
 /* Gacha Studio View (2-pane: Center Stage + Right Inspector) */
 .gacha-cockpit {
   flex: 1;

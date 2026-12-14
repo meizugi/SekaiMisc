@@ -246,22 +246,29 @@ def check_app_update(timeout: float = 8.0) -> dict[str, Any]:
         asset_name = str(installer_asset.get("name") or "")
         expected_sha = installer_sha
         size_bytes = int(installer_asset.get("size") or 0)
-    elif player_needs_update:
-        # Patch-only release when local Unity player is outdated: resolve matching base installer
-        base_tag = str(manifest.get("baseInstallerTag") or "").strip()
-        base_url = str(manifest.get("baseInstallerUrl") or "").strip()
-        base_name = str(manifest.get("baseInstallerAsset") or "").strip()
-        base_sha = str(manifest.get("baseInstallerSha256") or "").lower().strip()
-        base_size = int(manifest.get("baseInstallerSize") or 0)
+    elif player_needs_update or patch_asset:
+        # Fail-closed when playerHash is mismatched or unverified (e.g. missing local hash or manifest fetch failure):
+        # resolve a matching base installer when remote_player_hash is known, otherwise block auto-patch.
+        base_tag = ""
+        base_url = ""
+        base_name = ""
+        base_sha = ""
+        base_size = 0
+        if remote_player_hash:
+            base_tag = str(manifest.get("baseInstallerTag") or "").strip()
+            base_url = str(manifest.get("baseInstallerUrl") or "").strip()
+            base_name = str(manifest.get("baseInstallerAsset") or "").strip()
+            base_sha = str(manifest.get("baseInstallerSha256") or "").lower().strip()
+            base_size = int(manifest.get("baseInstallerSize") or 0)
 
-        if not base_url:
-            found = _find_matching_base_installer(remote_player_hash, timeout=timeout)
-            if found:
-                base_tag = found["tag"]
-                base_url = found["url"]
-                base_name = found["asset"]
-                base_sha = found["sha256"]
-                base_size = found["size"]
+            if not base_url:
+                found = _find_matching_base_installer(remote_player_hash, timeout=timeout)
+                if found:
+                    base_tag = found["tag"]
+                    base_url = found["url"]
+                    base_name = found["asset"]
+                    base_sha = found["sha256"]
+                    base_size = found["size"]
 
         if base_url:
             if not base_name:
@@ -286,18 +293,16 @@ def check_app_update(timeout: float = 8.0) -> dict[str, Any]:
                 expected_sha = base_sha
                 size_bytes = base_size
         else:
-            # Never silently overwrite only the app when the Unity player is out of date
+            # Never silently overwrite only the app when player compatibility cannot be verified
             update_kind = "player_update_required"
+            download_url = ""
+            asset_name = ""
+            expected_sha = ""
+            size_bytes = 0
             block_error = (
-                "This update requires a newer Unity player, but no matching full installer was found on GitHub. "
+                "Could not verify Unity player compatibility (no verified base installer or manifest playerHash). "
                 "Please download the latest full SekaiRender Setup from GitHub Releases."
             )
-    elif patch_asset:
-        update_kind = "app_patch"
-        download_url = str(patch_asset.get("browser_download_url") or "")
-        asset_name = str(patch_asset.get("name") or "")
-        expected_sha = patch_sha
-        size_bytes = int(patch_asset.get("size") or 0)
 
     app_dir_writable = False
     if IS_FROZEN:
@@ -433,16 +438,17 @@ def download_and_stage_update(
         shutil.rmtree(stage_root, ignore_errors=True)
     stage_root.mkdir(parents=True, exist_ok=True)
 
-    app_dir = str(APP_ROOT.resolve())
-    exe_path = str((APP_ROOT / "SekaiRender.exe").resolve())
-    pid = os.getpid()
-    helper_ps1 = stage_root / "apply_update.ps1"
-    log_path = str((Path(tempfile.gettempdir()) / "SekaiRender_update.log").resolve())
+    try:
+        app_dir = str(APP_ROOT.resolve())
+        exe_path = str((APP_ROOT / "SekaiRender.exe").resolve())
+        pid = os.getpid()
+        helper_ps1 = stage_root / "apply_update.ps1"
+        log_path = str((Path(tempfile.gettempdir()) / "SekaiRender_update.log").resolve())
 
-    def _ps_quote(val: str) -> str:
-        return val.replace("'", "''")
+        def _ps_quote(val: str) -> str:
+            return val.replace("'", "''")
 
-    wait_block = f"""$ErrorActionPreference = 'Stop'
+        wait_block = f"""$ErrorActionPreference = 'Stop'
 $logFile = '{_ps_quote(log_path)}'
 function Log($m) {{ Add-Content -LiteralPath $logFile -Value ("[" + (Get-Date -Format 'HH:mm:ss') + "] " + $m) }}
 Set-Content -LiteralPath $logFile -Value ("[" + (Get-Date -Format 'HH:mm:ss') + "] Updater started (kind={kind}, waitPid={pid})")
@@ -456,66 +462,66 @@ try {{
     Log "Parent PID $appPid exited."
 """
 
-    if kind == "installer_then_patch":
-        base_url = str(update_info.get("baseInstallerUrl") or url)
-        base_name = Path(str(update_info.get("baseInstallerAsset") or asset_name)).name
-        base_sha = str(update_info.get("baseInstallerSha256") or expected_sha).lower().strip()
-        base_hint = int(update_info.get("baseInstallerSize") or 0)
+        if kind == "installer_then_patch":
+            base_url = str(update_info.get("baseInstallerUrl") or url)
+            base_name = Path(str(update_info.get("baseInstallerAsset") or asset_name)).name
+            base_sha = str(update_info.get("baseInstallerSha256") or expected_sha).lower().strip()
+            base_hint = int(update_info.get("baseInstallerSize") or 0)
 
-        patch_url = str(update_info.get("patchDownloadUrl") or "")
-        patch_name = Path(str(update_info.get("patchAssetName") or "app_patch.zip")).name
-        patch_sha = str(update_info.get("patchSha256") or "").lower().strip()
-        patch_hint = int(update_info.get("patchSizeBytes") or 0)
-        if not base_url or not patch_url:
-            shutil.rmtree(stage_root, ignore_errors=True)
-            return {"ok": False, "error": "Missing base installer or app patch URL for combined update."}
-
-        installer_path = stage_root / base_name
-        if on_progress:
-            on_progress({"stage": "update", "percent": 2, "message": f"Step 1/2: Downloading Unity player base ({base_name})..."})
-        _download_with_progress(
-            base_url, installer_path, base_hint, on_progress, cancel_event=cancel_event,
-            pct_start=2, pct_end=70, label="Step 1/2: Downloading Unity player",
-        )
-        if base_sha:
-            if on_progress:
-                on_progress({"stage": "update", "percent": 71, "message": "Verifying Unity player installer checksum..."})
-            actual = compute_file_sha256(installer_path)
-            if actual != base_sha:
+            patch_url = str(update_info.get("patchDownloadUrl") or "")
+            patch_name = Path(str(update_info.get("patchAssetName") or "app_patch.zip")).name
+            patch_sha = str(update_info.get("patchSha256") or "").lower().strip()
+            patch_hint = int(update_info.get("patchSizeBytes") or 0)
+            if not base_url or not patch_url:
                 shutil.rmtree(stage_root, ignore_errors=True)
-                return {
-                    "ok": False,
-                    "error": f"Base installer checksum mismatch (expected {base_sha[:12]}..., got {actual[:12]}...). Update aborted.",
-                }
+                return {"ok": False, "error": "Missing base installer or app patch URL for combined update."}
 
-        patch_path = stage_root / patch_name
-        if on_progress:
-            on_progress({"stage": "update", "percent": 72, "message": f"Step 2/2: Downloading latest app patch ({patch_name})..."})
-        _download_with_progress(
-            patch_url, patch_path, patch_hint, on_progress, cancel_event=cancel_event,
-            pct_start=72, pct_end=92, label="Step 2/2: Downloading latest app patch",
-        )
-        if patch_sha:
+            installer_path = stage_root / base_name
             if on_progress:
-                on_progress({"stage": "update", "percent": 93, "message": "Verifying app patch checksum..."})
-            actual = compute_file_sha256(patch_path)
-            if actual != patch_sha:
+                on_progress({"stage": "update", "percent": 2, "message": f"Step 1/2: Downloading Unity player base ({base_name})..."})
+            _download_with_progress(
+                base_url, installer_path, base_hint, on_progress, cancel_event=cancel_event,
+                pct_start=2, pct_end=70, label="Step 1/2: Downloading Unity player",
+            )
+            if base_sha:
+                if on_progress:
+                    on_progress({"stage": "update", "percent": 71, "message": "Verifying Unity player installer checksum..."})
+                actual = compute_file_sha256(installer_path)
+                if actual != base_sha:
+                    shutil.rmtree(stage_root, ignore_errors=True)
+                    return {
+                        "ok": False,
+                        "error": f"Base installer checksum mismatch (expected {base_sha[:12]}..., got {actual[:12]}...). Update aborted.",
+                    }
+
+            patch_path = stage_root / patch_name
+            if on_progress:
+                on_progress({"stage": "update", "percent": 72, "message": f"Step 2/2: Downloading latest app patch ({patch_name})..."})
+            _download_with_progress(
+                patch_url, patch_path, patch_hint, on_progress, cancel_event=cancel_event,
+                pct_start=72, pct_end=92, label="Step 2/2: Downloading latest app patch",
+            )
+            if patch_sha:
+                if on_progress:
+                    on_progress({"stage": "update", "percent": 93, "message": "Verifying app patch checksum..."})
+                actual = compute_file_sha256(patch_path)
+                if actual != patch_sha:
+                    shutil.rmtree(stage_root, ignore_errors=True)
+                    return {
+                        "ok": False,
+                        "error": f"App patch checksum mismatch (expected {patch_sha[:12]}..., got {actual[:12]}...). Update aborted.",
+                    }
+
+            if on_progress:
+                on_progress({"stage": "update", "percent": 95, "message": "Extracting latest app patch..."})
+            try:
+                src_root = _extract_app_patch_zip(patch_path, stage_root / "extracted")
+            except Exception as exc:
                 shutil.rmtree(stage_root, ignore_errors=True)
-                return {
-                    "ok": False,
-                    "error": f"App patch checksum mismatch (expected {patch_sha[:12]}..., got {actual[:12]}...). Update aborted.",
-                }
+                return {"ok": False, "error": str(exc)}
 
-        if on_progress:
-            on_progress({"stage": "update", "percent": 95, "message": "Extracting latest app patch..."})
-        try:
-            src_root = _extract_app_patch_zip(patch_path, stage_root / "extracted")
-        except Exception as exc:
-            shutil.rmtree(stage_root, ignore_errors=True)
-            return {"ok": False, "error": str(exc)}
-
-        # Run silent base NSIS installer first (upgrades Unity player), then overlay latest app patch
-        script = wait_block + f"""    $installer = '{_ps_quote(str(installer_path))}'
+            # Run silent base NSIS installer first (upgrades Unity player), then overlay latest app patch
+            script = wait_block + f"""    $installer = '{_ps_quote(str(installer_path))}'
     $src = '{_ps_quote(str(src_root))}'
     $dst = '{_ps_quote(app_dir)}'
     $dstInt = Join-Path $dst '_internal'
@@ -547,34 +553,34 @@ try {{
     exit 1
 }}
 """
-    else:
-        pkg_path = stage_root / Path(asset_name).name
-        if on_progress:
-            on_progress({"stage": "update", "percent": 2, "message": f"Downloading {pkg_path.name}..."})
-
-        _download_with_progress(url, pkg_path, total_hint, on_progress, cancel_event=cancel_event)
-
-        if expected_sha:
+        else:
+            pkg_path = stage_root / Path(asset_name).name
             if on_progress:
-                on_progress({"stage": "update", "percent": 92, "message": "Verifying SHA-256 checksum..."})
-            actual_sha = compute_file_sha256(pkg_path)
-            if actual_sha != expected_sha:
-                shutil.rmtree(stage_root, ignore_errors=True)
-                return {
-                    "ok": False,
-                    "error": f"Checksum mismatch (expected {expected_sha[:12]}..., got {actual_sha[:12]}...). Update aborted.",
-                }
+                on_progress({"stage": "update", "percent": 2, "message": f"Downloading {pkg_path.name}..."})
 
-        if kind == "app_patch":
-            if on_progress:
-                on_progress({"stage": "update", "percent": 95, "message": "Extracting update package..."})
-            try:
-                src_root = _extract_app_patch_zip(pkg_path, stage_root / "extracted")
-            except Exception as exc:
-                shutil.rmtree(stage_root, ignore_errors=True)
-                return {"ok": False, "error": str(exc)}
+            _download_with_progress(url, pkg_path, total_hint, on_progress, cancel_event=cancel_event)
 
-            script = wait_block + f"""    $src = '{_ps_quote(str(src_root))}'
+            if expected_sha:
+                if on_progress:
+                    on_progress({"stage": "update", "percent": 92, "message": "Verifying SHA-256 checksum..."})
+                actual_sha = compute_file_sha256(pkg_path)
+                if actual_sha != expected_sha:
+                    shutil.rmtree(stage_root, ignore_errors=True)
+                    return {
+                        "ok": False,
+                        "error": f"Checksum mismatch (expected {expected_sha[:12]}..., got {actual_sha[:12]}...). Update aborted.",
+                    }
+
+            if kind == "app_patch":
+                if on_progress:
+                    on_progress({"stage": "update", "percent": 95, "message": "Extracting update package..."})
+                try:
+                    src_root = _extract_app_patch_zip(pkg_path, stage_root / "extracted")
+                except Exception as exc:
+                    shutil.rmtree(stage_root, ignore_errors=True)
+                    return {"ok": False, "error": str(exc)}
+
+                script = wait_block + f"""    $src = '{_ps_quote(str(src_root))}'
     $dst = '{_ps_quote(app_dir)}'
     $dstInt = Join-Path $dst '_internal'
     for ($try = 1; $try -le 10; $try++) {{
@@ -599,10 +605,10 @@ try {{
     exit 1
 }}
 """
-        else:
-            # Full NSIS silent in-place upgrade (updates Unity player + app, preserves output/ and cached bundles)
-            # Note: NSIS requires /D=<path> to be the final, UNQUOTED argument even if path contains spaces.
-            script = wait_block + f"""    $installer = '{_ps_quote(str(pkg_path))}'
+            else:
+                # Full NSIS silent in-place upgrade (updates Unity player + app, preserves output/ and cached bundles)
+                # Note: NSIS requires /D=<path> to be the final, UNQUOTED argument even if path contains spaces.
+                script = wait_block + f"""    $installer = '{_ps_quote(str(pkg_path))}'
     $dst = '{_ps_quote(app_dir)}'
     Log "Running silent installer: $installer /S /D=$dst"
     $proc = Start-Process -FilePath $installer -ArgumentList ("/S /D=" + $dst) -Wait -PassThru
@@ -620,29 +626,32 @@ try {{
 }}
 """
 
-    # UTF-8 with BOM so Windows PowerShell 5.1 preserves non-ASCII Unicode paths/usernames
-    helper_ps1.write_text(script, encoding="utf-8-sig")
-    if on_progress:
-        on_progress({"stage": "update", "percent": 100, "message": "Applying update and restarting SekaiRender..."})
+        # UTF-8 with BOM so Windows PowerShell 5.1 preserves non-ASCII Unicode paths/usernames
+        helper_ps1.write_text(script, encoding="utf-8-sig")
+        if on_progress:
+            on_progress({"stage": "update", "percent": 100, "message": "Applying update and restarting SekaiRender..."})
 
-    # IMPORTANT: Do NOT combine CREATE_NO_WINDOW with DETACHED_PROCESS — on Windows that
-    # combination causes powershell.exe to exit immediately (rc=0) without executing -File.
-    spawn_flags = _NO_WINDOW | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-    subprocess.Popen(
-        [
-            "powershell",
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-WindowStyle",
-            "Hidden",
-            "-File",
-            str(helper_ps1),
-        ],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        creationflags=spawn_flags,
-        close_fds=True,
-    )
-    return {"ok": True, "restarting": True, "updateKind": kind}
+        # IMPORTANT: Do NOT combine CREATE_NO_WINDOW with DETACHED_PROCESS — on Windows that
+        # combination causes powershell.exe to exit immediately (rc=0) without executing -File.
+        spawn_flags = _NO_WINDOW | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        subprocess.Popen(
+            [
+                "powershell",
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-WindowStyle",
+                "Hidden",
+                "-File",
+                str(helper_ps1),
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=spawn_flags,
+            close_fds=True,
+        )
+        return {"ok": True, "restarting": True, "updateKind": kind}
+    except Exception:
+        shutil.rmtree(stage_root, ignore_errors=True)
+        raise

@@ -311,7 +311,7 @@
             <button id="btnStoryHubMainEvent" class="story-hub-card story-hub-card-main" type="button">
               <div class="story-hub-card-top">
                 <span class="mode-card-badge">MAIN &amp; EVENTS</span>
-                <span id="storyHubMainCount" class="mono-count">257</span>
+                <span id="storyHubMainCount" class="mono-count">—</span>
               </div>
               <div class="story-hub-logo-strip" aria-hidden="true">
                 <img src="assets/unit_logos/light_sound.webp" alt="" />
@@ -328,7 +328,7 @@
             <button id="btnStoryHubCard" class="story-hub-card story-hub-card-side" type="button">
               <div class="story-hub-card-top">
                 <span class="mode-card-badge">CARD SIDE STORIES</span>
-                <span id="storyHubCardCount" class="mono-count">1421</span>
+                <span id="storyHubCardCount" class="mono-count">—</span>
               </div>
               <div class="story-hub-icon-mosaic story-hub-card-accent" aria-hidden="true">
                 <span class="story-hub-big-tag">Part 1 · 前編</span>
@@ -341,7 +341,7 @@
             <button id="btnStoryHubArea" class="story-hub-card story-hub-card-area" type="button">
               <div class="story-hub-card-top">
                 <span class="mode-card-badge">CHARACTER ARCHIVE</span>
-                <span id="storyHubAreaCount" class="mono-count">2901</span>
+                <span id="storyHubAreaCount" class="mono-count">—</span>
               </div>
               <div id="storyHubAreaPreview" class="story-hub-area-preview" aria-hidden="true">
                 <span class="story-hub-big-tag">27 Locations</span>
@@ -772,6 +772,18 @@
             <span class="mode-card-cta">Browse Virtual Lives →</span>
           </button>
         </div>
+      </div>
+      <div id="modePickerProgress" class="mode-picker-progress hidden" aria-live="polite">
+        <div class="mode-picker-progress-info">
+          <div class="status-row">
+            <span id="pickerProgressText" class="status-text">Downloading assets...</span>
+            <span id="pickerProgressPct" class="status-pct">0%</span>
+          </div>
+          <div class="progress-track">
+            <div id="pickerProgressFill" class="progress-fill" style="width: 0%"></div>
+          </div>
+        </div>
+        <button id="btnPickerStop" class="btn btn-sm btn-danger-ghost" type="button">Stop</button>
       </div>
     </div>
   </div>

@@ -116,8 +116,9 @@
       ? `<span class="vl-badge is-paid">ARCHIVE</span>`
       : "";
 
+    const bannerSrcAttr = lv.bannerCached ? ` src="${thumbUrl(`vl_banner/${lv.bannerKey}.webp`)}"` : "";
     const bannerImg = lv.bannerKey
-      ? `<img data-banner-key="${lv.bannerKey}" data-banner-bundle="${lv.bannerBundle || ""}" src="${lv.bannerCached ? thumbUrl(`vl_banner/${lv.bannerKey}.webp`) : ""}" alt="" loading="lazy" ${lv.bannerCached ? "" : 'style="opacity:0"'} />`
+      ? `<img data-banner-key="${lv.bannerKey}" data-banner-bundle="${lv.bannerBundle || ""}"${bannerSrcAttr} alt="" loading="lazy" ${lv.bannerCached ? "" : 'style="opacity:0"'} />`
       : "";
 
     const charHtml = (lv.characterIds || [])
@@ -145,6 +146,20 @@
         </div>
       </div>
     `;
+    const bImg = card.querySelector("img[data-banner-key]");
+    if (bImg) {
+      bImg.onerror = () => {
+        if (!bImg.getAttribute("src")) return;
+        bImg.style.opacity = "0";
+        lv.bannerCached = false;
+        bImg.removeAttribute("src");
+        if (bImg.dataset.errRetried === "1") return;
+        bImg.dataset.errRetried = "1";
+        if (lv.bannerKey && lv.bannerBundle) {
+          queueBannerFetch(lv.bannerKey, lv.bannerBundle);
+        }
+      };
+    }
     card.querySelector(".vl-card-name").textContent = lv.name;
     card.addEventListener("click", () => selectVirtualLive(lv.id));
     return card;
@@ -268,17 +283,17 @@
       for (const lv of state.vl.lives) {
         if (doneKeys.has(lv.bannerKey)) lv.bannerCached = true;
       }
+      const ts = Date.now();
       for (const img of document.querySelectorAll("#vlGrid img[data-banner-key]")) {
         const k = img.dataset.bannerKey;
         if (doneKeys.has(k)) {
-          img.onerror = () => { img.style.opacity = "0"; };
-          img.src = thumbUrl(`vl_banner/${k}.webp`);
+          img.src = `${thumbUrl(`vl_banner/${k}.webp`)}?t=${ts}`;
           img.style.opacity = "1";
         }
       }
       const detImg = $("vlDetailBanner");
       if (detImg && detImg.dataset.bannerKey && doneKeys.has(detImg.dataset.bannerKey)) {
-        detImg.src = thumbUrl(`vl_banner/${detImg.dataset.bannerKey}.webp`);
+        detImg.src = `${thumbUrl(`vl_banner/${detImg.dataset.bannerKey}.webp`)}?t=${ts}`;
         detImg.classList.remove("hidden");
       }
     } catch {
@@ -408,6 +423,8 @@
         setProgress(100, `Watching ${res.liveName} (${res.chapters} chapter${res.chapters === 1 ? "" : "s"}) — Drag: Look, WASD/QE: Fly`);
         S.refreshCacheStats?.();
       }
+    } catch (err) {
+      setProgress(0, `Virtual Live launch error: ${err && err.message ? err.message : String(err)}`);
     } finally {
       setBusy(false);
     }
@@ -449,5 +466,20 @@
 
   S.enterVirtualLiveMode = enterVirtualLiveMode;
   S.launchVirtualLive = () => launchVirtualLive(0, false);
+  S.resetVlState = (reload = true) => {
+    state.vl.loadedOnce = false;
+    state.vl.detail = null;
+    for (const lv of state.vl.lives) lv.bannerCached = false;
+    const detBanner = $("vlDetailBanner");
+    if (detBanner) {
+      detBanner.classList.add("hidden");
+      detBanner.removeAttribute("src");
+    }
+    if (reload && state.appMode === "vl") {
+      ensureVirtualLivesLoaded().then(() => {
+        if (state.vl.selectedId) selectVirtualLive(state.vl.selectedId);
+      });
+    }
+  };
   S.wireVirtualLive = wireVirtualLive;
 })();

@@ -61,6 +61,7 @@ public sealed class FfmpegPipeRecorder : IDisposable
     private BlockingCollection<byte[]> _queue;
     private Thread _writerThread;
     private volatile Exception _writeError;
+    private volatile bool _writerStopped;
     private bool _disposed;
 
     private static string GetEncoderOverride()
@@ -357,6 +358,7 @@ public sealed class FfmpegPipeRecorder : IDisposable
         _ffmpeg.BeginErrorReadLine();
         _ffmpegIn = _ffmpeg.StandardInput.BaseStream;
         _writeError = null;
+        _writerStopped = false;
         _queue = new BlockingCollection<byte[]>(PipeQueueCapacity);
         _writerThread = new Thread(WriterLoop)
         {
@@ -368,7 +370,7 @@ public sealed class FfmpegPipeRecorder : IDisposable
 
     public bool CaptureRenderTarget()
     {
-        if (RenderTarget == null || _writeError != null)
+        if (RenderTarget == null || _writeError != null || _writerStopped)
             return false;
 
         if (_useAsyncReadback && _flipRing != null)
@@ -389,14 +391,15 @@ public sealed class FfmpegPipeRecorder : IDisposable
 
                 var req = AsyncGPUReadback.Request(flipRt, 0, TextureFormat.RGBA32);
                 _pending.Enqueue(new PendingReadback { request = req, slotIndex = slot });
-                return _writeError == null;
+                return _writeError == null && !_writerStopped;
             }
         }
 
         // Synchronous fallback when AsyncGPUReadback is unavailable
         if (_useNv12)
         {
-            Debug.LogError("[FfmpegPipeRecorder] AsyncGPUReadback failed mid-stream in NV12 mode; cannot switch rawvideo pix_fmt mid-pipe.");
+            _writeError = new InvalidOperationException("AsyncGPUReadback failed mid-stream in NV12 mode; cannot switch rawvideo pix_fmt mid-pipe.");
+            Debug.LogError("[FfmpegPipeRecorder] " + _writeError.Message);
             return false;
         }
         AllocateFallbackTargets();
@@ -448,7 +451,7 @@ public sealed class FfmpegPipeRecorder : IDisposable
             {
                 if (!head.request.done)
                     head.request.WaitForCompletion();
-                if (!head.request.hasError && _writeError == null)
+                if (!head.request.hasError && _writeError == null && !_writerStopped)
                 {
                     NativeArray<byte> data = head.request.GetData<byte>();
                     EnqueueNativeFrame(data);
@@ -463,7 +466,7 @@ public sealed class FfmpegPipeRecorder : IDisposable
 
     private bool EnqueueNativeFrame(NativeArray<byte> src)
     {
-        if (_writeError != null) return false;
+        if (_writeError != null || _writerStopped) return false;
         int len = src.Length;
         if (len <= 0) return false;
 
@@ -474,13 +477,26 @@ public sealed class FfmpegPipeRecorder : IDisposable
         src.CopyTo(buf);
 
         if (_queue != null)
-            _queue.Add(buf);
+        {
+            try
+            {
+                _queue.Add(buf);
+            }
+            catch (ObjectDisposedException)
+            {
+                return false;
+            }
+            catch (InvalidOperationException)
+            {
+                return false;
+            }
+        }
         else if (_ffmpegIn != null)
         {
             _ffmpegIn.Write(buf, 0, len);
             _bufferPool?.Add(buf);
         }
-        return _writeError == null;
+        return _writeError == null && !_writerStopped;
     }
 
     public int StopAndDispose(string logTag = "FfmpegPipeRecorder")
@@ -589,6 +605,11 @@ public sealed class FfmpegPipeRecorder : IDisposable
         catch (Exception ex)
         {
             _writeError = ex;
+        }
+        finally
+        {
+            _writerStopped = true;
+            try { _queue?.CompleteAdding(); } catch { }
         }
     }
 }

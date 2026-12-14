@@ -598,7 +598,7 @@ public partial class MysekaiViewer
             comp.root.transform.localScale = Vector3.one;
 
             DisableProblematicChibiComponents(comp.root);
-            RebindChibiMaterials(comp.root, comp.eyeMats, comp.mouthMats);
+            RebindChibiMaterials(comp.root, comp.eyeMats, comp.mouthMats, _fixtureClonedMaterials);
 
             foreach (var anim in comp.root.GetComponentsInChildren<Animator>(true))
             {
@@ -742,12 +742,14 @@ public partial class MysekaiViewer
         Color topCol = new Color(0.93f, 0.87f, 0.78f, 1f);
         Color legCol = new Color(0.76f, 0.65f, 0.52f, 1f);
         Material topMat = new Material(sh);
+        _fixtureClonedMaterials.Add(topMat);
         if (topMat.HasProperty("_BaseMap")) topMat.SetTexture("_BaseMap", Texture2D.whiteTexture);
         if (topMat.HasProperty("_MainTex")) topMat.SetTexture("_MainTex", Texture2D.whiteTexture);
         if (topMat.HasProperty("_BaseColor")) topMat.SetColor("_BaseColor", topCol);
         if (topMat.HasProperty("_Color")) topMat.SetColor("_Color", topCol);
         if (topMat.HasProperty("_Smoothness")) topMat.SetFloat("_Smoothness", 0.12f);
         Material legMat = new Material(sh);
+        _fixtureClonedMaterials.Add(legMat);
         if (legMat.HasProperty("_BaseMap")) legMat.SetTexture("_BaseMap", Texture2D.whiteTexture);
         if (legMat.HasProperty("_MainTex")) legMat.SetTexture("_MainTex", Texture2D.whiteTexture);
         if (legMat.HasProperty("_BaseColor")) legMat.SetColor("_BaseColor", legCol);
@@ -893,6 +895,7 @@ public partial class MysekaiViewer
             Destroy(_fixtureRoot);
             _fixtureRoot = null;
         }
+        DestroyTrackedMaterials(_fixtureClonedMaterials);
         foreach (string key in _companionBundleKeys)
         {
             if (_chibiBundleKeys.Contains(key)) continue;

@@ -209,7 +209,9 @@
       if (res && res.summary) {
         renderBulkDownloadSummary(res.summary);
       }
-      if (!res || (!res.ok && !res.cancelled)) {
+      if (res && res.cancelled) {
+        S.setProgress(0, `${label} download cancelled.`);
+      } else if (!res || (!res.ok && !res.cancelled)) {
         S.setProgress(0, `Download failed: ${(res && res.error) || "unknown error"}`);
       }
       await S.refreshCacheStats?.();

@@ -52,6 +52,7 @@ class MysekaiViewerController:
         self._last_parent_origin: tuple[int, int] | None = None
         self._sync_stop = threading.Event()
         self._sync_thread: threading.Thread | None = None
+        self._dl_cancel = threading.Event()
         self._shared_ready: bool = False
         self._active_unit_id: int = 0
         self._last_char_label: str = "chibi"
@@ -94,9 +95,13 @@ class MysekaiViewerController:
         if missing:
             if on_progress:
                 on_progress({"stage": "mysekai", "percent": 25, "message": f"Downloading {len(missing)} {label} bundle(s)..."})
-            dl = download_bundles(missing, workers=12)
+            dl = download_bundles(missing, workers=12, cancel_event=self._dl_cancel)
+            if dl.get("cancelled"):
+                return False, [], "Download cancelled by user."
             if not dl.get("ok"):
                 return False, [], str(dl.get("error") or "Download failed")
+        if self._dl_cancel.is_set():
+            return False, [], "Download cancelled by user."
         if on_progress:
             on_progress({"stage": "mysekai", "percent": 65, "message": f"Preparing {label} 3D assets..."})
         ensure_win64_bundles(expanded, workers=8)
@@ -107,16 +112,24 @@ class MysekaiViewerController:
         ensure_dirs()
         self._catalog.ensure_loaded()
         with self._lock:
+            self._dl_cancel.clear()
             unit_id = int(req.get("unitId") or 1)
             ch = self._catalog._chibis_by_unit.get(unit_id)
             if not ch:
                 return {"ok": False, "error": f"Unknown MySEKAI character unit: {unit_id}"}
 
             roots = [ch["modelBundle"]]
-            if not self._shared_ready:
+            need_shared = (
+                (not self._shared_ready)
+                or (not (WIN64_BUNDLES_DIR / "mysekai/character_motion").is_file())
+                or (not (WIN64_BUNDLES_DIR / "mysekai/character_settings").is_file())
+            )
+            if need_shared:
                 roots.extend(["mysekai/character_motion", "mysekai/character_settings"])
             ok, expanded, err = self._ensure_bundles_ready(roots, on_progress=on_progress, label=ch["shortName"])
             if not ok:
+                if self._dl_cancel.is_set():
+                    return {"ok": False, "cancelled": True, "error": err or "Download cancelled by user."}
                 return {"ok": False, "error": err}
             self._shared_ready = True
             self._active_unit_id = unit_id
@@ -207,6 +220,8 @@ class MysekaiViewerController:
                         if h:
                             self._unity_hwnd = h
                             _USER32.ShowWindow(h, _SW_HIDE)
+                    elif _USER32.IsWindow(self._unity_hwnd):
+                        _USER32.ShowWindow(self._unity_hwnd, _SW_HIDE)
                 try:
                     h_res = self._http_call("/health", None, timeout=1.0)
                     if h_res.get("ok"):
@@ -220,7 +235,15 @@ class MysekaiViewerController:
                 self._terminate_unlocked()
                 return {"ok": False, "error": "Timed out waiting for MySEKAI 3D Viewport."}
 
-            if os.name == "nt" and can_dock:
+            if os.name == "nt":
+                for _ in range(25):
+                    if self._unity_hwnd and _USER32 is not None and _USER32.IsWindow(self._unity_hwnd):
+                        break
+                    h = _find_window_by_pid(self._proc.pid)
+                    if h:
+                        self._unity_hwnd = h
+                        break
+                    time.sleep(0.05)
                 self._apply_dock_geometry_unlocked()
                 self._start_sync_watcher_unlocked()
 
@@ -231,6 +254,7 @@ class MysekaiViewerController:
     def play_motion(self, req: dict[str, Any]) -> dict[str, Any]:
         """Play a chibi motion (Idle / Walk / Run / Solo / Emote) and automatically despawn any active furniture."""
         with self._lock:
+            self._dl_cancel.clear()
             if not self.is_running():
                 return {"ok": False, "error": "MySEKAI viewport is not running."}
             try:
@@ -248,6 +272,7 @@ class MysekaiViewerController:
         ensure_dirs()
         self._catalog.ensure_loaded()
         with self._lock:
+            self._dl_cancel.clear()
             if not self.is_running():
                 return {"ok": False, "error": "MySEKAI viewport is not running."}
             fix_bundle = str(req.get("fixtureBundle") or "")
@@ -281,6 +306,8 @@ class MysekaiViewerController:
 
             ok, expanded, err = self._ensure_bundles_ready(roots, on_progress=on_progress, label=fix_name)
             if not ok:
+                if self._dl_cancel.is_set():
+                    return {"ok": False, "cancelled": True, "error": err or "Download cancelled by user."}
                 return {"ok": False, "error": err}
 
             companions_payload: list[dict[str, Any]] = []
@@ -388,6 +415,7 @@ class MysekaiViewerController:
 
     def set_camera(self, preset: str | None = None, auto_rotate: bool | None = None) -> dict[str, Any]:
         with self._lock:
+            self._dl_cancel.clear()
             if not self.is_running():
                 return {"ok": False, "error": "MySEKAI viewport is not running."}
             body: dict[str, Any] = {
@@ -401,6 +429,7 @@ class MysekaiViewerController:
 
     def set_backdrop(self, backdrop: str) -> dict[str, Any]:
         with self._lock:
+            self._dl_cancel.clear()
             if not self.is_running():
                 return {"ok": False, "error": "MySEKAI viewport is not running."}
             try:
@@ -411,6 +440,7 @@ class MysekaiViewerController:
     def replay(self) -> dict[str, Any]:
         """Replay the currently active furniture interaction or chibi motion from t=0."""
         with self._lock:
+            self._dl_cancel.clear()
             if not self.is_running():
                 return {"ok": False, "error": "MySEKAI viewport is not running."}
             try:
@@ -421,6 +451,7 @@ class MysekaiViewerController:
     def take_snapshot(self, transparent: bool = False) -> dict[str, Any]:
         """Save a 1920x1080 PNG snapshot of the live MySEKAI 3D viewport to output/."""
         with self._lock:
+            self._dl_cancel.clear()
             if not self.is_running():
                 return {"ok": False, "error": "MySEKAI viewport is not running."}
             ensure_dirs()
@@ -485,12 +516,14 @@ class MysekaiViewerController:
             self._last_parent_origin = origin
 
     def _start_sync_watcher_unlocked(self) -> None:
-        if self._sync_thread is not None and self._sync_thread.is_alive():
+        if self._sync_thread is not None and self._sync_thread.is_alive() and not self._sync_stop.is_set():
             return
+        ev = threading.Event()
+        self._sync_stop = ev
         self._sync_thread = start_dock_sync_thread(
             name="mysekai-dock-sync",
             lock=self._lock,
-            stop_event=self._sync_stop,
+            stop_event=ev,
             is_running=self.is_running,
             get_window_ref=lambda: self._window_ref,
             is_docked=lambda: self._docked,
@@ -501,6 +534,7 @@ class MysekaiViewerController:
 
     def _terminate_unlocked(self) -> None:
         self._sync_stop.set()
+        self._sync_thread = None
         if self._proc is not None:
             try:
                 if self._proc.poll() is None and self._ipc_port:
@@ -519,8 +553,10 @@ class MysekaiViewerController:
         self._ipc_port = 0
         self._ipc_token = ""
         self._applied_docked = None
+        self._shared_ready = False
 
     def stop(self) -> dict[str, Any]:
+        self._dl_cancel.set()
         with self._lock:
             self._terminate_unlocked()
             return {"ok": True}

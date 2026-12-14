@@ -15,6 +15,10 @@ class BridgeViewersMixin:
     # ── 3D Costume Viewer APIs ──────────────────────────────────────────────
 
     def costume_viewer_load(self, payload: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            if self._busy:
+                return {"ok": False, "error": "Another operation is already running."}
+            self._viewer_loads_in_flight += 1
         try:
             self.catalog.load()
             if self.mysekai_viewer.is_running():
@@ -23,6 +27,9 @@ class BridgeViewersMixin:
         except Exception as exc:
             self._emit_progress({"stage": "error", "percent": 0, "message": str(exc)})
             return {"ok": False, "error": str(exc)}
+        finally:
+            with self._lock:
+                self._viewer_loads_in_flight = max(0, self._viewer_loads_in_flight - 1)
 
     def costume_viewer_camera(self, cmd: dict[str, Any]) -> dict[str, Any]:
         return self.costume_viewer.send_camera_cmd(dict(cmd or {}))
@@ -66,6 +73,10 @@ class BridgeViewersMixin:
             return {"ok": False, "extracted": 0, "readyKeys": [], "error": str(exc)}
 
     def mysekai_load_chibi(self, payload: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            if self._busy:
+                return {"ok": False, "error": "Another operation is already running."}
+            self._viewer_loads_in_flight += 1
         try:
             self.catalog.load()
             if self.costume_viewer.is_running():
@@ -74,17 +85,27 @@ class BridgeViewersMixin:
         except Exception as exc:
             self._emit_progress({"stage": "error", "percent": 0, "message": str(exc)})
             return {"ok": False, "error": str(exc)}
+        finally:
+            with self._lock:
+                self._viewer_loads_in_flight = max(0, self._viewer_loads_in_flight - 1)
 
     def mysekai_play_motion(self, payload: dict[str, Any]) -> dict[str, Any]:
         return self.mysekai_viewer.play_motion(dict(payload or {}))
 
     def mysekai_play_fixture(self, payload: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            if self._busy:
+                return {"ok": False, "error": "Another operation is already running."}
+            self._viewer_loads_in_flight += 1
         try:
             self.catalog.load()
             return self.mysekai_viewer.play_fixture(dict(payload or {}), on_progress=self._emit_progress)
         except Exception as exc:
             self._emit_progress({"stage": "error", "percent": 0, "message": str(exc)})
             return {"ok": False, "error": str(exc)}
+        finally:
+            with self._lock:
+                self._viewer_loads_in_flight = max(0, self._viewer_loads_in_flight - 1)
 
     def mysekai_camera(self, cmd: dict[str, Any]) -> dict[str, Any]:
         c = dict(cmd or {})
@@ -150,19 +171,13 @@ class BridgeViewersMixin:
 
     def watch_virtual_live(self, payload: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
-            if self._busy:
+            if self._busy or self._viewer_loads_in_flight > 0:
                 return {"ok": False, "error": "Another operation is already running."}
             self._busy = True
             self._cancel_event.clear()
         try:
             self.catalog.load()
-            for p in list(self._vl_procs):
-                try:
-                    if p is not None and p.poll() is None:
-                        p.terminate()
-                except Exception:
-                    pass
-            self._vl_procs.clear()
+            self._stop_procs(self._vl_procs)
             res = launch_virtual_live(
                 self.vl_catalog,
                 payload or {},

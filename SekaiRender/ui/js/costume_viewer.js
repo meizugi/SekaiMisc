@@ -33,6 +33,7 @@
     motionPaused: false,
     docked: true,
     loadingOutfit: false,
+    selectGen: 0,
     loadGen: 0,
     thumbTimer: 0,
     pendingThumbs: new Set(),
@@ -490,6 +491,7 @@
   async function selectCharacter(cid, useBnw = false) {
     const ch = state.charById[cid];
     if (!ch) return;
+    const charGen = ++cv.selectGen;
     cv.characterId = cid;
     cv.bodyName = useBnw ? (ch.bnwBody || ch.defaultBody) : ch.defaultBody;
     cv.bodyDisplayName = useBnw ? "Brand New World" : "Default";
@@ -513,6 +515,7 @@
 
     try {
       const res = await apiCall("get_char_costumes", cid, "", 0);
+      if (charGen !== cv.selectGen) return;
       if (res && res.ok) {
         cv.catalog = res;
         // Hydrate real display names from catalog
@@ -532,14 +535,17 @@
         renderCostumeGrid();
       }
     } catch (err) {
+      if (charGen !== cv.selectGen) return;
       if (grid) grid.innerHTML = `<div class="cdn-note" style="grid-column:1/-1;padding:18px;">Failed to load costumes: ${err}</div>`;
     }
 
+    if (charGen !== cv.selectGen) return;
     await pushOutfitToUnity(true);
   }
 
   async function pushOutfitToUnity(playReaction = true) {
     const gen = ++cv.loadGen;
+    cv.loadingOutfit = true;
     const statusEl = $("cvViewportStatus");
     if (statusEl) statusEl.textContent = "Loading 3D model...";
 
@@ -574,6 +580,8 @@
       if (gen === cv.loadGen && statusEl) {
         statusEl.textContent = `Viewer error: ${err && err.message ? err.message : String(err)}`;
       }
+    } finally {
+      if (gen === cv.loadGen) cv.loadingOutfit = false;
     }
   }
 
@@ -589,7 +597,7 @@
     if (!state.characters || state.characters.length === 0) {
       return;
     }
-    if (!cv.initialized) {
+    if (!cv.initialized || !cv.catalog) {
       cv.initialized = true;
       renderCharacterStrip();
       await selectCharacter(cv.characterId || 21, false);
@@ -704,12 +712,16 @@
 
     $("btnCvSnapshot")?.addEventListener("click", async () => {
       const transparent = Boolean($("cvSnapTransparent")?.checked);
-      const res = await apiCall("costume_viewer_snapshot", transparent);
-      if (res && res.ok) {
-        setProgress(100, `Saved PNG -> output/${res.filename}`);
-        S.refreshRenders?.(true);
-      } else {
-        setProgress(0, `Snapshot failed: ${(res && res.error) || "unknown"}`);
+      try {
+        const res = await apiCall("costume_viewer_snapshot", transparent);
+        if (res && res.ok) {
+          setProgress(100, `Saved PNG -> output/${res.filename}`);
+          S.refreshRenders?.(true);
+        } else {
+          setProgress(0, `Snapshot failed: ${(res && res.error) || "unknown"}`);
+        }
+      } catch (err) {
+        setProgress(0, `Snapshot error: ${err && err.message ? err.message : String(err)}`);
       }
     });
 
@@ -742,5 +754,22 @@
   S.wireCostumeViewer = wireCostumeViewer;
   S.enterCostumeMode = enterCostumeMode;
   S.leaveCostumeMode = leaveCostumeMode;
-  S.launchCostumeLive = () => pushOutfitToUnity(true);
+  S.isCostumeLoading = () => cv.loadingOutfit;
+  S.launchCostumeLive = async () => {
+    if (cv.loadingOutfit) return;
+    await pushOutfitToUnity(true);
+  };
+  S.onCacheClearedCostume = async () => {
+    cv.catalog = null;
+    cv.initialized = false;
+    if ($("cvViewportStatus")) {
+      $("cvViewportStatus").textContent = "3D Viewport stopped (cache cleared) — click Reload 3D Model or select an outfit.";
+    }
+    if (state.appMode === "costume") await enterCostumeMode();
+  };
+  S.refreshCostumeViewerCatalog = async (reload = true) => {
+    cv.catalog = null;
+    cv.initialized = false;
+    if (reload && state.appMode === "costume") await enterCostumeMode();
+  };
 })();

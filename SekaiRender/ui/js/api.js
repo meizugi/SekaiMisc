@@ -98,11 +98,35 @@ window.Studio = (() => {
     return `${(b / (1024 * 1024 * 1024)).toFixed(2)} GB`;
   }
 
+  let pickerProgressActive = false;
+
+  function syncModePickerProgress(show) {
+    const bar = document.querySelector(".mode-picker-progress");
+    const modal = $("modePickerModal");
+    if (!bar) return;
+    const modalOpen = Boolean(modal && !modal.classList.contains("hidden"));
+    bar.classList.toggle("hidden", !(modalOpen && show));
+  }
+
   function setProgress(percent, message) {
     const pct = Math.max(0, Math.min(100, Math.round(percent || 0)));
     $("progressFill").style.width = `${pct}%`;
     $("progressPct").textContent = `${pct}%`;
     $("progressText").textContent = message || "";
+    const pFill = $("pickerProgressFill");
+    const pPct = $("pickerProgressPct");
+    const pText = $("pickerProgressText");
+    if (pFill) pFill.style.width = `${pct}%`;
+    if (pPct) pPct.textContent = `${pct}%`;
+    if (pText) pText.textContent = message || "";
+    const modal = $("modePickerModal");
+    const modalOpen = Boolean(modal && !modal.classList.contains("hidden"));
+    if (modalOpen && (state.busy || pickerProgressActive)) {
+      syncModePickerProgress(true);
+    } else if (!modalOpen) {
+      pickerProgressActive = false;
+      syncModePickerProgress(false);
+    }
   }
 
   function setBusy(busy) {
@@ -122,6 +146,21 @@ window.Studio = (() => {
     if (gDl) gDl.disabled = busy || Boolean(state.gacha.lastAssetCheck && state.gacha.lastAssetCheck.readyToPlay);
     const sExp = $("btnStoryExportMp4");
     if (sExp) sExp.disabled = busy || !state.story.currentEpisode;
+    const pBulk = $("btnPickerBulkDownload");
+    if (pBulk) pBulk.disabled = busy;
+    const pStop = $("btnPickerStop");
+    if (pStop) pStop.disabled = !busy;
+    const modal = $("modePickerModal");
+    const modalOpen = Boolean(modal && !modal.classList.contains("hidden"));
+    if (busy && modalOpen) {
+      pickerProgressActive = true;
+      syncModePickerProgress(true);
+    } else if (!modalOpen) {
+      pickerProgressActive = false;
+      syncModePickerProgress(false);
+    } else if (pickerProgressActive) {
+      syncModePickerProgress(true);
+    }
   }
 
   window.__onProgress = (payload) => {

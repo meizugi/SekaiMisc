@@ -272,10 +272,12 @@ public partial class MvViewer
         }
     }
 
-    private static void CloneRendererMaterials(GameObject rootObj, HashSet<Material> alreadyCloned = null)
+    private static void CloneRendererMaterials(GameObject rootObj, HashSet<Material> alreadyCloned = null, List<Material> tracker = null)
     {
+        if (rootObj == null) return;
         foreach (var r in rootObj.GetComponentsInChildren<Renderer>(true))
         {
+            if (r == null) continue;
             var mats = r.sharedMaterials;
             if (mats == null || mats.Length == 0) continue;
             bool changed = false;
@@ -288,6 +290,7 @@ public partial class MvViewer
                     var inst = Instantiate(m);
                     cloned[i] = inst;
                     alreadyCloned?.Add(inst);
+                    tracker?.Add(inst);
                     changed = true;
                 }
                 else
@@ -385,7 +388,23 @@ public partial class MvViewer
         CloneRendererMaterials(bodyGo, clonedSet);
 
         var cm = bodyGo.AddComponent<CharacterModel>();
-        ModelUtility.CreateCharacterGameObject(cm, bodyGo, faceGo, partsGroup, accessoryPart, heightMeters, combineMesh: false);
+        GameObject tempHolder = null;
+        try
+        {
+            if (partsGroup.Accessory != null && partsGroup.Accessory.Prefab != null)
+            {
+                tempHolder = new GameObject("TempHeadHolder");
+                tempHolder.SetActive(false);
+                GameObject tempHead = Instantiate(partsGroup.Accessory.Prefab, tempHolder.transform);
+                CloneRendererMaterials(tempHead, clonedSet);
+                partsGroup.Accessory.Prefab = tempHead;
+            }
+            ModelUtility.CreateCharacterGameObject(cm, bodyGo, faceGo, partsGroup, accessoryPart, heightMeters, combineMesh: false);
+        }
+        finally
+        {
+            if (tempHolder != null) Destroy(tempHolder);
+        }
         CloneRendererMaterials(bodyGo, clonedSet);
 
         var anim = bodyGo.GetComponent<Animator>();

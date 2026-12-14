@@ -60,6 +60,7 @@ class CostumeViewerController:
         self._last_parent_origin: tuple[int, int] | None = None
         self._sync_stop = threading.Event()
         self._sync_thread: threading.Thread | None = None
+        self._dl_cancel = threading.Event()
         self._core_ready = False
         self._last_char_label = "miku"
 
@@ -193,6 +194,7 @@ class CostumeViewerController:
         """Download/retarget missing costume bundles and live-swap inside the running Unity CostumeViewer."""
         ensure_dirs()
         with self._lock:
+            self._dl_cancel.clear()
             cid = int(req.get("characterId") or 21)
             ch = self._catalog.characters.get(cid, {})
             req = {
@@ -207,13 +209,18 @@ class CostumeViewerController:
             if missing:
                 if on_progress:
                     on_progress({"stage": "costume", "percent": 20, "message": f"Downloading {len(missing)} costume bundle(s)..."})
-                dl = download_bundles(missing, workers=12)
+                dl = download_bundles(missing, workers=12, cancel_event=self._dl_cancel)
+                if dl.get("cancelled"):
+                    return {"ok": False, "cancelled": True, "error": "Download cancelled by user."}
                 if not dl.get("ok"):
                     return dl
+            if self._dl_cancel.is_set():
+                return {"ok": False, "cancelled": True, "error": "Download cancelled by user."}
 
             if on_progress:
                 on_progress({"stage": "costume", "percent": 65, "message": "Preparing 3D costume textures..."})
-            retarget_list = all_rels if not self._core_ready else char_rels
+            need_core = (not self._core_ready) or any(not (WIN64_BUNDLES_DIR / r).is_file() for r in core_rels)
+            retarget_list = all_rels if need_core else char_rels
             ensure_win64_bundles(retarget_list, workers=8)
             self._core_ready = True
 
@@ -387,12 +394,14 @@ class CostumeViewerController:
             self._last_parent_origin = origin
 
     def _start_sync_watcher_unlocked(self) -> None:
-        if self._sync_thread is not None and self._sync_thread.is_alive():
+        if self._sync_thread is not None and self._sync_thread.is_alive() and not self._sync_stop.is_set():
             return
+        ev = threading.Event()
+        self._sync_stop = ev
         self._sync_thread = start_dock_sync_thread(
             name="costume-dock-sync",
             lock=self._lock,
-            stop_event=self._sync_stop,
+            stop_event=ev,
             is_running=self.is_running,
             get_window_ref=lambda: self._window_ref,
             is_docked=lambda: self._docked,
@@ -403,6 +412,7 @@ class CostumeViewerController:
 
     def _terminate_unlocked(self) -> None:
         self._sync_stop.set()
+        self._sync_thread = None
         if self._proc is not None and self._proc.poll() is None:
             try:
                 self._http_call("/quit", {}, timeout=1.0)
@@ -420,7 +430,9 @@ class CostumeViewerController:
         self._ipc_token = ""
         self._unity_hwnd = 0
         self._applied_docked = None
+        self._core_ready = False
 
     def stop(self) -> None:
+        self._dl_cancel.set()
         with self._lock:
             self._terminate_unlocked()

@@ -155,8 +155,8 @@
     setProgress(15, `Loading MV ${mvId} metadata...`);
     try {
       const res = await apiCall("get_mv_details", mvId);
-      if (!res.ok) {
-        setProgress(0, `Error: ${res.error}`);
+      if (!res || !res.ok) {
+        setProgress(0, `Error: ${(res && res.error) || "unknown error"}`);
         return;
       }
       state.currentMv = res;
@@ -210,6 +210,8 @@
       showMvStage();
       await S.refreshAssetCheck();
       setProgress(100, `Loaded ${res.title} (${res.mvData.slotCount} positions).`);
+    } catch (err) {
+      setProgress(0, `Error: ${err && err.message ? err.message : String(err)}`);
     } finally {
       setBusy(false);
     }

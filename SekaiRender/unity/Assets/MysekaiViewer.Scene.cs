@@ -202,10 +202,10 @@ public partial class MysekaiViewer
     // =========================================================================
     private void RebindChibiMaterials(GameObject root)
     {
-        RebindChibiMaterials(root, _eyeMats, _mouthMats);
+        RebindChibiMaterials(root, _eyeMats, _mouthMats, _chibiClonedMaterials);
     }
 
-    private void RebindChibiMaterials(GameObject root, List<Material> eyeMats, List<Material> mouthMats)
+    private void RebindChibiMaterials(GameObject root, List<Material> eyeMats, List<Material> mouthMats, List<Material> materialTracker = null)
     {
         // All chibi materials (body/face, eye, mouth) share the exact same shader in-game so facial seams never show
         Shader toonSh = Resources.Load<Shader>("SekaiMysekaiToon") ?? FindDesktopShader("Sekai/Desktop/MysekaiToon", "Universal Render Pipeline/Unlit", "Unlit/Texture");
@@ -251,6 +251,7 @@ public partial class MysekaiViewer
                     if (fresh.HasProperty("_Cull")) fresh.SetFloat("_Cull", 2f); // Back-face culling
                     fresh.renderQueue = (int)RenderQueue.Geometry;
                     seen[orig] = fresh;
+                    materialTracker?.Add(fresh);
 
                     if (mn.Contains("_eye"))
                         eyeMats?.Add(fresh);
@@ -427,6 +428,7 @@ public partial class MysekaiViewer
                         fresh.renderQueue = (int)RenderQueue.Geometry;
                     }
                     seen[orig] = fresh;
+                    _fixtureClonedMaterials.Add(fresh);
                 }
                 mats[i] = fresh;
                 changed = true;

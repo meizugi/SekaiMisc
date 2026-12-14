@@ -127,9 +127,9 @@ public partial class MvViewer
     {
         if (_renderFinished || _renderedFrames >= _totalRenderFrames) return;
 
-        CaptureCurrentRenderFrame(_pendingRenderTime);
+        bool captured = CaptureCurrentRenderFrame(_pendingRenderTime);
 
-        if (_renderedFrames >= _totalRenderFrames || (_recorder != null && _recorder.HasError))
+        if (!captured || _renderedFrames >= _totalRenderFrames || (_recorder != null && _recorder.HasError))
         {
             FinishRender();
         }

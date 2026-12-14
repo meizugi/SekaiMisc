@@ -226,6 +226,19 @@ public partial class MysekaiViewer : MonoBehaviour
     private readonly List<Material> _eyeMats = new List<Material>();
     private readonly List<Material> _mouthMats = new List<Material>();
     private readonly List<string> _chibiBundleKeys = new List<string>();
+    private readonly List<Material> _chibiClonedMaterials = new List<Material>();
+    private readonly List<Material> _fixtureClonedMaterials = new List<Material>();
+
+    private static void DestroyTrackedMaterials(List<Material> list)
+    {
+        if (list == null) return;
+        for (int i = 0; i < list.Count; i++)
+        {
+            if (list[i] != null)
+                Destroy(list[i]);
+        }
+        list.Clear();
+    }
 
     // Facial & blink state
     private EyePreset _activeEye = new EyePreset { openIdx = 1, closeIdx = 5, blinkEnabled = true };
@@ -418,6 +431,7 @@ public partial class MysekaiViewer : MonoBehaviour
         ClearActiveFixture(returnToIdle: false);
         DestroyMotionGraph();
         if (_chibiRoot != null) Destroy(_chibiRoot);
+        DestroyTrackedMaterials(_chibiClonedMaterials);
         if (_floorMat != null) Destroy(_floorMat);
         if (_roomFloorMat != null) Destroy(_roomFloorMat);
         foreach (var c in _seAudioClips.Values)
@@ -575,6 +589,7 @@ public partial class MysekaiViewer : MonoBehaviour
         }
         _eyeMats.Clear();
         _mouthMats.Clear();
+        DestroyTrackedMaterials(_chibiClonedMaterials);
 
         // Unload previous character-only bundles to keep RAM tiny
         foreach (string key in _chibiBundleKeys)

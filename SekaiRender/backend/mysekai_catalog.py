@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import warnings
 from typing import Any
 
@@ -334,6 +335,7 @@ class MysekaiCatalog:
     """Indexes all 31 MySEKAI SD chibi models, signature/solo/emote animations, and interactive furniture."""
 
     def __init__(self, abcache: AbcacheIndex, mv_catalog: Any) -> None:
+        self._lock = threading.RLock()
         self._ab = abcache
         self._mv = mv_catalog
         self._loaded = False
@@ -347,17 +349,22 @@ class MysekaiCatalog:
         self._motion_bundles_scanned = False
 
     def reset(self) -> None:
-        self._loaded = False
-        self._chibis.clear()
-        self._chibis_by_unit.clear()
-        self._fixtures_by_id.clear()
-        self._all_furniture_actions.clear()
-        self._official_furniture_by_unit.clear()
-        self._solo_lua_by_unit.clear()
-        self._common_emotes.clear()
-        self._motion_bundles_scanned = False
+        with self._lock:
+            self._loaded = False
+            self._chibis.clear()
+            self._chibis_by_unit.clear()
+            self._fixtures_by_id.clear()
+            self._all_furniture_actions.clear()
+            self._official_furniture_by_unit.clear()
+            self._solo_lua_by_unit.clear()
+            self._common_emotes.clear()
+            self._motion_bundles_scanned = False
 
     def ensure_loaded(self, force: bool = False) -> None:
+        with self._lock:
+            self._ensure_loaded_unlocked(force=force)
+
+    def _ensure_loaded_unlocked(self, force: bool = False) -> None:
         if self._loaded and not force:
             return
         ensure_mysekai_master_db(force=force)
@@ -643,15 +650,20 @@ class MysekaiCatalog:
             pass
 
     def get_catalog_summary(self) -> dict[str, Any]:
-        self.ensure_loaded()
-        return {
-            "ok": True,
-            "chibis": self._chibis,
-            "totalFurnitureInteractions": len(self._all_furniture_actions),
-        }
+        with self._lock:
+            self._ensure_loaded_unlocked()
+            return {
+                "ok": True,
+                "chibis": list(self._chibis),
+                "totalFurnitureInteractions": len(self._all_furniture_actions),
+            }
 
     def get_chibi_interactions(self, unit_id: int, show_all_furniture: bool = False) -> dict[str, Any]:
-        self.ensure_loaded()
+        with self._lock:
+            return self._get_chibi_interactions_unlocked(unit_id, show_all_furniture=show_all_furniture)
+
+    def _get_chibi_interactions_unlocked(self, unit_id: int, show_all_furniture: bool = False) -> dict[str, Any]:
+        self._ensure_loaded_unlocked()
         self._ensure_motion_metadata_scanned()
         # Re-scan character_motion if it was downloaded after initial open
         if not self._common_emotes and (BUNDLES_DIR / "mysekai/character_motion").is_file():

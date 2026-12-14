@@ -20,11 +20,15 @@
           pill.classList.add("hidden");
           pill.disabled = false;
         }
-        state.story.meta = null;
-        state.story.loadedOnce = false;
-        state.vl.loadedOnce = false;
+        S.resetStoryCatalogState?.(false);
+        S.resetVlState?.(false);
+        S.refreshCostumeViewerCatalog?.(false);
+        S.resetMysekaiState?.();
         await S.boot?.();
       }
+    } catch (err) {
+      setProgress(0, `Refresh error: ${err && err.message ? err.message : String(err)}`);
+      if (pill) pill.disabled = false;
     } finally {
       setBusy(false);
     }

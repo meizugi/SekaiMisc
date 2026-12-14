@@ -289,8 +289,13 @@ public partial class CostumeViewer
                         catch (Exception ex) { err = ex.Message; }
                         finally { done.Set(); }
                     });
-                    done.Wait(TimeSpan.FromSeconds(15));
-                    if (err != null)
+                    bool completed = done.Wait(TimeSpan.FromSeconds(15));
+                    if (!completed)
+                    {
+                        status = 504;
+                        respJson = "{\"ok\":false,\"error\":\"Unity main thread timed out\"}";
+                    }
+                    else if (err != null)
                     {
                         status = 500;
                         respJson = $"{{\"ok\":false,\"error\":\"{EscapeJson(err)}\"}}";
@@ -340,8 +345,13 @@ public partial class CostumeViewer
                         catch (Exception ex) { err = ex.Message; }
                         finally { done.Set(); }
                     });
-                    done.Wait(TimeSpan.FromSeconds(10));
-                    if (err != null)
+                    bool completed = done.Wait(TimeSpan.FromSeconds(10));
+                    if (!completed)
+                    {
+                        status = 504;
+                        respJson = "{\"ok\":false,\"error\":\"Unity main thread timed out\"}";
+                    }
+                    else if (err != null)
                     {
                         status = 500;
                         respJson = $"{{\"ok\":false,\"error\":\"{EscapeJson(err)}\"}}";

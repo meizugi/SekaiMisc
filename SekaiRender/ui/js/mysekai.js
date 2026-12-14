@@ -32,6 +32,7 @@
     autoRotate: false,
     docked: true,
     loadingGen: 0,
+    actionGen: 0,
     thumbTimer: 0,
     thumbFlushing: false,
     thumbRetries: new Map(), // iconKey -> retry count
@@ -359,11 +360,18 @@
     });
   }
 
-  async function refreshInteractionsList() {
-    const res = await apiCall("get_mysekai_interactions", ms.unitId, ms.showAllFurniture);
-    if (res && res.ok) {
-      ms.interactions = res;
-      renderInteractionsPane();
+  async function refreshInteractionsList(expectedLoadGen = ms.loadingGen) {
+    const reqUnitId = ms.unitId;
+    const reqShowAll = ms.showAllFurniture;
+    try {
+      const res = await apiCall("get_mysekai_interactions", reqUnitId, reqShowAll);
+      if (expectedLoadGen !== ms.loadingGen || reqUnitId !== ms.unitId) return;
+      if (res && res.ok) {
+        ms.interactions = res;
+        renderInteractionsPane();
+      }
+    } catch {
+      // ignore transient fetch errors
     }
   }
 
@@ -539,29 +547,42 @@
     updateActiveStatusPill("Loading chibi...", false);
 
     const gen = ++ms.loadingGen;
+    ++ms.actionGen;
     const statusEl = $("msViewportStatus");
     if (statusEl) statusEl.textContent = "Loading MySEKAI chibi & motions...";
 
     // Fetch interaction list immediately so furniture icons start showing right away
-    refreshInteractionsList().catch(() => {});
+    refreshInteractionsList(gen).catch(() => {});
 
-    const res = await apiCall("mysekai_load_chibi", {
-      unitId: ms.unitId,
-      backdrop: ms.backdrop,
-      cameraPreset: ms.cameraPreset,
-      autoRotate: ms.autoRotate,
-    });
+    let res;
+    try {
+      res = await apiCall("mysekai_load_chibi", {
+        unitId: ms.unitId,
+        backdrop: ms.backdrop,
+        cameraPreset: ms.cameraPreset,
+        autoRotate: ms.autoRotate,
+      });
+    } catch (err) {
+      if (gen !== ms.loadingGen) return;
+      const msg = err && err.message ? err.message : String(err);
+      setProgress(0, `MySEKAI error: ${msg}`);
+      updateActiveStatusPill("Idle", false);
+      if (statusEl) statusEl.textContent = msg;
+      return;
+    }
     if (gen !== ms.loadingGen) return;
 
     if (!res || !res.ok) {
       const err = (res && res.error) || "Failed to load MySEKAI chibi";
       setProgress(0, `MySEKAI error: ${err}`);
+      updateActiveStatusPill("Idle", false);
       if (statusEl) statusEl.textContent = err;
       return;
     }
 
     // Re-fetch interactions once character_motion bundle has finished downloading so all common emotes populate!
-    await refreshInteractionsList();
+    await refreshInteractionsList(gen);
+    if (gen !== ms.loadingGen) return;
     const ch = ms.chibiByUnit[ms.unitId];
     ms.activeActionId = ch ? `basic_idle_${ch.idleMotion}` : "";
     updateActiveStatusPill("Idle", false);
@@ -571,6 +592,8 @@
   }
 
   async function playChibiMotion(item) {
+    const myActGen = ++ms.actionGen;
+    const myLoadGen = ms.loadingGen;
     ms.activeActionId = item.id;
     ms.activeFixtureLabel = "";
     ms.activeFixtureItem = null;
@@ -579,18 +602,26 @@
     highlightActiveCard();
     updateActiveStatusPill(item.label, false);
 
-    const res = await apiCall("mysekai_play_motion", {
-      clipBase: item.clipBase,
-      eyePreset: item.eyePreset || "normal",
-      mouthPreset: item.mouthPreset || "normal01",
-      loop: item.loop !== false,
-    });
-    if (res && !res.ok) {
-      setProgress(0, `Motion error: ${res.error}`);
+    try {
+      const res = await apiCall("mysekai_play_motion", {
+        clipBase: item.clipBase,
+        eyePreset: item.eyePreset || "normal",
+        mouthPreset: item.mouthPreset || "normal01",
+        loop: item.loop !== false,
+      });
+      if (myActGen !== ms.actionGen || myLoadGen !== ms.loadingGen) return;
+      if (res && !res.ok) {
+        setProgress(0, `Motion error: ${res.error}`);
+      }
+    } catch (err) {
+      if (myActGen !== ms.actionGen || myLoadGen !== ms.loadingGen) return;
+      setProgress(0, `Motion error: ${err && err.message ? err.message : String(err)}`);
     }
   }
 
   async function playFurnitureInteraction(item, keepPartners = false) {
+    const myActGen = ++ms.actionGen;
+    const myLoadGen = ms.loadingGen;
     const prevAsset = ms.activeFixtureItem ? ms.activeFixtureItem.fixtureAsset : "";
     ms.activeActionId = item.id;
     ms.activeFixtureLabel = item.label || item.fixtureName;
@@ -617,24 +648,32 @@
     const castLabel = companionUnitIds.length > 0 ? ` (${1 + companionUnitIds.length}P)` : "";
     updateActiveStatusPill(`Spawning: ${ms.activeFixtureLabel}${castLabel}...`, true);
 
-    const res = await apiCall("mysekai_play_fixture", {
-      fixtureName: item.fixtureName,
-      fixtureBundle: item.fixtureBundle,
-      timelineBundle: item.timelineBundle,
-      timelineName: item.timelineName || "",
-      companionUnitIds,
-      surface: item.hasSurfaceVariants ? ms.fixtureSurface : "ground",
-      loop: false,
-    });
-    if (!res || !res.ok) {
-      setProgress(0, `Furniture error: ${(res && res.error) || "failed to spawn fixture"}`);
+    try {
+      const res = await apiCall("mysekai_play_fixture", {
+        fixtureName: item.fixtureName,
+        fixtureBundle: item.fixtureBundle,
+        timelineBundle: item.timelineBundle,
+        timelineName: item.timelineName || "",
+        companionUnitIds,
+        surface: item.hasSurfaceVariants ? ms.fixtureSurface : "ground",
+        loop: false,
+      });
+      if (myActGen !== ms.actionGen || myLoadGen !== ms.loadingGen) return;
+      if (!res || !res.ok) {
+        setProgress(0, `Furniture error: ${(res && res.error) || "failed to spawn fixture"}`);
+        updateActiveStatusPill("Idle", false);
+        return;
+      }
+      updateActiveStatusPill(`Furniture: ${ms.activeFixtureLabel}${castLabel}`, true);
+    } catch (err) {
+      if (myActGen !== ms.actionGen || myLoadGen !== ms.loadingGen) return;
+      setProgress(0, `Furniture error: ${err && err.message ? err.message : String(err)}`);
       updateActiveStatusPill("Idle", false);
-      return;
     }
-    updateActiveStatusPill(`Furniture: ${ms.activeFixtureLabel}${castLabel}`, true);
   }
 
   async function clearActiveFurniture() {
+    ++ms.actionGen;
     const ch = ms.chibiByUnit[ms.unitId];
     if (!ch) return;
     await playChibiMotion({
@@ -649,15 +688,20 @@
 
   async function enterMysekaiMode() {
     if (!ms.initialized) {
-      const res = await apiCall("get_mysekai_catalog");
-      if (res && res.ok && Array.isArray(res.chibis) && res.chibis.length > 0) {
-        ms.chibis = res.chibis;
-        ms.chibiByUnit = {};
-        for (const ch of ms.chibis) ms.chibiByUnit[ch.unitId] = ch;
-        ms.initialized = true;
-        renderChibiStrip();
-      } else {
-        setProgress(0, `Could not load MySEKAI catalog: ${(res && res.error) || "unknown error"}`);
+      try {
+        const res = await apiCall("get_mysekai_catalog");
+        if (res && res.ok && Array.isArray(res.chibis) && res.chibis.length > 0) {
+          ms.chibis = res.chibis;
+          ms.chibiByUnit = {};
+          for (const ch of ms.chibis) ms.chibiByUnit[ch.unitId] = ch;
+          ms.initialized = true;
+          renderChibiStrip();
+        } else {
+          setProgress(0, `Could not load MySEKAI catalog: ${(res && res.error) || "unknown error"}`);
+          return;
+        }
+      } catch (err) {
+        setProgress(0, `Could not load MySEKAI catalog: ${err && err.message ? err.message : String(err)}`);
         return;
       }
     }
@@ -713,12 +757,16 @@
     // Snap PNG (with Transparent BG option), Pop Out / Dock Left, and Open Folder
     $("btnMsSnapshot")?.addEventListener("click", async () => {
       const transparent = Boolean($("msSnapTransparent")?.checked);
-      const res = await apiCall("mysekai_snapshot", transparent);
-      if (res && res.ok) {
-        setProgress(100, `Saved PNG -> output/${res.filename}`);
-        S.refreshRenders?.(true);
-      } else {
-        setProgress(0, `Snapshot failed: ${(res && res.error) || "unknown"}`);
+      try {
+        const res = await apiCall("mysekai_snapshot", transparent);
+        if (res && res.ok) {
+          setProgress(100, `Saved PNG -> output/${res.filename}`);
+          S.refreshRenders?.(true);
+        } else {
+          setProgress(0, `Snapshot failed: ${(res && res.error) || "unknown"}`);
+        }
+      } catch (err) {
+        setProgress(0, `Snapshot error: ${err && err.message ? err.message : String(err)}`);
       }
     });
 
@@ -808,4 +856,21 @@
   S.enterMysekaiMode = enterMysekaiMode;
   S.leaveMysekaiMode = leaveMysekaiMode;
   S.reloadMysekaiChibi = () => selectChibi(ms.unitId || 1);
+  S.onCacheClearedMysekai = async () => {
+    ms.interactions = null;
+    ms.activeActionId = "";
+    ms.activeFixtureLabel = "";
+    ms.activeFixtureItem = null;
+    ms.partnerUnits = [];
+    renderPartnerBar();
+    updateActiveStatusPill("Idle", false);
+    if ($("msViewportStatus")) {
+      $("msViewportStatus").textContent = "3D Viewport stopped (cache cleared) — select a chibi or click Reload Chibi 3D.";
+    }
+    if (state.appMode === "mysekai") await enterMysekaiMode();
+  };
+  S.resetMysekaiState = () => {
+    ms.initialized = false;
+    ms.interactions = null;
+  };
 })();

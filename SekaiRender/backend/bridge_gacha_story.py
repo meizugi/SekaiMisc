@@ -91,7 +91,7 @@ class BridgeGachaStoryMixin:
 
     def download_gacha_assets(self) -> dict[str, Any]:
         with self._lock:
-            if self._busy:
+            if self._busy or self._viewer_loads_in_flight > 0:
                 return {"ok": False, "error": "Another operation is already running."}
             self._busy = True
             self._cancel_event.clear()
@@ -108,7 +108,7 @@ class BridgeGachaStoryMixin:
 
     def launch_gacha_live(self, payload: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
-            if self._busy:
+            if self._busy or self._viewer_loads_in_flight > 0:
                 return {"ok": False, "error": "Another operation is already running."}
             self._busy = True
             self._cancel_event.clear()
@@ -141,7 +141,7 @@ class BridgeGachaStoryMixin:
 
     def export_gacha_mp4(self, payload: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
-            if self._busy:
+            if self._busy or self._viewer_loads_in_flight > 0:
                 return {"ok": False, "error": "Another operation is already running."}
             self._busy = True
             self._cancel_event.clear()
@@ -285,7 +285,7 @@ class BridgeGachaStoryMixin:
 
     def launch_story_live(self, payload: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
-            if self._busy:
+            if self._busy or self._viewer_loads_in_flight > 0:
                 return {"ok": False, "error": "Another operation is already running."}
             self._busy = True
             self._cancel_event.clear()
@@ -309,7 +309,7 @@ class BridgeGachaStoryMixin:
 
     def export_story_mp4(self, payload: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
-            if self._busy:
+            if self._busy or self._viewer_loads_in_flight > 0:
                 return {"ok": False, "error": "Another operation is already running."}
             self._busy = True
             self._cancel_event.clear()

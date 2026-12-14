@@ -640,6 +640,7 @@ public partial class MysekaiViewer
                             m.color = sr.color;
                             sr.sharedMaterial = m;
                             sr.sortingOrder = 50;
+                            _fixtureClonedMaterials.Add(m);
                         }
                     }
                     cues[i] = cue;

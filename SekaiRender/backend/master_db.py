@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import os
+import threading
 import urllib.request
 from pathlib import Path
 from typing import Any
 
 from .abcache_index import AbcacheIndex
-from .config import MASTER_DB_BASE_URL, MASTER_DIR
+from .config import APP_VERSION, MASTER_DB_BASE_URL, MASTER_DIR
 from .costume_catalog import CostumeCatalog
 from .mv_catalog import MvCatalog
 
@@ -56,51 +58,73 @@ MYSEKAI_MASTER_FILES = [
 ]
 
 
-def download_master_file(fn: str) -> Path:
+def download_master_file(fn: str, timeout: float = 30.0, cancel_event: Any = None) -> Path:
     """Atomically download and JSON-validate a single master DB file."""
+    if cancel_event is not None and cancel_event.is_set():
+        raise InterruptedError("Cancelled")
     MASTER_DIR.mkdir(parents=True, exist_ok=True)
     dst = MASTER_DIR / fn
-    tmp = MASTER_DIR / f"{fn}.tmp"
-    urllib.request.urlretrieve(MASTER_DB_BASE_URL + fn, tmp)
-    # Validate complete JSON before replacing the live file
-    json.loads(tmp.read_text(encoding="utf-8"))
-    tmp.replace(dst)
-    return dst
+    tmp = MASTER_DIR / f"{fn}.tmp.{os.getpid()}.{threading.get_ident()}"
+    moved = False
+    try:
+        req = urllib.request.Request(
+            MASTER_DB_BASE_URL + fn,
+            headers={"User-Agent": f"SekaiRender/{APP_VERSION}"},
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp, open(tmp, "wb") as f:
+            while True:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise InterruptedError("Cancelled")
+                chunk = resp.read(256 * 1024)
+                if not chunk:
+                    break
+                f.write(chunk)
+        # Validate complete JSON before replacing the live file
+        json.loads(tmp.read_text(encoding="utf-8"))
+        tmp.replace(dst)
+        moved = True
+        return dst
+    finally:
+        if not moved:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
-def ensure_master_db(force: bool = False) -> None:
+def ensure_master_db(force: bool = False, cancel_event: Any = None) -> None:
     MASTER_DIR.mkdir(parents=True, exist_ok=True)
     for fn in MASTER_FILES:
         dst = MASTER_DIR / fn
         if force or not dst.is_file() or dst.stat().st_size == 0:
-            download_master_file(fn)
+            download_master_file(fn, cancel_event=cancel_event)
 
 
-def ensure_story_master_db(force: bool = False) -> None:
+def ensure_story_master_db(force: bool = False, cancel_event: Any = None) -> None:
     """Ensure all Story Reader JP master JSON tables exist locally and are valid JSON."""
     MASTER_DIR.mkdir(parents=True, exist_ok=True)
     for fn in STORY_MASTER_FILES:
         dst = MASTER_DIR / fn
         if force or not dst.is_file() or dst.stat().st_size == 0:
-            download_master_file(fn)
+            download_master_file(fn, cancel_event=cancel_event)
 
 
-def ensure_vl_master_db(force: bool = False) -> None:
+def ensure_vl_master_db(force: bool = False, cancel_event: Any = None) -> None:
     """Ensure all Virtual Live / Connect Live JP master JSON tables exist locally and are valid JSON."""
     MASTER_DIR.mkdir(parents=True, exist_ok=True)
     for fn in VL_MASTER_FILES:
         dst = MASTER_DIR / fn
         if force or not dst.is_file() or dst.stat().st_size == 0:
-            download_master_file(fn)
+            download_master_file(fn, cancel_event=cancel_event)
 
 
-def ensure_mysekai_master_db(force: bool = False) -> None:
+def ensure_mysekai_master_db(force: bool = False, cancel_event: Any = None) -> None:
     """Ensure all MySEKAI Chibi & Furniture JP master JSON tables exist locally and are valid JSON."""
     MASTER_DIR.mkdir(parents=True, exist_ok=True)
     for fn in MYSEKAI_MASTER_FILES:
         dst = MASTER_DIR / fn
         if force or not dst.is_file() or dst.stat().st_size == 0:
-            download_master_file(fn)
+            download_master_file(fn, cancel_event=cancel_event)
 
 
 def check_catalog_update(timeout: float = 6.0) -> dict[str, Any]:
