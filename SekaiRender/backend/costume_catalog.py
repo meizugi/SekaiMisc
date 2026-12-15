@@ -11,7 +11,7 @@ from .abcache_index import AbcacheIndex, scan_local_bundles
 from .config import DATA_DIR, MASTER_DIR, UNIT_LABELS
 
 COSTUME_CACHE_PATH = DATA_DIR / "costumes_index.msgpack"
-COSTUME_CACHE_VERSION = 10
+COSTUME_CACHE_VERSION = 11
 
 
 class CostumeCatalog:
@@ -132,6 +132,9 @@ class CostumeCatalog:
             name = c.get("name") or ab
             thumb = c.get("assetbundleName") or ""
             group_id = int(c.get("costume3dGroupId") or 0)
+            raw_pub = int(c.get("publishedAt") or 0)
+            pub_ms = 0 if raw_pub >= 4_000_000_000_000 else raw_pub
+            seq = int(c.get("seq") or 0)
 
             if pt == "body" and ab:
                 base_bundle = f"live_pv/model/characterv2/body/{ab}/{btype}"
@@ -166,6 +169,8 @@ class CostumeCatalog:
                         "bundle": base_bundle,
                         "colorBundle": color_bundle,
                         "size": sizes.get(base_bundle, 0) + (sizes.get(color_bundle, 0) if color_bundle else 0),
+                        "_pub": pub_ms,
+                        "_seq": seq,
                     }
 
             elif pt == "hair" and ab:
@@ -182,6 +187,8 @@ class CostumeCatalog:
                         "thumb": thumb,
                         "bundle": face_bundle,
                         "size": sizes.get(face_bundle, 0),
+                        "_pub": pub_ms,
+                        "_seq": seq,
                     }
                 if group_id:
                     hair_by_cid_group.setdefault((cid, group_id), norm_ab)
@@ -204,6 +211,8 @@ class CostumeCatalog:
                         "colorName": color_name,
                         "bundle": face_bundle,
                         "size": sizes.get(face_bundle, 0),
+                        "_pub": pub_ms,
+                        "_seq": seq,
                     })
                     continue
 
@@ -249,6 +258,8 @@ class CostumeCatalog:
                         "bundle": head_bundle,
                         "colorBundle": color_bundle,
                         "size": sizes.get(head_bundle, 0) + (sizes.get(color_bundle, 0) if color_bundle else 0),
+                        "_pub": pub_ms,
+                        "_seq": seq,
                     }
                     per_char[cid]["head"][key] = entry
                     head_only_by_key.setdefault((cid, name, color_id), entry)
@@ -308,6 +319,8 @@ class CostumeCatalog:
                         "combinedFaceBundle": h["bundle"],
                         "combinedFaceSize": h["size"],
                         "size": h["size"],
+                        "_pub": h["_pub"],
+                        "_seq": h["_seq"],
                     }
 
         # Normalize groupIds for hairstyles & accessories whose SEGA masterdata assigns a different
@@ -397,13 +410,23 @@ class CostumeCatalog:
                                 if gid in vs_gcu_unit and vs_gcu_unit[gid][0] == cid:
                                     it["name"] = f"{base_nm} ({vs_gcu_unit[gid][1]})"
 
+            def _release_key(x: dict[str, Any], default_first: bool) -> tuple:
+                return (
+                    0 if default_first else 1,
+                    int(x.get("_pub") or 0),
+                    int(x.get("_seq") or 0),
+                    int(x.get("id") or 0),
+                    x.get("assetName", ""),
+                    int(x.get("colorId") or 1),
+                )
+
             bodies = sorted(
                 per_char[cid]["body"].values(),
-                key=lambda x: (0 if not x["assetName"].startswith("99/") else 1, x["assetName"], x["colorId"]),
+                key=lambda x: _release_key(x, "デフォルト" in str(x.get("name") or "") or x["assetName"].endswith("/0001")),
             )
             hairs = sorted(
                 per_char[cid]["hair"].values(),
-                key=lambda x: (0 if x["assetName"].endswith("/0001") else 1, x["assetName"]),
+                key=lambda x: _release_key(x, x["assetName"].endswith("/0001")),
             )
             heads = [
                 {
@@ -419,7 +442,14 @@ class CostumeCatalog:
                     "colorBundle": "",
                     "size": 0,
                 }
-            ] + sorted(per_char[cid]["head"].values(), key=lambda x: (x["assetName"], x["colorId"]))
+            ] + sorted(
+                per_char[cid]["head"].values(),
+                key=lambda x: _release_key(x, "デフォルト" in str(x.get("name") or "")),
+            )
+            for grp in (bodies, hairs, heads):
+                for item in grp:
+                    item.pop("_pub", None)
+                    item.pop("_seq", None)
             self._by_char[cid] = {"body": bodies, "hair": hairs, "head": heads}
 
     def _build_name_lookup(self) -> None:
