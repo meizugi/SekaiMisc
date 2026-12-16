@@ -19,6 +19,7 @@ import warnings
 from typing import Callable
 
 import UnityPy
+from PIL import Image
 from UnityPy.enums import BuildTarget, TextureFormat
 
 from .config import BUNDLES_DIR, DATA_DIR, UNITY_FALLBACK_VERSION
@@ -32,7 +33,7 @@ _IS_LINUX = sys.platform.startswith("linux")
 _TARGET_PLATFORM = BuildTarget.StandaloneLinux64 if _IS_LINUX else BuildTarget.StandaloneWindows64
 WIN64_BUNDLES_DIR = DATA_DIR / ("bundles_linux64" if _IS_LINUX else "bundles_win64")
 RETARGET_STATE_PATH = WIN64_BUNDLES_DIR / ".retarget_state.json"
-RETARGET_VERSION = 3
+RETARGET_VERSION = 4
 
 _MOBILE_TEX_TAGS = ("ASTC", "ETC", "EAC", "PVRTC")
 _POSTPROCESS_SHADOW_PREFIXES = (
@@ -65,6 +66,53 @@ def _is_mobile_tex_format(fmt_val: int) -> bool:
     except ValueError:
         return False
     return any(tag in name for tag in _MOBILE_TEX_TAGS)
+
+
+def _set_rgba32_straight_mips(tex, img: Image.Image, mipmap_count: int) -> None:
+    """Write RGBA32 pixels and straight-alpha mipmaps into a UnityPy Texture2D.
+
+    Pillow's RGBA resize premultiplies RGB by alpha, turning transparent white
+    pixels ([255,255,255,0] on Multiply-blended textures) into black ([0,0,0,0])
+    in mip levels 1+. Resizing RGB and A independently preserves straight-alpha RGB.
+    """
+    rgba = img if img.mode == "RGBA" else img.convert("RGBA")
+    width, height = rgba.size
+    flipped = rgba.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+
+    chunks = [flipped.tobytes("raw", "RGBA")]
+    actual_mips = 1
+
+    if mipmap_count > 1 and (width > 1 or height > 1):
+        rgb = flipped.convert("RGB")
+        alpha = flipped.getchannel("A")
+        w, h = width, height
+        for _ in range(mipmap_count - 1):
+            nw = max(1, w // 2)
+            nh = max(1, h // 2)
+            if nw == w and nh == h:
+                break
+            w, h = nw, nh
+            rgb = rgb.resize((w, h), Image.Resampling.BILINEAR)
+            alpha = alpha.resize((w, h), Image.Resampling.BILINEAR)
+            r, g, b = rgb.split()
+            chunks.append(Image.merge("RGBA", (r, g, b, alpha)).tobytes("raw", "RGBA"))
+            actual_mips += 1
+
+    img_data = b"".join(chunks)
+    tex.m_Width = width
+    tex.m_Height = height
+    if getattr(tex, "m_MipMap", None) is not None:
+        tex.m_MipMap = actual_mips > 1
+    if getattr(tex, "m_MipCount", None) is not None:
+        tex.m_MipCount = actual_mips
+    tex.image_data = img_data
+    tex.m_CompleteImageSize = len(img_data)
+    tex.m_TextureFormat = TextureFormat.RGBA32
+    stream_data = getattr(tex, "m_StreamData", None)
+    if stream_data is not None:
+        stream_data.path = ""
+        stream_data.offset = 0
+        stream_data.size = 0
 
 
 def _load_state() -> dict[str, int]:
@@ -132,7 +180,7 @@ def _retarget_one(rel: str) -> tuple[str, int, int]:
                         img = tex.image
                         if img is None:
                             raise RuntimeError(f"Failed to decode mobile Texture2D {getattr(tex, 'm_Name', '?')} (fmt={fmt_val}) in {norm_rel}")
-                        tex.set_image(img, target_format=TextureFormat.RGBA32, mipmap_count=max(1, orig_mips))
+                        _set_rgba32_straight_mips(tex, img, max(1, orig_mips))
                         tex.save()
                         transcoded += 1
                 elif is_shader_bundle and obj.type.name == "Shader":

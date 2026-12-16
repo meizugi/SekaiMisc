@@ -372,13 +372,23 @@ public partial class MvViewer
 
         if (!_paused)
         {
-            if (_audioSource != null && _audioSource.isPlaying)
+            double dt = Math.Min(0.1, Math.Max(0.0, (double)Time.unscaledDeltaTime));
+            _currentTime += dt;
+
+            if (_audioSource != null && _audioSource.isPlaying && _audioClip != null && _audioClip.frequency > 0)
             {
-                _currentTime = Math.Max(0.0, _audioSource.time - _audioOffsetSec);
-            }
-            else
-            {
-                _currentTime += Time.deltaTime;
+                double audioTime = ((double)_audioSource.timeSamples / _audioClip.frequency) - _audioOffsetSec;
+                double drift = audioTime - _currentTime;
+                if (Math.Abs(drift) > 0.12)
+                {
+                    _currentTime = Math.Max(0.0, audioTime);
+                }
+                else if (Math.Abs(drift) > 0.025)
+                {
+                    // Gentle monotonic PLL correction outside a single WASAPI DSP buffer block (~21ms).
+                    double corr = drift * Math.Min(1.0, dt * 4.0);
+                    _currentTime = Math.Max(0.0, _currentTime + Math.Max(corr, -dt * 0.25));
+                }
             }
 
             if (_currentTime >= _timelineDuration)

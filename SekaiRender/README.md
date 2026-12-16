@@ -1,4 +1,4 @@
-# SekaiRender (`v1.6.4`)
+# SekaiRender (`v1.6.5`)
 
 Standalone Windows desktop application (`SekaiRender.exe`) for **Project SEKAI: Colorful Stage! (JP)** 3D rendering, story playback, costume/chibi inspection, and free-roam Virtual Lives on Unity 2022.3 LTS (`OpenGLCore`).
 

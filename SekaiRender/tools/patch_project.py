@@ -917,9 +917,99 @@ def _patch_story_ui_and_stubs(scripts: Path, dry_run: bool) -> None:
                 "_liveEffectTimelineManager.OnRetry();",
                 "_liveEffectTimelineManager?.OnRetry();",
             ),
+            # Fix decompiler bug indexing [0] instead of [num4] and prevent playOnAwake/prewarm
+            # particles + ShaderProperty.OnUpdate from rendering/flickering outside their clip window.
+            (
+                "\t\t\t\tarray3[0].Play(withChildren: false);\n"
+                "\t\t\t\tparticleSystems[0].Stop(withChildren: false, global::UnityEngine.ParticleSystemStopBehavior.StopEmittingAndClear);",
+                "\t\t\t\tarray3[(nint)num4].Play(withChildren: false);\n"
+                "\t\t\t\tparticleSystems[(nint)num4].Stop(withChildren: false, global::UnityEngine.ParticleSystemStopBehavior.StopEmittingAndClear);",
+            ),
+            (
+                "\t\t\tgo.SetActive(value: true);\n"
+                "\t\t}",
+                "\t\t\tgo.SetActive(value: true);\n"
+                "\t\t\tfor (int _psInit = 0; _psInit < particleSystems.Length; _psInit++)\n"
+                "\t\t\t{\n"
+                "\t\t\t\tif (particleSystems[_psInit] != null)\n"
+                "\t\t\t\t{\n"
+                "\t\t\t\t\tparticleSystems[_psInit].Stop(withChildren: false, global::UnityEngine.ParticleSystemStopBehavior.StopEmittingAndClear);\n"
+                "\t\t\t\t\tparticleSystems[_psInit].randomSeed = 0u;\n"
+                "\t\t\t\t}\n"
+                "\t\t\t}\n"
+                "\t\t\tfor (int _rInit = 0; _rInit < renderers.Length; _rInit++)\n"
+                "\t\t\t{\n"
+                "\t\t\t\tif (renderers[_rInit] != null) renderers[_rInit].enabled = false;\n"
+                "\t\t\t}\n"
+                "\t\t\tgo.SetActive(value: false);\n"
+                "\t\t}",
+            ),
+            (
+                "\tprivate void PlayParticle(float time)\n"
+                "\t{\n"
+                "\t\tglobal::UnityEngine.Renderer[] array;",
+                "\tprivate void PlayParticle(float time)\n"
+                "\t{\n"
+                "\t\tif (go != null && !go.activeSelf) go.SetActive(value: true);\n"
+                "\t\tglobal::UnityEngine.Renderer[] array;",
+            ),
+            (
+                "\t\t\t\tarray3 = renderers;\n"
+                "\t\t\t\tnum4++;\n"
+                "\t\t\t}\n"
+                "\t\t\tbreak;\n"
+                "\t\t}",
+                "\t\t\t\tarray3 = renderers;\n"
+                "\t\t\t\tnum4++;\n"
+                "\t\t\t}\n"
+                "\t\t\tfor (int _psStop = 0; _psStop < particleSystems.Length; _psStop++)\n"
+                "\t\t\t{\n"
+                "\t\t\t\tif (particleSystems[_psStop] != null)\n"
+                "\t\t\t\t\tparticleSystems[_psStop].Stop(withChildren: false, global::UnityEngine.ParticleSystemStopBehavior.StopEmittingAndClear);\n"
+                "\t\t\t}\n"
+                "\t\t\tif (go != null && go.activeSelf) go.SetActive(value: false);\n"
+                "\t\t\tbreak;\n"
+                "\t\t}",
+            ),
         ],
         dry_run,
         "LiveEffectBehaviour.cs",
+    )
+
+    patch_file(
+        scripts / "Unity.RenderPipelines.Universal.Runtime" / "Sekai.Rendering.PostPrcessV2" / "SekaiPostProcessPass.cs",
+        [
+            # Initialize m_SMAAFormat / m_SMAAEdgeFormat before first AllocSMAAHandle(false).
+            (
+                "\t\t\tif (!flag)\n"
+                "\t\t\t{\n"
+                "\t\t\t\tisCreate = true;",
+                "\t\t\tm_SMAAFormat = ((global::UnityEngine.QualitySettings.activeColorSpace != global::UnityEngine.ColorSpace.Linear) ? global::UnityEngine.Experimental.Rendering.GraphicsFormat.R8G8B8A8_UNorm : global::UnityEngine.Experimental.Rendering.GraphicsFormat.R8G8B8A8_SRGB);\n"
+                "\t\t\tm_SMAAEdgeFormat = ((!global::UnityEngine.SystemInfo.IsFormatSupported(global::UnityEngine.Experimental.Rendering.GraphicsFormat.R8G8_UNorm, global::UnityEngine.Experimental.Rendering.FormatUsage.Render)) ? global::UnityEngine.Experimental.Rendering.GraphicsFormat.R8G8B8A8_UNorm : (global::UnityEngine.SystemInfo.graphicsDeviceVendor.ToLowerInvariant().Contains(\"arm\") ? global::UnityEngine.Experimental.Rendering.GraphicsFormat.R8G8_UNorm : global::UnityEngine.Experimental.Rendering.GraphicsFormat.R8G8B8A8_UNorm));\n"
+                "\t\t\tif (!flag)\n"
+                "\t\t\t{\n"
+                "\t\t\t\tisCreate = true;",
+            ),
+            # Null-guard SMAA material in IsUseSMAA().
+            (
+                "\t\tprivate bool IsUseSMAA()\n"
+                "\t\t{\n"
+                "\t\t\tif (antialiasing.IsActive())",
+                "\t\tprivate bool IsUseSMAA()\n"
+                "\t\t{\n"
+                "\t\t\tif (materials != null && materials.subpixelMorphologicalAntialiasing != null && antialiasing != null && antialiasing.IsActive())",
+            ),
+            # SMAA Pass 1 uses Stencil { Ref 64 ReadMask 64 Comp Equal } and writes into
+            # SekaiBufferBrightnessHandle (previously filled with Bloom brightness). Bind
+            # edgeStencilTexture and clear color to 0 so AMD/desktop OpenGL never reads
+            # stale Bloom data or fails stencil test on an unattached FBO.
+            (
+                "\t\t\tglobal::UnityEngine.Rendering.Universal.RenderingUtils.Blit(source: m_EdgeColorTexture, destination: sekaiBuffer.SekaiBufferBrightnessHandle, cmd: cmd, viewport: new global::UnityEngine.Rect(x, y, width, height), loadAction: global::UnityEngine.Rendering.RenderBufferLoadAction.DontCare, storeAction: global::UnityEngine.Rendering.RenderBufferStoreAction.Store, clearFlag: global::UnityEngine.Rendering.ClearFlag.None, clearColor: default, material: subpixelMorphologicalAntialiasing, passIndex: 1);",
+                "\t\t\tglobal::UnityEngine.Rendering.Universal.RenderingUtils.Blit(destinationColor: sekaiBuffer.SekaiBufferBrightnessHandle, cmd: cmd, source: m_EdgeColorTexture, viewport: new global::UnityEngine.Rect(x, y, width, height), colorLoadAction: global::UnityEngine.Rendering.RenderBufferLoadAction.DontCare, colorStoreAction: global::UnityEngine.Rendering.RenderBufferStoreAction.Store, destinationDepthStencil: edgeStencilTexture, depthStencilLoadAction: global::UnityEngine.Rendering.RenderBufferLoadAction.Load, depthStencilStoreAction: global::UnityEngine.Rendering.RenderBufferStoreAction.DontCare, clearFlag: global::UnityEngine.Rendering.ClearFlag.Color, clearColor: default, material: subpixelMorphologicalAntialiasing, passIndex: 1);",
+            ),
+        ],
+        dry_run,
+        "SekaiPostProcessPass.cs",
     )
 
     patch_file(
