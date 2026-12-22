@@ -46,11 +46,17 @@ def _collect_char_bundles(char_cfg: dict[str, Any], sizes: dict[str, int]) -> li
     hn = char_cfg.get("headName") or ""
     hc = char_cfg.get("headColorBundle") or ""
 
+    head_bundle = ""
+    if hn:
+        v2_h = f"live_pv/model/characterv2/head_optional/{hn}"
+        v1_h = f"live_pv/model/character/head_optional/{hn}"
+        head_bundle = v2_h if v2_h in sizes else (v1_h if v1_h in sizes else v2_h)
+
     for cand in (
         f"live_pv/model/characterv2/body/{bn}/{bt}" if bn else "",
         bc,
         f"live_pv/model/characterv2/face/{fn}" if fn else "",
-        f"live_pv/model/characterv2/head_optional/{hn}" if hn else "",
+        head_bundle,
         hc,
     ):
         if cand and cand in sizes:

@@ -513,6 +513,13 @@ class CostumeCatalog:
             cface, req_face = pair
             if not req_face or face == req_face:
                 return cface, "", ""
+        # Standalone head_optional accessory on default hair (XX/0001): switch to the bare
+        # default hair bundle (XX/0000) when available so default hairpieces don't overlap and
+        # characters whose /0001 omits a01..a09 sockets (e.g. Nene 15/0001) attach properly.
+        if face.endswith("/0001"):
+            bare = f"{face[:-5]}/0000"
+            if f"live_pv/model/characterv2/face/{bare}" in self._ab.sizes:
+                face = bare
         return face, head, hcb
 
     def split_official_face(self, cid: int, raw_face_name: str) -> dict[str, str] | None:

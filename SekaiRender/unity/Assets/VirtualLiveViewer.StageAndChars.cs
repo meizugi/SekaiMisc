@@ -794,7 +794,8 @@ public partial class VirtualLiveViewer
         if (!string.IsNullOrEmpty(c.headName))
         {
             string headPath = $"{OnDemandRoot}live_pv/model/characterv2/head_optional/{c.headName}/optional.prefab";
-            var headPrefab = LoadAsset<GameObject>(headPath);
+            var headPrefab = LoadAsset<GameObject>(headPath)
+                             ?? LoadAsset<GameObject>($"{OnDemandRoot}live_pv/model/character/head_optional/{c.headName}/optional.prefab");
             if (headPrefab != null)
             {
                 partsGroup.Accessory = new CharacterModelParts { Prefab = headPrefab };

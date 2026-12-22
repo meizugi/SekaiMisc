@@ -291,7 +291,10 @@ class VirtualLiveCatalog:
             body_col = ""
         if not face_name or f"live_pv/model/characterv2/face/{face_name}" not in sizes:
             face_name = str(ch.get("defaultFace") or f"{cid:02d}/0001")
-        if head_name and f"live_pv/model/characterv2/head_optional/{head_name}" not in sizes:
+        if head_name and (
+            f"live_pv/model/characterv2/head_optional/{head_name}" not in sizes
+            and f"live_pv/model/character/head_optional/{head_name}" not in sizes
+        ):
             head_name = ""
             head_col = ""
 
