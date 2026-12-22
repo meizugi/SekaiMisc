@@ -152,15 +152,15 @@ DEFAULT_PYTHON_EXE = WORKSPACE_ROOT / ".venv" / "Scripts" / "python.exe"
 
 MASTER_DB_BASE_URL = "https://raw.githubusercontent.com/Sekai-World/sekai-master-db-diff/main/"
 
-# Verified JP 7.2.0 CDN parameters (2026-12-11, verified live against production versions.json & sssekai abcache)
+# Verified JP 7.2.0 CDN parameters (2026-12-22, verified live against production versions.json & sssekai abcache)
 DEFAULT_CDN_CONFIG = {
     "app_region": "jp",
     "app_platform": "android",
     "app_version": "7.2.0",
     "app_hash": "26c5fc54-a5bf-4a00-9f1b-f1bf93275465",
     "asset_host": "cf2d2388",
-    "asset_version": "7.2.0.10",
-    "asset_hash": "455d618c-9e16-4abf-8674-df47031395d2",
+    "asset_version": "7.2.0.30",
+    "asset_hash": "e271b350-8121-4cce-be84-a77c31cf8a3d",
 }
 
 UNITY_FALLBACK_VERSION = "2022.3.62f2"

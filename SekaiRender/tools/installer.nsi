@@ -100,8 +100,20 @@ Section "${APP_NAME} (Required)" SecCore
   ; Clean stale Python/UI runtime files during in-place upgrades while preserving data/ and output/
   RMDir /r "$INSTDIR\_internal"
 
-  ; Install staged application files
-  File /r "${STAGE_DIR}\*.*"
+  ; Always overwrite application, Unity player, and tool binaries
+  SetOverwrite on
+  File "${STAGE_DIR}\${APP_EXE}"
+  File /r "${STAGE_DIR}\_internal"
+  File /r "${STAGE_DIR}\player"
+  File /r "${STAGE_DIR}\tools"
+
+  ; Preserve newer in-app updated JP master DB / abcache / bundles on upgrade,
+  ; while installing bundled data for fresh installs and older installations.
+  SetOverwrite ifnewer
+  SetOutPath "$INSTDIR\data"
+  File /r "${STAGE_DIR}\data\*.*"
+  SetOverwrite on
+  SetOutPath "$INSTDIR"
 
   ; Create writable output folder
   CreateDirectory "$INSTDIR\output"
