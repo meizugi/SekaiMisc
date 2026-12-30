@@ -11,7 +11,7 @@ from typing import Any, Callable
 import UnityPy
 from PIL import Image, ImageOps
 
-from .config import BUNDLES_DIR, THUMBS_DIR, UNITY_FALLBACK_VERSION
+from .config import ABCACHE_PATH, BUNDLES_DIR, THUMBS_DIR, UNITY_FALLBACK_VERSION
 from .downloader import download_bundles, refresh_abcache_signatures
 
 UnityPy.config.FALLBACK_UNITY_VERSION = UNITY_FALLBACK_VERSION
@@ -35,11 +35,21 @@ class ThumbnailStore:
         self._lock = threading.Lock()
         self._costume_env: Any = None
         self._costume_objs: dict[str, Any] | None = None
+        self._costume_refreshed_sig: tuple[int, int] = (0, 0)
 
     def reset_costume_cache(self) -> None:
         with self._lock:
             self._costume_env = None
             self._costume_objs = None
+            self._costume_refreshed_sig = (0, 0)
+
+    @staticmethod
+    def _abcache_sig() -> tuple[int, int]:
+        try:
+            st = ABCACHE_PATH.stat()
+            return (st.st_size, st.st_mtime_ns)
+        except OSError:
+            return (0, 0)
 
     def ensure_char_thumbs(self) -> int:
         """Extract all 26 official character bust portraits into data/thumbs/char/{cid}.webp."""
@@ -58,7 +68,7 @@ class ThumbnailStore:
             if not bundle_path.is_file():
                 return existing
 
-            env = UnityPy.load(str(bundle_path))
+            env = UnityPy.load(bundle_path.read_bytes())
             written = 0
             for obj in env.objects:
                 if obj.type.name != "Texture2D":
@@ -96,7 +106,8 @@ class ThumbnailStore:
         if not bundle_path.is_file():
             return {}
 
-        env = UnityPy.load(str(bundle_path))
+        # Load from bytes so Windows never holds an open OS file lock on thumbnail/costume
+        env = UnityPy.load(bundle_path.read_bytes())
         index: dict[str, Any] = {}
         for obj in env.objects:
             if obj.type.name == "Texture2D":
@@ -123,6 +134,19 @@ class ThumbnailStore:
             if not still_missing:
                 return 0
             index = self._load_costume_index()
+            unresolved = [n for n in still_missing if n not in index]
+            if unresolved:
+                ab_sig = self._abcache_sig()
+                if ab_sig != (0, 0) and self._costume_refreshed_sig != ab_sig:
+                    # Local thumbnail/costume predates the latest abcache.db; refresh it once for this catalog.
+                    self._costume_refreshed_sig = ab_sig
+                    self._costume_env = None
+                    self._costume_objs = None
+                    try:
+                        download_bundles([COSTUME_BUNDLE], workers=4, force=True)
+                    except Exception:
+                        pass
+                    index = self._load_costume_index()
             if not index:
                 return 0
 

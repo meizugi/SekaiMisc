@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 IS_FROZEN = bool(getattr(sys, "frozen", False))
-APP_VERSION = "1.6.6"
+APP_VERSION = "1.6.7"
 GITHUB_RELEASES_API = "https://api.github.com/repos/meizugi/SekaiMisc/releases/latest"
 APP_ROOT = Path(sys.executable).resolve().parent if IS_FROZEN else Path(__file__).resolve().parents[1]
 WORKSPACE_ROOT = APP_ROOT.parent
@@ -152,15 +152,15 @@ DEFAULT_PYTHON_EXE = WORKSPACE_ROOT / ".venv" / "Scripts" / "python.exe"
 
 MASTER_DB_BASE_URL = "https://raw.githubusercontent.com/Sekai-World/sekai-master-db-diff/main/"
 
-# Verified JP 7.2.0 CDN parameters (2026-12-22, verified live against production versions.json & sssekai abcache)
+# Verified JP 7.2.0 CDN parameters (2026-12-30, verified live against production versions.json & sssekai abcache)
 DEFAULT_CDN_CONFIG = {
     "app_region": "jp",
     "app_platform": "android",
     "app_version": "7.2.0",
     "app_hash": "26c5fc54-a5bf-4a00-9f1b-f1bf93275465",
     "asset_host": "cf2d2388",
-    "asset_version": "7.2.0.30",
-    "asset_hash": "e271b350-8121-4cce-be84-a77c31cf8a3d",
+    "asset_version": "7.2.0.50",
+    "asset_hash": "e370763c-8b19-4373-b124-a3f6d99fa924",
 }
 
 UNITY_FALLBACK_VERSION = "2022.3.62f2"

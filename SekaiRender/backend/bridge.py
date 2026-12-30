@@ -10,7 +10,7 @@ from typing import Any
 
 from .bridge_gacha_story import BridgeGachaStoryMixin
 from .bridge_viewers import BridgeViewersMixin
-from .bundle_retarget import ensure_win64_bundles
+from .bundle_retarget import WIN64_BUNDLES_DIR, ensure_win64_bundles
 from .bulk_downloader import (
     compute_bulk_download_summary,
     download_studio_assets as _download_studio_assets,
@@ -28,7 +28,7 @@ from .config import (
     use_standalone_player,
 )
 from .costume_viewer import CostumeViewerController
-from .downloader import download_bundles, refresh_abcache
+from .downloader import download_bundles, read_bundle_hashes, refresh_abcache
 from .master_db import (
     MasterCatalog,
     check_catalog_update,
@@ -372,7 +372,30 @@ class DesktopApi(BridgeGachaStoryMixin, BridgeViewersMixin):
             if self._cancel_event.is_set():
                 self._emit_progress({"stage": "idle", "percent": 0, "message": "Cancelled."})
                 return {"ok": False, "cancelled": True, "error": "Cancelled."}
+            # Snapshot hashes of shared growing bundles before updating abcache.db so changed ones are evicted cleanly
+            shared_bundles = (
+                "thumbnail/costume",
+                "character/character_select_small",
+                "character/scenario_data",
+                "mysekai/character_motion",
+                "mysekai/character_alone_action",
+                "mysekai/character_settings",
+            )
+            old_shared_hashes = read_bundle_hashes(shared_bundles)
             refresh_abcache(on_progress=self._emit_progress)
+            new_shared_hashes = read_bundle_hashes(shared_bundles)
+            thumbnail_store.reset_costume_cache()
+            for rel in shared_bundles:
+                old_h = old_shared_hashes.get(rel)
+                new_h = new_shared_hashes.get(rel)
+                if new_h and old_h != new_h:
+                    for root_dir in (BUNDLES_DIR, WIN64_BUNDLES_DIR):
+                        stale_p = root_dir / rel
+                        if stale_p.is_file():
+                            try:
+                                stale_p.unlink()
+                            except OSError:
+                                pass
             self.catalog.load(force_reload=True)
             self.story_catalog._loaded = False
             self.vl_catalog.reset()

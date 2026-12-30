@@ -129,16 +129,17 @@
       if (batch.length === 0) return;
       try {
         const res = await apiCall("ensure_thumbs", batch);
-        if (res && res.ok && res.written > 0) {
-          const ts = Date.now();
-          document.querySelectorAll("#costumeViewerView img[data-cv-thumb]").forEach((el) => {
-            const t = el.getAttribute("data-cv-thumb");
-            if (batch.includes(t)) {
-              el.style.opacity = "1";
-              el.src = `${costumeThumbUrl(t)}?t=${ts}`;
-            }
-          });
-        }
+        const ts = Date.now();
+        document.querySelectorAll("#costumeViewerView img[data-cv-thumb]").forEach((el) => {
+          const t = el.getAttribute("data-cv-thumb");
+          if (!batch.includes(t)) return;
+          if (res && res.ok && res.written > 0) {
+            el.style.opacity = "1";
+            el.src = `${costumeThumbUrl(t)}?t=${ts}`;
+          } else {
+            el.style.opacity = "0";
+          }
+        });
       } catch {
         // ignore offline miss
       }

@@ -310,6 +310,25 @@ def refresh_abcache(on_progress: ProgressCallback | None = None) -> dict:
     return {"ok": True, "path": str(ABCACHE_PATH), "assetHost": asset_host}
 
 
+def read_bundle_hashes(bundle_names: tuple[str, ...] | list[str]) -> dict[str, str]:
+    """Return {bundleName: hash} from the local abcache.db for the requested bundle names."""
+    if not bundle_names or not ABCACHE_PATH.is_file():
+        return {}
+    try:
+        ab, _fs = _get_cached_abcache_fs(force_reload=False)
+        idx = getattr(getattr(ab, "database", None), "sekai_abcache_index", None)
+        bundles = getattr(idx, "bundles", None) or {}
+        out: dict[str, str] = {}
+        for name in bundle_names:
+            entry = bundles.get(name)
+            h = getattr(entry, "hash", None) if entry is not None else None
+            if h:
+                out[name] = str(h)
+        return out
+    except Exception:
+        return {}
+
+
 def download_bundles(
     bundle_names: list[str],
     on_progress: ProgressCallback | None = None,
@@ -317,11 +336,14 @@ def download_bundles(
     cancel_event: threading.Event | None = None,
     stall_timeout_sec: float = 60.0,
     skip_dead_cdn: bool = False,
+    force: bool = False,
 ) -> dict:
-    """Download missing bundles into data/bundles using an in-process keep-alive AbCache pool
+    """Download missing (or forced) bundles into data/bundles using an in-process keep-alive AbCache pool
     (zero subprocess spawns, O(1) bundle lookup, and automatic expired CDN cookie refresh)."""
     ensure_dirs()
-    missing = sorted({b for b in bundle_names if b and not (BUNDLES_DIR / b).is_file()})
+    missing = sorted(
+        {b for b in bundle_names if b and (force or not (BUNDLES_DIR / b).is_file())}
+    )
     if not missing:
         if on_progress:
             on_progress({"stage": "download", "percent": 100, "message": "All selected bundles already cached locally."})
@@ -371,7 +393,7 @@ def download_bundles(
             if cancel_event and cancel_event.is_set():
                 return bname, False, "cancelled"
             dst = BUNDLES_DIR / bname
-            if dst.is_file():
+            if not force and dst.is_file():
                 return bname, True, ""
             dst.parent.mkdir(parents=True, exist_ok=True)
             tmp = dst.with_name(f"{dst.name}.tmp.{threading.get_ident()}")
@@ -426,7 +448,7 @@ def download_bundles(
                         if len(attempt_errors) < 12:
                             attempt_errors.append(f"{bname}: {err}")
 
-        still_missing = [b for b in active_batch if not (BUNDLES_DIR / b).is_file()]
+        still_missing = list(failed) if force else [b for b in active_batch if not (BUNDLES_DIR / b).is_file()]
         if not still_missing:
             break
 
