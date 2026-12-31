@@ -13,7 +13,7 @@ from typing import Any, Callable
 import UnityPy
 
 from .bundle_retarget import WIN64_BUNDLES_DIR, ensure_win64_bundles
-from .config import AUDIO_DIR, BUNDLES_DIR, DATA_DIR, OUTPUT_DIR, UNITY_FALLBACK_VERSION, ensure_dirs, find_standalone_player
+from .config import AUDIO_DIR, BUNDLES_DIR, DATA_DIR, OUTPUT_DIR, THUMBS_DIR, UNITY_FALLBACK_VERSION, ensure_dirs, find_standalone_player
 from .story_audio import decode_story_audio_bundle_with_meta
 from .win32_dock import (
     SW_HIDE as _SW_HIDE,
@@ -32,6 +32,64 @@ from .mysekai_catalog import MysekaiCatalog
 
 ProgressCallback = Callable[[dict[str, Any]], None]
 MYSEKAI_CONFIG_PATH = DATA_DIR / "mysekai_config.json"
+MYSEKAI_GROUND_DIR = THUMBS_DIR / "mysekai_ground"
+
+_GROUND_TEXTURE_SOURCES: dict[str, tuple[str, str, int]] = {
+    "grass": ("mysekai/site/field/home", "tex_site_base_homesite_grass01", 512),
+    "room": ("mysekai/site/field/my_room_asset/skin/ext0001", "tex_ext0001_floor_floor1_uvset1_1", 512),
+}
+
+
+def _ensure_ground_texture(kind: str, cancel_event: threading.Event | None = None) -> str:
+    """Lazily extract the official in-game MySEKAI grass or wood house floor texture to a cached PNG."""
+    spec = _GROUND_TEXTURE_SOURCES.get(kind)
+    if not spec:
+        return ""
+    MYSEKAI_GROUND_DIR.mkdir(parents=True, exist_ok=True)
+    out_p = MYSEKAI_GROUND_DIR / f"{kind}.png"
+    if out_p.is_file() and out_p.stat().st_size > 1024:
+        return str(out_p.resolve())
+
+    bundle_rel, tex_name, max_side = spec
+    bp = BUNDLES_DIR / bundle_rel
+    if not bp.is_file():
+        try:
+            dl = download_bundles([bundle_rel], workers=4, cancel_event=cancel_event)
+            if not dl.get("ok") or not bp.is_file():
+                return ""
+        except Exception:
+            return ""
+    try:
+        from PIL import Image
+
+        UnityPy.config.FALLBACK_UNITY_VERSION = UNITY_FALLBACK_VERSION
+        env = UnityPy.load(bp.read_bytes())
+        target_lo = tex_name.lower()
+        for obj in env.objects:
+            if obj.type.name != "Texture2D":
+                continue
+            try:
+                pname = str(obj.peek_name() or "").lower()
+            except Exception:
+                pname = ""
+            if pname and pname != target_lo:
+                continue
+            tex = obj.read()
+            if str(tex.m_Name or "").lower() != target_lo:
+                continue
+            img = tex.image
+            if img is None:
+                continue
+            img = img.convert("RGB")
+            if max_side > 0 and (img.width > max_side or img.height > max_side):
+                img = img.resize((max_side, max_side), Image.Resampling.LANCZOS)
+            tmp = out_p.with_suffix(".tmp")
+            img.save(tmp, format="PNG", optimize=True)
+            tmp.replace(out_p)
+            return str(out_p.resolve())
+    except Exception:
+        pass
+    return ""
 
 
 class MysekaiViewerController:
@@ -144,6 +202,14 @@ class MysekaiViewerController:
             motion_win64 = self._win64("mysekai/character_motion")
             settings_win64 = self._win64("mysekai/character_settings")
 
+            backdrop_key = str(req.get("backdrop") or "light").strip().lower()
+            grass_tex = _ensure_ground_texture("grass", self._dl_cancel) if backdrop_key == "grass" else (
+                str((MYSEKAI_GROUND_DIR / "grass.png").resolve()) if (MYSEKAI_GROUND_DIR / "grass.png").is_file() else ""
+            )
+            room_tex = _ensure_ground_texture("room", self._dl_cancel) if backdrop_key == "room" else (
+                str((MYSEKAI_GROUND_DIR / "room.png").resolve()) if (MYSEKAI_GROUND_DIR / "room.png").is_file() else ""
+            )
+
             load_payload = {
                 "appMode": "mysekai",
                 "ipcPort": int(self._ipc_port),
@@ -156,7 +222,9 @@ class MysekaiViewerController:
                 "motionBundle": motion_win64,
                 "settingsBundle": settings_win64,
                 "idleMotion": ch["idleMotion"],
-                "backdrop": str(req.get("backdrop") or "light"),
+                "backdrop": backdrop_key,
+                "grassTexPath": grass_tex,
+                "roomTexPath": room_tex,
                 "cameraPreset": str(req.get("cameraPreset") or "front"),
                 "autoRotate": bool(req.get("autoRotate", False)),
             }
@@ -432,8 +500,14 @@ class MysekaiViewerController:
             self._dl_cancel.clear()
             if not self.is_running():
                 return {"ok": False, "error": "MySEKAI viewport is not running."}
+            key = str(backdrop or "light").strip().lower()
+            tex_path = _ensure_ground_texture(key, self._dl_cancel) if key in _GROUND_TEXTURE_SOURCES else ""
             try:
-                return self._http_call("/backdrop", {"backdrop": str(backdrop or "light")}, timeout=5.0)
+                return self._http_call(
+                    "/backdrop",
+                    {"backdrop": key, "texturePath": tex_path},
+                    timeout=10.0,
+                )
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
 

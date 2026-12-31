@@ -575,6 +575,15 @@
           </label>
         </div>
 
+        <div class="costume-source-bar" id="cvSourceFilterBar">
+          <div class="seg-group" id="cvSourceGroup">
+            <button class="seg active" type="button" data-cv-source="all">All</button>
+            <button class="seg" type="button" data-cv-source="card">Card</button>
+            <button class="seg" type="button" data-cv-source="noncard">Non-Card</button>
+          </div>
+          <div id="cvCardOwnerStrip" class="card-owner-strip hidden" aria-label="Filter card costumes by character"></div>
+        </div>
+
         <div id="cvGridScroll" class="cv-grid-scroll"></div>
       </section>
     </div>
@@ -616,9 +625,11 @@
               <button class="seg" type="button" data-ms-cam="side">Side</button>
               <button class="seg" type="button" data-ms-cam="back">Back</button>
             </div>
-            <div class="cv-backdrop-swatches" id="msBackdropSwatches" title="Studio background">
-              <button type="button" class="cv-swatch is-light active" data-ms-backdrop="light" title="Light Studio"></button>
-              <button type="button" class="cv-swatch is-pastel" data-ms-backdrop="room" title="MySEKAI Room"></button>
+            <div class="cv-backdrop-swatches" id="msBackdropSwatches" title="Ground & Studio background">
+              <button type="button" id="btnMsAutoGround" class="ms-auto-ground-btn" title="Auto ground: House Floor for indoor-only furniture, Grass for outdoor &amp; idle">Auto</button>
+              <button type="button" class="cv-swatch is-light active" data-ms-backdrop="light" title="Blank Light Studio"></button>
+              <button type="button" class="cv-swatch is-grass" data-ms-backdrop="grass" title="MySEKAI Grass Ground"></button>
+              <button type="button" class="cv-swatch is-room" data-ms-backdrop="room" title="MySEKAI House Floor"></button>
               <button type="button" class="cv-swatch is-dark" data-ms-backdrop="dark" title="Dark Studio"></button>
               <button type="button" class="cv-swatch is-pastel" data-ms-backdrop="pastel" title="Pastel Studio"></button>
               <button type="button" class="cv-swatch ms-swatch is-mint" data-ms-backdrop="mint" title="SEKAI Mint"></button>
@@ -821,6 +832,15 @@
           <input id="costumeLocalOnly" type="checkbox" />
           <span>Local only</span>
         </label>
+      </div>
+
+      <div class="costume-source-bar modal-source-bar" id="modalSourceFilterBar">
+        <div class="seg-group" id="modalSourceGroup">
+          <button class="seg active" type="button" data-modal-source="all">All</button>
+          <button class="seg" type="button" data-modal-source="card">Card</button>
+          <button class="seg" type="button" data-modal-source="noncard">Non-Card</button>
+        </div>
+        <div id="modalCardOwnerStrip" class="card-owner-strip hidden" aria-label="Filter card costumes by character"></div>
       </div>
 
       <div id="matchingSetBar" class="matching-set-bar hidden"></div>

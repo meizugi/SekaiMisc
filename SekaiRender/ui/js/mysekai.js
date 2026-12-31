@@ -28,6 +28,7 @@
     partnerUnits: [], // Companion unitIds (length = maxSlots - 1, 0 = empty/solo)
     fixtureSurface: "ground", // "ground" (0m), "low" (0.22m), "table" (0.35m)
     backdrop: "light",
+    autoGround: false, // When true: "room"-only furniture -> House Floor, outdoor/idle -> Grass
     cameraPreset: "front",
     autoRotate: false,
     docked: true,
@@ -107,6 +108,24 @@
     document.querySelectorAll("#msCharStrip .ms-char-pill").forEach((el) => {
       el.classList.toggle("active", Number(el.dataset.unitId) === ms.unitId);
     });
+  }
+
+  function syncBackdropUi() {
+    const autoBtn = $("btnMsAutoGround");
+    if (autoBtn) autoBtn.classList.toggle("active", ms.autoGround);
+    for (const b of document.querySelectorAll("#msBackdropSwatches .cv-swatch")) {
+      b.classList.toggle("active", b.dataset.msBackdrop === ms.backdrop);
+    }
+  }
+
+  function applyAutoGroundForItem(fixtureItem) {
+    if (!ms.autoGround) return;
+    const nextBg = fixtureItem && fixtureItem.siteType === "room" ? "room" : "grass";
+    if (ms.backdrop !== nextBg) {
+      ms.backdrop = nextBg;
+      syncBackdropUi();
+      apiCall("mysekai_backdrop", ms.backdrop).catch(() => {});
+    }
   }
 
   function updateActiveStatusPill(label, hasFurniture = false) {
@@ -296,7 +315,8 @@
         const sub = document.createElement("div");
         sub.className = "ms-fixture-sub";
         const slotTag = (it.maxSlots || 1) >= 2 ? ` · ${it.maxSlots}P` : "";
-        sub.textContent = (it.isOfficial ? "Auto-spawn · Official" : "Auto-spawn · Shared Rig") + slotTag;
+        const siteTag = it.siteType === "room" ? " · Indoor" : (it.siteType === "home" ? " · Outdoor" : "");
+        sub.textContent = (it.isOfficial ? "Auto-spawn · Official" : "Auto-spawn · Shared Rig") + slotTag + siteTag;
 
         card.appendChild(thumbWrap);
         card.appendChild(title);
@@ -601,6 +621,7 @@
     renderPartnerBar();
     highlightActiveCard();
     updateActiveStatusPill(item.label, false);
+    applyAutoGroundForItem(null);
 
     try {
       const res = await apiCall("mysekai_play_motion", {
@@ -641,6 +662,7 @@
     }
     renderPartnerBar();
     highlightActiveCard();
+    applyAutoGroundForItem(item);
 
     const companionUnitIds = maxSlots >= 2
       ? ms.partnerUnits.map((u) => Number(u) || 0).filter((u) => u > 0)
@@ -815,13 +837,25 @@
       });
     }
 
-    // Backdrop swatches
+    // Auto ground toggle (House Floor for indoor-only furniture, Grass for outdoor & idle)
+    const autoGroundBtn = $("btnMsAutoGround");
+    if (autoGroundBtn) {
+      autoGroundBtn.addEventListener("click", () => {
+        ms.autoGround = !ms.autoGround;
+        if (ms.autoGround) {
+          ms.backdrop = ms.activeFixtureItem && ms.activeFixtureItem.siteType === "room" ? "room" : "grass";
+          apiCall("mysekai_backdrop", ms.backdrop).catch(() => {});
+        }
+        syncBackdropUi();
+      });
+    }
+
+    // Backdrop swatches (manual choice turns Auto ground off)
     for (const sw of document.querySelectorAll("#msBackdropSwatches .cv-swatch")) {
       sw.addEventListener("click", () => {
+        ms.autoGround = false;
         ms.backdrop = sw.dataset.msBackdrop || "light";
-        for (const b of document.querySelectorAll("#msBackdropSwatches .cv-swatch")) {
-          b.classList.toggle("active", b === sw);
-        }
+        syncBackdropUi();
         apiCall("mysekai_backdrop", ms.backdrop).catch(() => {});
       });
     }

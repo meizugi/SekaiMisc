@@ -160,6 +160,7 @@ public partial class MysekaiViewer
         var prevActive = RenderTexture.active;
         bool prevFloor = _floorDisc != null && _floorDisc.activeSelf;
         bool prevRoom = _roomFloor != null && _roomFloor.activeSelf;
+        bool prevGrass = _grassFloor != null && _grassFloor.activeSelf;
 
         var rt = new RenderTexture(w, h, 24, RenderTextureFormat.ARGB32) { antiAliasing = 4 };
         rt.Create();
@@ -170,6 +171,7 @@ public partial class MysekaiViewer
                 _cam.backgroundColor = new Color(0f, 0f, 0f, 0f);
                 if (_floorDisc != null) _floorDisc.SetActive(false);
                 if (_roomFloor != null) _roomFloor.SetActive(false);
+                if (_grassFloor != null) _grassFloor.SetActive(false);
             }
             UpdateSkirtPhysics();
             _cam.targetTexture = rt;
@@ -192,6 +194,7 @@ public partial class MysekaiViewer
             _cam.backgroundColor = prevBg;
             if (_floorDisc != null) _floorDisc.SetActive(prevFloor);
             if (_roomFloor != null) _roomFloor.SetActive(prevRoom);
+            if (_grassFloor != null) _grassFloor.SetActive(prevGrass);
             RenderTexture.active = prevActive;
             rt.Release();
             Destroy(rt);
@@ -299,7 +302,7 @@ public partial class MysekaiViewer
             {
                 var cmd = JsonUtility.FromJson<BackdropCommand>(body);
                 if (cmd != null)
-                    _mainQueue.Enqueue(() => ApplyBackdrop(cmd.backdrop));
+                    _mainQueue.Enqueue(() => ApplyBackdrop(cmd.backdrop, cmd.texturePath));
             }
             else if (path == "/replay")
             {

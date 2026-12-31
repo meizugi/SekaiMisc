@@ -18,6 +18,8 @@ MASTER_FILES = [
     "versions.json",
     "musics.json",
     "musicVocals.json",
+    "musicVideoCharacters.json",
+    "musicDanceMembers.json",
     "gameCharacters.json",
     "gameCharacterUnits.json",
     "outsideCharacters.json",
@@ -25,6 +27,8 @@ MASTER_FILES = [
     "costume3dModels.json",
     "costume3dModelOptionals.json",
     "costume3dModelDefaultHairs.json",
+    "cardCostume3ds.json",
+    "cards.json",
 ]
 
 # Story Reader master DB tables (loaded lazily by Story mode so 3DMV-only startup stays lightweight)

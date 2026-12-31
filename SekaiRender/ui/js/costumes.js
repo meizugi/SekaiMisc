@@ -2,7 +2,7 @@
 
 (() => {
   const S = window.Studio;
-  const { state, $, apiCall, fmtBytes, charThumbUrl, costumeThumbUrl, groupCostumeItems, collectMatchingSetParts } = S;
+  const { state, $, apiCall, fmtBytes, charThumbUrl, costumeThumbUrl, groupCostumeItems, collectCardOwners, renderCardOwnerStrip, collectMatchingSetParts } = S;
 
   const PREWARM_LIMIT = 60;
   const THUMB_BATCH_SIZE = 60;
@@ -19,6 +19,8 @@
   let fullCatalog = null;
   let activeSetGroupId = 0;
   let activeSetColorId = 1;
+  let modalSourceFilter = "all"; // "all" | "card" | "noncard"
+  let modalCardOwnerId = 0;
 
   function makeThumbImg(thumbName, cls = "costume-thumb", emptyCls = "costume-thumb-empty") {
     const img = document.createElement("img");
@@ -62,7 +64,35 @@
   }
 
   function groupCostumes(rawItems, localOnly) {
-    return groupCostumeItems(rawItems, localOnly, "");
+    return groupCostumeItems(rawItems, localOnly, "", {
+      source: modalSourceFilter,
+      cardOwnerId: modalCardOwnerId,
+    });
+  }
+
+  function renderModalSourceControls() {
+    document.querySelectorAll("#modalSourceGroup .seg").forEach((b) => {
+      b.classList.toggle("active", b.dataset.modalSource === modalSourceFilter);
+    });
+    const strip = $("modalCardOwnerStrip");
+    if (!strip) return;
+    const srcCatalog = fullCatalog || state.modalCatalog;
+    if (modalSourceFilter !== "card" || !srcCatalog) {
+      strip.classList.add("hidden");
+      return;
+    }
+    const owners = collectCardOwners(srcCatalog);
+    const slotCharId = state.modalSlotIdx !== null ? state.slots[state.modalSlotIdx].characterId : 0;
+    if (modalCardOwnerId > 0 && !owners.includes(modalCardOwnerId)) {
+      modalCardOwnerId = owners.includes(slotCharId) ? slotCharId : 0;
+    }
+    renderCardOwnerStrip(strip, owners, modalCardOwnerId, (oid) => {
+      modalCardOwnerId = oid;
+      renderModalSourceControls();
+      updateTabCounts();
+      renderModalCostumeList();
+    });
+    strip.classList.remove("hidden");
   }
 
   function updateTabCounts() {
@@ -556,6 +586,9 @@
     $("modalSub").textContent = `Body type: ${ch.bodyType} · Click any outfit to equip or pick Another colors`;
     $("costumeSearch").value = "";
     $("costumeLocalOnly").checked = false;
+    modalSourceFilter = "all";
+    modalCardOwnerId = s.characterId;
+    renderModalSourceControls();
     updateModalTabs();
     renderModalOutfitPreview();
     $("costumeModal").classList.remove("hidden");
@@ -588,6 +621,7 @@
         if (seenAssets.size >= PREWARM_LIMIT) break;
       }
     }
+    renderModalSourceControls();
     updateTabCounts();
     renderMatchingSetBar();
     renderModalCostumeList();
@@ -695,6 +729,19 @@
         state.modalTab = btn.dataset.tab;
         updateModalTabs();
         renderModalOutfitPreview();
+        renderModalCostumeList();
+      });
+    });
+
+    document.querySelectorAll("#modalSourceGroup .seg").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const nextSrc = btn.dataset.modalSource || "all";
+        modalSourceFilter = nextSrc;
+        if (nextSrc === "card" && state.modalSlotIdx !== null) {
+          modalCardOwnerId = state.slots[state.modalSlotIdx].characterId;
+        }
+        renderModalSourceControls();
+        updateTabCounts();
         renderModalCostumeList();
       });
     });

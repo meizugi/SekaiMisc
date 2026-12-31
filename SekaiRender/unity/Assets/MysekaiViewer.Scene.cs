@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.Rendering.Universal;
@@ -123,6 +124,116 @@ public partial class MysekaiViewer
         roomMr.shadowCastingMode = ShadowCastingMode.Off;
         roomMr.receiveShadows = false;
         _roomFloor.SetActive(false);
+
+        // Optional MySEKAI outdoor pastel grass ground plane (shown on "grass" backdrop)
+        _grassFloor = GameObject.CreatePrimitive(PrimitiveType.Quad);
+        _grassFloor.name = "MysekaiGrassFloor";
+        var gCol = _grassFloor.GetComponent<Collider>();
+        if (gCol != null) Destroy(gCol);
+        _grassFloor.transform.position = new Vector3(0f, -0.002f, 0f);
+        _grassFloor.transform.rotation = Quaternion.Euler(90f, 0f, 0f);
+        _grassFloor.transform.localScale = new Vector3(14.0f, 14.0f, 1f);
+        _grassFloorMat = new Material(roomSh);
+        var grassTex = BuildPastelGrassTexture(256);
+        if (_grassFloorMat.HasProperty("_BaseMap")) { _grassFloorMat.SetTexture("_BaseMap", grassTex); _grassFloorMat.SetTextureScale("_BaseMap", new Vector2(4.5f, 4.5f)); }
+        if (_grassFloorMat.HasProperty("_MainTex")) { _grassFloorMat.SetTexture("_MainTex", grassTex); _grassFloorMat.SetTextureScale("_MainTex", new Vector2(4.5f, 4.5f)); }
+        if (_grassFloorMat.HasProperty("_BaseColor")) _grassFloorMat.SetColor("_BaseColor", Color.white);
+        if (_grassFloorMat.HasProperty("_Color")) _grassFloorMat.SetColor("_Color", Color.white);
+        var grassMr = _grassFloor.GetComponent<MeshRenderer>();
+        grassMr.sharedMaterial = _grassFloorMat;
+        grassMr.shadowCastingMode = ShadowCastingMode.Off;
+        grassMr.receiveShadows = false;
+        _grassFloor.SetActive(false);
+
+        if (_roomFloor != null)
+            _roomFloor.transform.localScale = new Vector3(10.0f, 10.0f, 1f);
+    }
+
+    private static Texture2D BuildPastelGrassTexture(int size)
+    {
+        // Offline fallback matching MySEKAI's warm lime-green faceted triangle mosaic
+        var tex = new Texture2D(size, size, TextureFormat.RGBA32, true) { wrapMode = TextureWrapMode.Repeat, filterMode = FilterMode.Trilinear, anisoLevel = 8 };
+        Color[] palette =
+        {
+            new Color(0.61f, 0.82f, 0.28f, 1f),
+            new Color(0.66f, 0.86f, 0.31f, 1f),
+            new Color(0.71f, 0.89f, 0.36f, 1f),
+            new Color(0.56f, 0.78f, 0.25f, 1f),
+            new Color(0.75f, 0.90f, 0.42f, 1f),
+        };
+        var pixels = new Color[size * size];
+        Color bg = palette[1];
+        for (int i = 0; i < pixels.Length; i++) pixels[i] = bg;
+
+        var rng = new System.Random(920042);
+        for (int t = 0; t < 160; t++)
+        {
+            float cx = (float)(rng.NextDouble() * size);
+            float cy = (float)(rng.NextDouble() * size);
+            float r = (float)(12.0 + rng.NextDouble() * 34.0);
+            float a0 = (float)(rng.NextDouble() * Math.PI * 2.0);
+            float a1 = a0 + (float)(1.4 + rng.NextDouble() * 1.4);
+            float a2 = a1 + (float)(1.4 + rng.NextDouble() * 1.4);
+            Vector2 p0 = new Vector2(cx + Mathf.Cos(a0) * r, cy + Mathf.Sin(a0) * r);
+            Vector2 p1 = new Vector2(cx + Mathf.Cos(a1) * r, cy + Mathf.Sin(a1) * r);
+            Vector2 p2 = new Vector2(cx + Mathf.Cos(a2) * r, cy + Mathf.Sin(a2) * r);
+            Color col = palette[rng.Next(palette.Length)];
+            float alpha = 0.45f + (float)rng.NextDouble() * 0.35f;
+            int minX = Mathf.FloorToInt(Mathf.Min(p0.x, Mathf.Min(p1.x, p2.x)));
+            int maxX = Mathf.CeilToInt(Mathf.Max(p0.x, Mathf.Max(p1.x, p2.x)));
+            int minY = Mathf.FloorToInt(Mathf.Min(p0.y, Mathf.Min(p1.y, p2.y)));
+            int maxY = Mathf.CeilToInt(Mathf.Max(p0.y, Mathf.Max(p1.y, p2.y)));
+            float area = (p1.x - p0.x) * (p2.y - p0.y) - (p2.x - p0.x) * (p1.y - p0.y);
+            if (Mathf.Abs(area) < 1e-3f) continue;
+            float invA = 1f / area;
+            for (int y = minY; y <= maxY; y++)
+            {
+                int wy = ((y % size) + size) % size;
+                for (int x = minX; x <= maxX; x++)
+                {
+                    float u = ((p1.x - p0.x) * (y - p0.y) - (x - p0.x) * (p1.y - p0.y)) * invA;
+                    float v = ((p2.x - p1.x) * (y - p1.y) - (x - p1.x) * (p2.y - p1.y)) * invA;
+                    float w = 1f - u - v;
+                    if (u >= 0f && v >= 0f && w >= 0f)
+                    {
+                        int wx = ((x % size) + size) % size;
+                        pixels[wy * size + wx] = Color.Lerp(pixels[wy * size + wx], col, alpha);
+                    }
+                }
+            }
+        }
+        tex.SetPixels(pixels);
+        tex.Apply(true);
+        return tex;
+    }
+
+    private static void TryApplyGroundTexture(Material mat, string pngPath, ref Texture2D ownedTex, ref string loadedPath, Vector2 tiling)
+    {
+        if (mat == null || string.IsNullOrEmpty(pngPath) || !File.Exists(pngPath)) return;
+        if (string.Equals(loadedPath, pngPath, StringComparison.OrdinalIgnoreCase) && ownedTex != null) return;
+        try
+        {
+            byte[] bytes = File.ReadAllBytes(pngPath);
+            var tex = new Texture2D(2, 2, TextureFormat.RGBA32, true);
+            if (!tex.LoadImage(bytes, false))
+            {
+                Destroy(tex);
+                return;
+            }
+            tex.wrapMode = TextureWrapMode.Repeat;
+            tex.filterMode = FilterMode.Trilinear;
+            tex.anisoLevel = 8;
+            tex.Apply(true, true);
+            if (ownedTex != null) Destroy(ownedTex);
+            ownedTex = tex;
+            loadedPath = pngPath;
+            if (mat.HasProperty("_BaseMap")) { mat.SetTexture("_BaseMap", tex); mat.SetTextureScale("_BaseMap", tiling); }
+            if (mat.HasProperty("_MainTex")) { mat.SetTexture("_MainTex", tex); mat.SetTextureScale("_MainTex", tiling); }
+        }
+        catch (Exception ex)
+        {
+            Debug.LogWarning($"[MysekaiViewer] Ground texture load failed ({pngPath}): {ex.Message}");
+        }
     }
 
     private static Texture2D BuildPastelWoodFloorTexture(int size)
@@ -154,17 +265,26 @@ public partial class MysekaiViewer
             _floorDisc.transform.localScale = new Vector3(diameter, diameter, 1f);
     }
 
-    private void ApplyBackdrop(string name)
+    private void ApplyBackdrop(string name, string texturePath = null)
     {
         string key = string.IsNullOrEmpty(name) ? "light" : name.Trim().ToLowerInvariant();
         _currentBackdrop = key;
         if (_cam == null) return;
         if (_roomFloor != null) _roomFloor.SetActive(false);
+        if (_grassFloor != null) _grassFloor.SetActive(false);
 
         switch (key)
         {
+            case "grass":
+                TryApplyGroundTexture(_grassFloorMat, !string.IsNullOrEmpty(texturePath) ? texturePath : _cfg?.grassTexPath, ref _loadedGrassTex, ref _loadedGrassTexPath, new Vector2(4.5f, 4.5f));
+                _cam.backgroundColor = new Color(0.76f, 0.90f, 0.985f, 1f);
+                if (_floorDisc != null) _floorDisc.SetActive(true);
+                if (_floorMat != null) _floorMat.color = new Color(0.18f, 0.30f, 0.08f, 0.22f);
+                if (_grassFloor != null) _grassFloor.SetActive(true);
+                break;
             case "room":
-                _cam.backgroundColor = new Color(0.88f, 0.94f, 0.985f, 1f);
+                TryApplyGroundTexture(_roomFloorMat, !string.IsNullOrEmpty(texturePath) ? texturePath : _cfg?.roomTexPath, ref _loadedRoomTex, ref _loadedRoomTexPath, new Vector2(4.0f, 4.0f));
+                _cam.backgroundColor = new Color(0.955f, 0.925f, 0.885f, 1f);
                 if (_floorDisc != null) _floorDisc.SetActive(true);
                 if (_floorMat != null) _floorMat.color = new Color(0.28f, 0.22f, 0.16f, 0.22f);
                 if (_roomFloor != null) _roomFloor.SetActive(true);

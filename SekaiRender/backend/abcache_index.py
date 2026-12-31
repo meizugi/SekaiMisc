@@ -12,7 +12,7 @@ from .config import ABCACHE_PATH, BUNDLES_DIR, DATA_DIR
 
 CACHE_MAGIC = b"SSSKCACHE"
 SLIM_CACHE_PATH = DATA_DIR / "abcache_slim.msgpack"
-SLIM_CACHE_VERSION = 14
+SLIM_CACHE_VERSION = 15
 
 # Root prefixes needed by 3DMV, Gacha, Story Reader, Costume Viewer, Virtual Live Viewer, and MySEKAI Chibi Studio
 RELEVANT_PREFIXES = (
@@ -52,6 +52,8 @@ RELEVANT_PREFIXES = (
     "mysekai/effect/fixture/",
     "mysekai/effect/emoticon/",
     "mysekai/sound/se/fixture/",
+    "mysekai/site/field/home",
+    "mysekai/site/field/my_room_asset/skin/ext0001",
 )
 
 

@@ -11,7 +11,7 @@ from .abcache_index import AbcacheIndex, scan_local_bundles
 from .config import DATA_DIR, MASTER_DIR, UNIT_LABELS
 
 COSTUME_CACHE_PATH = DATA_DIR / "costumes_index.msgpack"
-COSTUME_CACHE_VERSION = 11
+COSTUME_CACHE_VERSION = 12
 
 
 class CostumeCatalog:
@@ -38,7 +38,7 @@ class CostumeCatalog:
 
     def _cache_signature(self) -> list[int]:
         sig: list[int] = [self._ab.source_sig[0], self._ab.source_sig[1]]
-        for fn in ("costume3ds.json", "costume3dModels.json", "costume3dModelOptionals.json"):
+        for fn in ("costume3ds.json", "costume3dModels.json", "costume3dModelOptionals.json", "cardCostume3ds.json", "cards.json"):
             p = MASTER_DIR / fn
             if p.is_file():
                 st = p.stat()
@@ -108,6 +108,53 @@ class CostumeCatalog:
             for r in self._read_master_json("costume3dModelOptionals.json")
         }
 
+        # Map each card-unlocked costume's base assetbundleName (and model asset) to its card owner characterId.
+        card_owner_by_thumb: dict[str, int] = {}
+        card_owner_by_model: dict[tuple[str, str], int] = {}
+        try:
+            cards_by_id = {
+                int(r["id"]): int(r["characterId"])
+                for r in self._read_master_json("cards.json")
+                if r.get("id") and r.get("characterId")
+            }
+            cc3d_rows = self._read_master_json("cardCostume3ds.json")
+            c3dm_by_cos: dict[int, list[dict[str, Any]]] = {}
+            for mr in c3dm:
+                c3dm_by_cos.setdefault(int(mr["costume3dId"]), []).append(mr)
+            for row in cc3d_rows:
+                owner_cid = cards_by_id.get(int(row.get("cardId") or 0), 0)
+                cos_id = int(row.get("costume3dId") or 0)
+                cos_row = c3ds.get(cos_id)
+                if not owner_cid or not cos_row:
+                    continue
+                t_ab = str(cos_row.get("assetbundleName") or "")
+                if t_ab:
+                    card_owner_by_thumb.setdefault(t_ab, owner_cid)
+                pt_c = str(cos_row.get("partType") or "")
+                for mr in c3dm_by_cos.get(cos_id, ()):
+                    mab = str(mr.get("assetbundleName") or "")
+                    if mab:
+                        card_owner_by_model.setdefault((pt_c, mab), owner_cid)
+                    opt_r = opt_by_model.get(int(mr["id"]))
+                    if opt_r and opt_r.get("assetbundleName"):
+                        card_owner_by_model.setdefault((pt_c, str(opt_r["assetbundleName"])), owner_cid)
+        except Exception:
+            pass
+
+        def _resolve_card_owner(part_type: str, model_ab: str, thumb_name: str, opt_ab: str = "") -> int:
+            if model_ab and (part_type, model_ab) in card_owner_by_model:
+                return card_owner_by_model[(part_type, model_ab)]
+            if opt_ab and (part_type, opt_ab) in card_owner_by_model:
+                return card_owner_by_model[(part_type, opt_ab)]
+            if thumb_name:
+                if thumb_name in card_owner_by_thumb:
+                    return card_owner_by_thumb[thumb_name]
+                if len(thumb_name) > 3 and thumb_name[-3] == "_" and thumb_name[-2:].isdigit():
+                    base_t = thumb_name[:-3]
+                    if base_t in card_owner_by_thumb:
+                        return card_owner_by_thumb[base_t]
+            return 0
+
         per_char: dict[int, dict[str, dict[str, dict[str, Any]]]] = {
             cid: {"body": {}, "hair": {}, "head": {}} for cid in self._characters
         }
@@ -169,6 +216,7 @@ class CostumeCatalog:
                         "bundle": base_bundle,
                         "colorBundle": color_bundle,
                         "size": sizes.get(base_bundle, 0) + (sizes.get(color_bundle, 0) if color_bundle else 0),
+                        "cardOwnerId": _resolve_card_owner("body", ab, thumb),
                         "_pub": pub_ms,
                         "_seq": seq,
                     }
@@ -187,6 +235,7 @@ class CostumeCatalog:
                         "thumb": thumb,
                         "bundle": face_bundle,
                         "size": sizes.get(face_bundle, 0),
+                        "cardOwnerId": _resolve_card_owner("hair", ab, thumb),
                         "_pub": pub_ms,
                         "_seq": seq,
                     }
@@ -211,6 +260,7 @@ class CostumeCatalog:
                         "colorName": color_name,
                         "bundle": face_bundle,
                         "size": sizes.get(face_bundle, 0),
+                        "cardOwnerId": _resolve_card_owner("head", ab, thumb),
                         "_pub": pub_ms,
                         "_seq": seq,
                     })
@@ -258,6 +308,7 @@ class CostumeCatalog:
                         "bundle": head_bundle,
                         "colorBundle": color_bundle,
                         "size": sizes.get(head_bundle, 0) + (sizes.get(color_bundle, 0) if color_bundle else 0),
+                        "cardOwnerId": _resolve_card_owner("head", ab, thumb, opt_ab),
                         "_pub": pub_ms,
                         "_seq": seq,
                     }
@@ -298,6 +349,8 @@ class CostumeCatalog:
                 matched["combinedFaceSize"] = h["size"]
                 if gid:
                     matched["groupId"] = gid
+                if h.get("cardOwnerId") and not matched.get("cardOwnerId"):
+                    matched["cardOwnerId"] = h["cardOwnerId"]
             else:
                 hah_asset = f"hah:{ab}"
                 key = f"{hah_asset}#{col_id}"
@@ -319,6 +372,7 @@ class CostumeCatalog:
                         "combinedFaceBundle": h["bundle"],
                         "combinedFaceSize": h["size"],
                         "size": h["size"],
+                        "cardOwnerId": h.get("cardOwnerId", 0),
                         "_pub": h["_pub"],
                         "_seq": h["_seq"],
                     }
@@ -441,6 +495,7 @@ class CostumeCatalog:
                     "bundle": "",
                     "colorBundle": "",
                     "size": 0,
+                    "cardOwnerId": 0,
                 }
             ] + sorted(
                 per_char[cid]["head"].values(),

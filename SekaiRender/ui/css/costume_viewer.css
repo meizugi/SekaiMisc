@@ -137,6 +137,91 @@
 .cv-swatch.is-pastel { background: #f3e9f6; }
 .cv-swatch.is-teal { background: #d6f1ef; }
 .cv-swatch.is-green { background: #00e000; }
+.cv-swatch.is-grass { background: linear-gradient(180deg, #b8e3fa 0% 38%, #8bd165 38% 100%); }
+.cv-swatch.is-room { background: linear-gradient(180deg, #f6eee2 0% 40%, #deb887 40% 100%); }
+
+/* Costume source filter bar (All / Card / Non-Card + compact character owner strip) */
+.costume-source-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+.modal-source-bar {
+  padding: 0 18px 8px;
+}
+
+.card-owner-strip {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1;
+  min-width: 180px;
+  overflow-x: auto;
+  padding: 2px 2px 4px;
+  scrollbar-width: thin;
+}
+
+.card-owner-all {
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 13px;
+  border: 1.5px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--ink-muted);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  flex: 0 0 auto;
+  transition: border-color 120ms var(--ease), color 120ms var(--ease), background 120ms var(--ease);
+}
+
+.card-owner-all:hover {
+  border-color: var(--sekai-teal);
+  color: var(--ink);
+}
+
+.card-owner-all.active {
+  border-color: var(--sekai-teal);
+  background: color-mix(in srgb, var(--sekai-teal) 14%, var(--surface));
+  color: var(--sekai-teal);
+}
+
+.card-owner-pill {
+  width: 26px;
+  height: 26px;
+  flex: 0 0 26px;
+  border-radius: 50%;
+  padding: 0;
+  border: 2px solid transparent;
+  background: var(--surface);
+  overflow: hidden;
+  cursor: pointer;
+  opacity: 0.72;
+  transition: transform 110ms var(--ease), border-color 110ms var(--ease), opacity 110ms var(--ease), box-shadow 110ms var(--ease);
+}
+
+.card-owner-pill img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.card-owner-pill:hover {
+  opacity: 1;
+  transform: scale(1.1);
+  border-color: var(--char-color, var(--sekai-teal));
+}
+
+.card-owner-pill.active {
+  opacity: 1;
+  border-color: var(--char-color, var(--sekai-teal));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--char-color, var(--sekai-teal)) 32%, transparent);
+  transform: scale(1.08);
+}
 
 .cv-hint-line {
   font-size: 11px;

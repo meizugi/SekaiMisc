@@ -484,6 +484,7 @@ class MysekaiCatalog:
                     "iconBundle": icon_bundle,
                     "iconUrl": f"/thumbs/mysekai_fixture/{icon_key}.webp" if icon_key else "",
                     "iconCached": bool(icon_key and (MYSEKAI_FIXTURE_THUMBS_DIR / f"{icon_key}.webp").is_file()),
+                    "siteType": str(f.get("mysekaiSettableSiteType") or "any"),
                     "officialUnits": [uid],
                 }
             else:
@@ -526,6 +527,7 @@ class MysekaiCatalog:
                 "iconBundle": icon_bundle,
                 "iconUrl": f"/thumbs/mysekai_fixture/{icon_key}.webp" if icon_key else "",
                 "iconCached": bool(icon_key and (MYSEKAI_FIXTURE_THUMBS_DIR / f"{icon_key}.webp").is_file()),
+                "siteType": str(f.get("mysekaiSettableSiteType") or "any"),
                 "officialUnits": [],
             }
 

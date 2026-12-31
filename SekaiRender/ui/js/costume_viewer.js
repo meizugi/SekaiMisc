@@ -2,7 +2,7 @@
 
 (() => {
   const S = window.Studio;
-  const { state, $, apiCall, setProgress, charThumbUrl, costumeThumbUrl, groupCostumeItems, collectMatchingSetParts } = S;
+  const { state, $, apiCall, setProgress, charThumbUrl, costumeThumbUrl, groupCostumeItems, collectCardOwners, renderCardOwnerStrip, collectMatchingSetParts } = S;
 
   const cv = {
     initialized: false,
@@ -10,6 +10,8 @@
     tab: "body", // "body" | "head" | "hair"
     query: "",
     localOnly: false,
+    sourceFilter: "all", // "all" | "card" | "noncard"
+    cardOwnerId: 0, // 0 = all card owners, 1..26 = specific character's cards
     catalog: null,
     bodyName: "",
     bodyDisplayName: "",
@@ -110,7 +112,32 @@
   }
 
   function groupItems(rawItems, localOnly, query) {
-    return groupCostumeItems(rawItems, localOnly, query);
+    return groupCostumeItems(rawItems, localOnly, query, {
+      source: cv.sourceFilter,
+      cardOwnerId: cv.cardOwnerId,
+    });
+  }
+
+  function renderCvSourceControls() {
+    document.querySelectorAll("#cvSourceGroup .seg").forEach((b) => {
+      b.classList.toggle("active", b.dataset.cvSource === cv.sourceFilter);
+    });
+    const strip = $("cvCardOwnerStrip");
+    if (!strip) return;
+    if (cv.sourceFilter !== "card" || !cv.catalog) {
+      strip.classList.add("hidden");
+      return;
+    }
+    const owners = collectCardOwners(cv.catalog);
+    if (cv.cardOwnerId > 0 && !owners.includes(cv.cardOwnerId)) {
+      cv.cardOwnerId = owners.includes(cv.characterId) ? cv.characterId : 0;
+    }
+    renderCardOwnerStrip(strip, owners, cv.cardOwnerId, (oid) => {
+      cv.cardOwnerId = oid;
+      renderCvSourceControls();
+      renderCostumeGrid();
+    });
+    strip.classList.remove("hidden");
   }
 
   function scheduleThumbHydration(thumbName, imgEl) {
@@ -494,6 +521,9 @@
     if (!ch) return;
     const charGen = ++cv.selectGen;
     cv.characterId = cid;
+    if (cv.sourceFilter === "card") {
+      cv.cardOwnerId = cid;
+    }
     cv.bodyName = useBnw ? (ch.bnwBody || ch.defaultBody) : ch.defaultBody;
     cv.bodyDisplayName = useBnw ? "Brand New World" : "Default";
     cv.bodyThumb = useBnw ? (ch.bnwBodyThumb || ch.defaultBodyThumb) : ch.defaultBodyThumb;
@@ -533,6 +563,7 @@
         resolveInitialCvSetAnchor();
         renderEquippedBar();
         renderInlineVariantsAndSets();
+        renderCvSourceControls();
         renderCostumeGrid();
       }
     } catch (err) {
@@ -617,6 +648,19 @@
     // Game-order tabs: Body -> Accessory -> Hairstyle
     document.querySelectorAll("#cvTabGroup .seg").forEach((btn) => {
       btn.addEventListener("click", () => setTab(btn.dataset.cvTab));
+    });
+
+    // Source filter: All / Card (with character owner picker) / Non-Card
+    document.querySelectorAll("#cvSourceGroup .seg").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const nextSrc = btn.dataset.cvSource || "all";
+        cv.sourceFilter = nextSrc;
+        if (nextSrc === "card") {
+          cv.cardOwnerId = cv.characterId || 0;
+        }
+        renderCvSourceControls();
+        renderCostumeGrid();
+      });
     });
 
     let searchT = 0;

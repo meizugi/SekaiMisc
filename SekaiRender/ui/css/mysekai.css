@@ -108,6 +108,32 @@
   flex-shrink: 0;
 }
 
+.ms-auto-ground-btn {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 11px;
+  border: 1.5px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--ink-muted);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  transition: border-color 120ms var(--ease), color 120ms var(--ease), background 120ms var(--ease);
+}
+
+.ms-auto-ground-btn:hover {
+  border-color: var(--sekai-teal);
+  color: var(--ink);
+}
+
+.ms-auto-ground-btn.active {
+  border-color: var(--sekai-teal);
+  background: color-mix(in srgb, var(--sekai-teal) 15%, var(--surface));
+  color: var(--sekai-teal);
+  box-shadow: 0 0 0 2px rgba(0, 171, 161, 0.22);
+}
+
 .ms-subtoolbar-row {
   display: flex;
   align-items: center;

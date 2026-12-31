@@ -37,6 +37,8 @@ public partial class MysekaiViewer : MonoBehaviour
         public string settingsBundle;
         public string idleMotion = "mov_cw_normal_idle001";
         public string backdrop = "light";
+        public string grassTexPath;
+        public string roomTexPath;
         public string cameraPreset = "front";
         public bool autoRotate;
         // Optional automated verification capture fields
@@ -108,6 +110,7 @@ public partial class MysekaiViewer : MonoBehaviour
     public class BackdropCommand
     {
         public string backdrop;
+        public string texturePath;
     }
 
     [Serializable]
@@ -199,6 +202,12 @@ public partial class MysekaiViewer : MonoBehaviour
     private Material _floorMat;
     private GameObject _roomFloor;
     private Material _roomFloorMat;
+    private Texture2D _loadedRoomTex;
+    private string _loadedRoomTexPath;
+    private GameObject _grassFloor;
+    private Material _grassFloorMat;
+    private Texture2D _loadedGrassTex;
+    private string _loadedGrassTexPath;
     private string _currentBackdrop = "light";
 
     private float _yawDeg = 180f;
@@ -434,6 +443,9 @@ public partial class MysekaiViewer : MonoBehaviour
         DestroyTrackedMaterials(_chibiClonedMaterials);
         if (_floorMat != null) Destroy(_floorMat);
         if (_roomFloorMat != null) Destroy(_roomFloorMat);
+        if (_grassFloorMat != null) Destroy(_grassFloorMat);
+        if (_loadedRoomTex != null) Destroy(_loadedRoomTex);
+        if (_loadedGrassTex != null) Destroy(_loadedGrassTex);
         foreach (var c in _seAudioClips.Values)
             if (c != null) Destroy(c);
         _seAudioClips.Clear();

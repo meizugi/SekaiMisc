@@ -204,12 +204,21 @@ window.Studio = (() => {
     return key ? `${thumbsBase()}/mysekai_fixture/${key}.webp` : "";
   }
 
-  function groupCostumeItems(rawItems, localOnly = false, query = "") {
+  function groupCostumeItems(rawItems, localOnly = false, query = "", filterOpts = null) {
     const q = (query || "").trim().toLowerCase();
+    const src = (filterOpts && filterOpts.source) || "all";
+    const ownerId = Number((filterOpts && filterOpts.cardOwnerId) || 0);
     const groups = [];
     const byKey = new Map();
     for (const it of rawItems || []) {
       if (localOnly && !it.downloaded) continue;
+      const itemOwner = Number(it.cardOwnerId || 0);
+      if (src === "card") {
+        if (itemOwner <= 0) continue;
+        if (ownerId > 0 && itemOwner !== ownerId) continue;
+      } else if (src === "noncard") {
+        if (itemOwner > 0) continue;
+      }
       if (q) {
         const hay = `${it.name || ""} ${it.assetName || ""} ${it.colorName || ""}`.toLowerCase();
         if (!hay.includes(q)) continue;
@@ -227,6 +236,51 @@ window.Studio = (() => {
       if (g.variants.length > 1) g.variants.sort((a, b) => (a.colorId || 1) - (b.colorId || 1));
     }
     return groups;
+  }
+
+  function collectCardOwners(catalog) {
+    const owners = new Set();
+    if (!catalog) return [];
+    for (const tab of ["body", "head", "hair"]) {
+      for (const it of catalog[tab] || []) {
+        const oid = Number(it.cardOwnerId || 0);
+        if (oid > 0) owners.add(oid);
+      }
+    }
+    const order = (state.characters || []).map((c) => c.id);
+    return Array.from(owners).sort((a, b) => {
+      const ia = order.indexOf(a);
+      const ib = order.indexOf(b);
+      if (ia >= 0 && ib >= 0) return ia - ib;
+      return a - b;
+    });
+  }
+
+  function renderCardOwnerStrip(container, owners, selectedOwnerId, onSelect) {
+    if (!container) return;
+    container.innerHTML = "";
+    const frag = document.createDocumentFragment();
+
+    const allBtn = document.createElement("button");
+    allBtn.type = "button";
+    allBtn.className = "card-owner-all" + (!selectedOwnerId ? " active" : "");
+    allBtn.textContent = "All";
+    allBtn.title = "All characters' card costumes";
+    allBtn.addEventListener("click", () => onSelect(0));
+    frag.appendChild(allBtn);
+
+    for (const cid of owners || []) {
+      const ch = state.charById[cid] || { name: `Char ${cid}`, color: "#00aba1" };
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "card-owner-pill" + (selectedOwnerId === cid ? " active" : "");
+      btn.style.setProperty("--char-color", ch.color || "#00aba1");
+      btn.title = `${ch.name}'s card costumes`;
+      btn.innerHTML = `<img src="${charThumbUrl(cid)}" loading="lazy" alt="" />`;
+      btn.addEventListener("click", () => onSelect(cid));
+      frag.appendChild(btn);
+    }
+    container.appendChild(frag);
   }
 
   function pickColorPreferred(items, prefColorId) {
@@ -281,6 +335,8 @@ window.Studio = (() => {
     areaBgThumbUrl,
     mysekaiFixtureThumbUrl,
     groupCostumeItems,
+    collectCardOwners,
+    renderCardOwnerStrip,
     pickColorPreferred,
     collectMatchingSetParts,
   };
