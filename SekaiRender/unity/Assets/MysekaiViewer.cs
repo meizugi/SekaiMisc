@@ -311,6 +311,9 @@ public partial class MysekaiViewer : MonoBehaviour
     private bool _fixtureFinished;
     private bool _fixtureHasChibiTrack;
     private bool _fixtureLooping;
+    private bool _fixtureHasLoopWindow;
+    private double _fixtureLoopStart;
+    private double _fixtureLoopEnd;
     private double _fixtureDuration;
     private float _fixtureAnchorRadius = 0.65f;
     private Vector3 _primaryAnchorPos;

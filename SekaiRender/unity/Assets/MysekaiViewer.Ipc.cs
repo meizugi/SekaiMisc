@@ -85,15 +85,29 @@ public partial class MysekaiViewer
 
         if (Input.GetMouseButtonDown(0))
         {
-            float now = Time.unscaledTime;
-            if (now - _lastClickTime < 0.28f)
-                ApplyCameraPreset("front", immediate: false);
-            _lastClickTime = now;
-            _draggingOrbit = true;
-            _lastMousePos = Input.mousePosition;
+            bool shiftHeld = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
+            if (shiftHeld)
+            {
+                _draggingPan = true;
+                _draggingOrbit = false;
+                _lastMousePos = Input.mousePosition;
+            }
+            else
+            {
+                float now = Time.unscaledTime;
+                if (now - _lastClickTime < 0.28f)
+                    ApplyCameraPreset("front", immediate: false);
+                _lastClickTime = now;
+                _draggingOrbit = true;
+                _lastMousePos = Input.mousePosition;
+            }
         }
         if (Input.GetMouseButtonUp(0))
+        {
             _draggingOrbit = false;
+            if (!Input.GetMouseButton(1) && !Input.GetMouseButton(2))
+                _draggingPan = false;
+        }
 
         if (Input.GetMouseButtonDown(1) || Input.GetMouseButtonDown(2))
         {
@@ -101,7 +115,10 @@ public partial class MysekaiViewer
             _lastMousePos = Input.mousePosition;
         }
         if (Input.GetMouseButtonUp(1) || Input.GetMouseButtonUp(2))
-            _draggingPan = false;
+        {
+            if (!Input.GetMouseButton(0))
+                _draggingPan = false;
+        }
 
         if (_draggingOrbit)
         {
@@ -117,14 +134,38 @@ public partial class MysekaiViewer
             _lastMousePos = Input.mousePosition;
             float panScale = _targetDistance * 0.0014f;
             _targetFocus -= (_cam.transform.right * delta.x + _cam.transform.up * delta.y) * panScale;
-            _targetFocus.y = Mathf.Clamp(_targetFocus.y, 0.05f, 2.0f);
-            _targetFocus.x = Mathf.Clamp(_targetFocus.x, -1.8f, 1.8f);
-            _targetFocus.z = Mathf.Clamp(_targetFocus.z, -1.8f, 1.8f);
+            _autoRotate = false;
+        }
+
+        if (_cam != null)
+        {
+            Vector3 keyMove = Vector3.zero;
+            Vector3 right = _cam.transform.right;
+            Vector3 fwd = _cam.transform.forward;
+            fwd.y = 0f;
+            if (fwd.sqrMagnitude > 0.0001f) fwd.Normalize();
+            if (Input.GetKey(KeyCode.D) || Input.GetKey(KeyCode.RightArrow)) keyMove += right;
+            if (Input.GetKey(KeyCode.A) || Input.GetKey(KeyCode.LeftArrow)) keyMove -= right;
+            if (Input.GetKey(KeyCode.E) || Input.GetKey(KeyCode.UpArrow)) keyMove += Vector3.up;
+            if (Input.GetKey(KeyCode.Q) || Input.GetKey(KeyCode.DownArrow)) keyMove -= Vector3.up;
+            if (Input.GetKey(KeyCode.W)) keyMove += fwd;
+            if (Input.GetKey(KeyCode.S)) keyMove -= fwd;
+            if (keyMove.sqrMagnitude > 0.0001f)
+            {
+                float moveSpeed = Mathf.Max(0.85f, _targetDistance * 0.55f);
+                if (Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift))
+                    moveSpeed *= 2.0f;
+                _targetFocus += keyMove.normalized * (moveSpeed * dt);
+                _autoRotate = false;
+            }
+            _targetFocus.y = Mathf.Clamp(_targetFocus.y, -0.10f, 4.5f);
+            _targetFocus.x = Mathf.Clamp(_targetFocus.x, -6.0f, 6.0f);
+            _targetFocus.z = Mathf.Clamp(_targetFocus.z, -6.0f, 6.0f);
         }
 
         float scroll = Input.mouseScrollDelta.y;
         if (Mathf.Abs(scroll) > 0.001f)
-            _targetDistance = Mathf.Clamp(_targetDistance * Mathf.Pow(0.88f, scroll), 0.55f, 7.5f);
+            _targetDistance = Mathf.Clamp(_targetDistance * Mathf.Pow(0.88f, scroll), 0.35f, 10.0f);
 
         if (_autoRotate && !_draggingOrbit)
             _targetYawDeg += 26f * dt;

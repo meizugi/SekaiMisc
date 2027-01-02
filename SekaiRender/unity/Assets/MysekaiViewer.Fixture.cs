@@ -193,14 +193,24 @@ public partial class MysekaiViewer
             Animator fixAnim = fixAnims.Length > 0 ? fixAnims[0] : null;
 
             int boundFixIdx = 0;
+            int boundControlEffects = 0;
             double maxAnimEnd = 0.0;
             var charTracks = new List<AnimationTrack>();
             bool hasExactCharTrack = HasExactCharacterAnimatorTrack(chosen);
+
+            _fixtureHasLoopWindow = false;
+            _fixtureLoopStart = 0.0;
+            _fixtureLoopEnd = 0.0;
+
+            var fixtureParticles = CollectFixtureParticles(_fixtureRoot);
+            Dictionary<ControlPlayableAsset, string> effectBindByAsset = null;
+            Dictionary<PropertyName, string> effectBindByExposed = null;
 
             foreach (var track in chosen.GetOutputTracks())
             {
                 if (track == null) continue;
                 string tn = track.name ?? "";
+                string typeName = track.GetType().Name ?? "";
 
                 if (track is AnimationTrack animTrack)
                 {
@@ -229,8 +239,21 @@ public partial class MysekaiViewer
                         charTracks.Add(animTrack);
                     }
                 }
+                else if (track is ControlTrack controlTrack)
+                {
+                    int boundOnTrack = BindControlTrackEffects(
+                        controlTrack, _fixtureDirector, fixtureParticles, tlAb, chosen,
+                        ref effectBindByAsset, ref effectBindByExposed);
+                    boundControlEffects += boundOnTrack;
+                    try { track.muted = boundOnTrack == 0; } catch { }
+                }
                 else
                 {
+                    // Extract official JP LoopFlagTrack / FixtureIdleAnimationLoopFlagTrack windows
+                    // (from LoopFlagBehaviour.OnBehaviourPause / FixtureIdleAnimationLoopFlagBehaviour.OnBehaviourPause)
+                    // while keeping the track muted so stubbed in-game NPC/EventDispatcher calls never fire.
+                    if (typeName.IndexOf("LoopFlag", StringComparison.OrdinalIgnoreCase) >= 0)
+                        ExtractLoopFlagWindow(track);
                     try { track.muted = true; } catch { }
                 }
             }
@@ -377,7 +400,7 @@ public partial class MysekaiViewer
             double tlDur = 0.0;
             try { tlDur = chosen.duration; } catch { }
             _fixtureDuration = Math.Max(1.0, Math.Max(maxAnimEnd, tlDur));
-            _fixtureLooping = cmd.loop || boundChibiTracks == 0;
+            _fixtureLooping = cmd.loop || boundChibiTracks == 0 || _fixtureHasLoopWindow;
             _fixtureHasChibiTrack = boundChibiTracks > 0;
             _fixtureActive = true;
             _fixtureFinished = false;
@@ -479,7 +502,7 @@ public partial class MysekaiViewer
             bool snapCam = !string.IsNullOrEmpty(_cfg?.capturePath);
             FrameFixtureBounds(frameBounds, faceYaw, snapCam);
 
-            Debug.Log($"[MysekaiViewer] Playing fixture '{cmd.fixtureName}' timeline='{chosen.name}' surface='{requestedSurface}' elevY={fixtureElevY:F2} dur={_fixtureDuration:F2}s actors={1 + _companions.Count} chibiTracks={boundChibiTracks} startLoc={(primaryStartLoc != null ? primaryStartLoc.name : "front_bounds")} faceYaw={faceYaw:F1}");
+            Debug.Log($"[MysekaiViewer] Playing fixture '{cmd.fixtureName}' timeline='{chosen.name}' surface='{requestedSurface}' elevY={fixtureElevY:F2} dur={_fixtureDuration:F2}s actors={1 + _companions.Count} chibiTracks={boundChibiTracks} fxBound={boundControlEffects} loopWin={(_fixtureHasLoopWindow ? $"{_fixtureLoopStart:F2}-{_fixtureLoopEnd:F2}s" : "none")} startLoc={(primaryStartLoc != null ? primaryStartLoc.name : "front_bounds")} faceYaw={faceYaw:F1}");
         }
         else
         {
@@ -799,10 +822,208 @@ public partial class MysekaiViewer
         return ped;
     }
 
+    private static Dictionary<string, GameObject> CollectFixtureParticles(GameObject fixtureRoot)
+    {
+        var map = new Dictionary<string, GameObject>(StringComparer.OrdinalIgnoreCase);
+        if (fixtureRoot == null) return map;
+        foreach (var ps in fixtureRoot.GetComponentsInChildren<ParticleSystem>(true))
+        {
+            if (ps == null || ps.gameObject == null) continue;
+            string n = ps.gameObject.name;
+            if (!string.IsNullOrEmpty(n) && !map.ContainsKey(n))
+                map[n] = ps.gameObject;
+        }
+        return map;
+    }
+
+    private static void CollectTimelineEffectBindings(
+        AssetBundle tlAb,
+        TimelineAsset chosen,
+        Dictionary<ControlPlayableAsset, string> byAsset,
+        Dictionary<PropertyName, string> byExposed)
+    {
+        if (tlAb == null || chosen == null) return;
+        try
+        {
+            var prefabs = tlAb.LoadAllAssets<GameObject>();
+            if (prefabs == null || prefabs.Length == 0) return;
+
+            // Prefer the NPCFixtureTimelineView prefab whose PlayableDirector references `chosen`
+            MonoBehaviour matchedView = null;
+            MonoBehaviour fallbackView = null;
+            foreach (var go in prefabs)
+            {
+                if (go == null) continue;
+                foreach (var mb in go.GetComponentsInChildren<MonoBehaviour>(true))
+                {
+                    if (mb == null) continue;
+                    string tn = mb.GetType().Name ?? "";
+                    if (tn != "NPCFixtureTimelineView" && tn != "PlayerFixtureTimelineView") continue;
+                    if (fallbackView == null) fallbackView = mb;
+                    var dir = GetFieldOrPropValue(mb, "_playableDirector") as PlayableDirector
+                              ?? go.GetComponentInChildren<PlayableDirector>(true);
+                    if (dir != null && dir.playableAsset == chosen)
+                    {
+                        matchedView = mb;
+                        break;
+                    }
+                }
+                if (matchedView != null) break;
+            }
+
+            var targetView = matchedView ?? fallbackView;
+            if (targetView == null) return;
+            var listObj = GetFieldOrPropValue(targetView, "_effectDataList") as System.Collections.IEnumerable;
+            if (listObj == null) return;
+
+            foreach (var entry in listObj)
+            {
+                if (entry == null) continue;
+                string bindName = GetFieldOrPropValue(entry, "BindName") as string;
+                if (string.IsNullOrEmpty(bindName)) continue;
+                var cpa = GetFieldOrPropValue(entry, "ControlPlayableAsset") as ControlPlayableAsset;
+                if (cpa != null && !byAsset.ContainsKey(cpa))
+                    byAsset[cpa] = bindName;
+                object expObj = GetFieldOrPropValue(entry, "ExposedName");
+                if (expObj is PropertyName pn && !PropertyName.IsNullOrEmpty(pn) && !byExposed.ContainsKey(pn))
+                    byExposed[pn] = bindName;
+            }
+        }
+        catch (Exception ex)
+        {
+            Debug.LogWarning($"[MysekaiViewer] Effect binding metadata scan warning: {ex.Message}");
+        }
+    }
+
+    private static int BindControlTrackEffects(
+        ControlTrack track,
+        PlayableDirector director,
+        Dictionary<string, GameObject> fixtureParticles,
+        AssetBundle tlAb,
+        TimelineAsset chosen,
+        ref Dictionary<ControlPlayableAsset, string> byAsset,
+        ref Dictionary<PropertyName, string> byExposed)
+    {
+        if (track == null || director == null) return 0;
+        int bound = 0;
+        foreach (var clip in track.GetClips())
+        {
+            if (clip == null || !(clip.asset is ControlPlayableAsset cpa)) continue;
+            if (cpa.prefabGameObject != null)
+            {
+                bound++;
+                continue;
+            }
+            PropertyName expName = cpa.sourceGameObject.exposedName;
+            if (PropertyName.IsNullOrEmpty(expName)) continue;
+
+            // Fast path: ControlTrack clip displayName usually matches the fixture ParticleSystem GameObject directly
+            string displayKey = (clip.displayName ?? "").Trim();
+            if (!string.IsNullOrEmpty(displayKey) &&
+                fixtureParticles.TryGetValue(displayKey, out var directGo) && directGo != null)
+            {
+                director.SetReferenceValue(expName, directGo);
+                bound++;
+                continue;
+            }
+
+            // Fallback: lazily scan NPCFixtureTimelineView._effectDataList only when displayName didn't match
+            if (byAsset == null)
+            {
+                byAsset = new Dictionary<ControlPlayableAsset, string>();
+                byExposed = new Dictionary<PropertyName, string>();
+                CollectTimelineEffectBindings(tlAb, chosen, byAsset, byExposed);
+            }
+
+            string bindName = null;
+            if (!byAsset.TryGetValue(cpa, out bindName) || string.IsNullOrEmpty(bindName))
+                byExposed.TryGetValue(expName, out bindName);
+            if (string.IsNullOrEmpty(bindName)) continue;
+
+            if (fixtureParticles.TryGetValue(bindName.Trim(), out var targetGo) && targetGo != null)
+            {
+                director.SetReferenceValue(expName, targetGo);
+                bound++;
+            }
+        }
+        return bound;
+    }
+
+    private void ExtractLoopFlagWindow(TrackAsset track)
+    {
+        if (track == null) return;
+        foreach (var clip in track.GetClips())
+        {
+            if (clip == null || clip.asset == null || clip.duration <= 0.05) continue;
+            string assetType = clip.asset.GetType().Name ?? "";
+            if (assetType == "LoopFlagClip")
+            {
+                object lfObj = GetFieldOrPropValue(clip.asset, "_loopFlag");
+                bool isLoop = lfObj is bool b && b;
+                if (isLoop)
+                {
+                    _fixtureHasLoopWindow = true;
+                    _fixtureLoopStart = clip.start;
+                    _fixtureLoopEnd = clip.end;
+                    return;
+                }
+            }
+            else if (assetType == "FixtureIdleAnimationLoopFlagClip")
+            {
+                int loopCount = ConvertToInt(GetFieldOrPropValue(clip.asset, "_loopCount"), 0);
+                if (loopCount > 0)
+                {
+                    _fixtureHasLoopWindow = true;
+                    _fixtureLoopStart = clip.start;
+                    _fixtureLoopEnd = clip.end;
+                    return;
+                }
+            }
+        }
+    }
+
     private void UpdateFixturePlayback(float dt)
     {
         if (!_fixtureActive || _fixtureDirector == null) return;
         if (_fixtureFinished) return;
+
+        // Official in-game LoopFlagBehaviour.OnBehaviourPause behavior:
+        // rewind PlayableDirector.time by the LoopFlagClip duration to seamlessly loop the middle section.
+        if (_fixtureLooping && _fixtureHasLoopWindow && _fixtureLoopEnd > _fixtureLoopStart + 0.05)
+        {
+            double loopTrig = _fixtureLoopEnd - 0.03;
+            if (_fixtureDirector.time >= loopTrig)
+            {
+                double loopDur = _fixtureLoopEnd - _fixtureLoopStart;
+                double nextT = _fixtureLoopStart + ((_fixtureDirector.time - _fixtureLoopStart) % loopDur);
+                if (nextT < _fixtureLoopStart || nextT >= _fixtureLoopEnd) nextT = _fixtureLoopStart;
+                _lastEyeCueIdx = -1;
+                _lastMouthCueIdx = -1;
+                _activeMouthAppliedIdx = -1;
+                _lastFixtureCharEyeIdx = -1;
+                _lastFixtureCharMouthIdx = -1;
+                for (int i = 0; i < _fixtureSeCues.Count; i++)
+                {
+                    if (_fixtureSeCues[i].start >= _fixtureLoopStart - 0.05)
+                    {
+                        var sc = _fixtureSeCues[i];
+                        sc.triggered = false;
+                        sc.stopped = false;
+                        _fixtureSeCues[i] = sc;
+                    }
+                }
+                for (int i = 0; i < _companions.Count; i++)
+                {
+                    _companions[i].lastEyeCueIdx = -1;
+                    _companions[i].lastMouthCueIdx = -1;
+                    _companions[i].activeMouthAppliedIdx = -1;
+                }
+                _fixtureDirector.time = nextT;
+                _fixtureDirector.Evaluate();
+                UpdateFixtureFacialCues(nextT);
+                return;
+            }
+        }
 
         double holdTime = Math.Max(0.0, _fixtureDuration - 0.05);
         if (_fixtureDirector.time >= holdTime)
@@ -844,6 +1065,9 @@ public partial class MysekaiViewer
         _fixtureActive = false;
         _fixtureFinished = false;
         _fixtureHasChibiTrack = false;
+        _fixtureHasLoopWindow = false;
+        _fixtureLoopStart = 0.0;
+        _fixtureLoopEnd = 0.0;
         _fixtureEyeCues.Clear();
         _fixtureMouthCues.Clear();
         _fixtureLipSyncWindows.Clear();
