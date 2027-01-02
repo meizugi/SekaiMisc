@@ -88,8 +88,8 @@ public partial class MysekaiViewer
             bool shiftHeld = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
             if (shiftHeld)
             {
-                _draggingPan = true;
-                _draggingOrbit = false;
+                _draggingOrbit = true;
+                _draggingPan = false;
                 _lastMousePos = Input.mousePosition;
             }
             else
@@ -98,23 +98,38 @@ public partial class MysekaiViewer
                 if (now - _lastClickTime < 0.28f)
                     ApplyCameraPreset("front", immediate: false);
                 _lastClickTime = now;
-                _draggingOrbit = true;
+                _draggingPan = true;
+                _draggingOrbit = false;
                 _lastMousePos = Input.mousePosition;
             }
         }
         if (Input.GetMouseButtonUp(0))
         {
-            _draggingOrbit = false;
-            if (!Input.GetMouseButton(1) && !Input.GetMouseButton(2))
+            if (!Input.GetMouseButton(2))
                 _draggingPan = false;
+            if (!Input.GetMouseButton(1))
+                _draggingOrbit = false;
         }
 
-        if (Input.GetMouseButtonDown(1) || Input.GetMouseButtonDown(2))
+        if (Input.GetMouseButtonDown(1))
         {
-            _draggingPan = true;
+            _draggingOrbit = true;
+            _draggingPan = false;
             _lastMousePos = Input.mousePosition;
         }
-        if (Input.GetMouseButtonUp(1) || Input.GetMouseButtonUp(2))
+        if (Input.GetMouseButtonUp(1))
+        {
+            if (!Input.GetMouseButton(0))
+                _draggingOrbit = false;
+        }
+
+        if (Input.GetMouseButtonDown(2))
+        {
+            _draggingPan = true;
+            _draggingOrbit = false;
+            _lastMousePos = Input.mousePosition;
+        }
+        if (Input.GetMouseButtonUp(2))
         {
             if (!Input.GetMouseButton(0))
                 _draggingPan = false;
