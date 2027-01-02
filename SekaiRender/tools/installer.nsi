@@ -101,11 +101,16 @@ Section "${APP_NAME} (Required)" SecCore
   RMDir /r "$INSTDIR\_internal"
 
   ; Always overwrite application, Unity player, and tool binaries
+  ClearErrors
   SetOverwrite on
   File "${STAGE_DIR}\${APP_EXE}"
   File /r "${STAGE_DIR}\_internal"
   File /r "${STAGE_DIR}\player"
   File /r "${STAGE_DIR}\tools"
+  IfErrors 0 core_files_ok
+    SetErrorLevel 2
+    Abort "Failed to overwrite SekaiRender files. Close any running SekaiRender windows and try again."
+  core_files_ok:
 
   ; Preserve newer in-app updated JP master DB / abcache / bundles on upgrade,
   ; while installing bundled data for fresh installs and older installations.

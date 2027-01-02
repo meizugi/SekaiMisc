@@ -19,6 +19,16 @@ ProgressCallback = Callable[[dict[str, Any]], None]
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
 
 
+def _find_powershell_exe() -> str:
+    """Resolve full Windows PowerShell 5.1 path so updater does not depend on user PATH."""
+    if os.name == "nt":
+        sys_root = os.environ.get("SystemRoot") or r"C:\Windows"
+        full = Path(sys_root) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+        if full.is_file():
+            return str(full)
+    return shutil.which("powershell") or "powershell"
+
+
 def parse_semver(tag: str) -> tuple[int, ...]:
     """Parse tags like 'v1.2.3' or '1.2.3-beta' into comparable integer tuples."""
     clean = (tag or "").strip().lstrip("vV")
@@ -450,16 +460,213 @@ def download_and_stage_update(
 
         wait_block = f"""$ErrorActionPreference = 'Stop'
 $logFile = '{_ps_quote(log_path)}'
-function Log($m) {{ Add-Content -LiteralPath $logFile -Value ("[" + (Get-Date -Format 'HH:mm:ss') + "] " + $m) }}
+$dst = '{_ps_quote(app_dir)}'
+$exePath = '{_ps_quote(exe_path)}'
+$stageRoot = '{_ps_quote(str(stage_root))}'
+$fallbackOpenTarget = $stageRoot
+$statusForm = $null
+$statusLabel = $null
+$statusSub = $null
+$hasWinForms = $false
+try {{
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+    $hasWinForms = $true
+}} catch {{ }}
+
+function Log($m) {{
+    Add-Content -LiteralPath $logFile -Value ("[" + (Get-Date -Format 'HH:mm:ss') + "] " + $m)
+}}
+
+function Show-UpdaterWindow([string]$msg) {{
+    if (-not $hasWinForms) {{ return }}
+    try {{
+        $f = New-Object System.Windows.Forms.Form
+        $f.Text = 'SekaiRender Updater'
+        $f.Size = New-Object System.Drawing.Size(440, 145)
+        $f.StartPosition = 'CenterScreen'
+        $f.FormBorderStyle = 'FixedDialog'
+        $f.MaximizeBox = $false
+        $f.MinimizeBox = $false
+        $f.ControlBox = $false
+        $f.TopMost = $true
+        $f.BackColor = [System.Drawing.Color]::FromArgb(244, 247, 251)
+
+        $lbl = New-Object System.Windows.Forms.Label
+        $lbl.Location = New-Object System.Drawing.Point(20, 18)
+        $lbl.Size = New-Object System.Drawing.Size(395, 24)
+        $lbl.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
+        $lbl.Text = $msg
+        $f.Controls.Add($lbl)
+
+        $sub = New-Object System.Windows.Forms.Label
+        $sub.Location = New-Object System.Drawing.Point(20, 44)
+        $sub.Size = New-Object System.Drawing.Size(395, 20)
+        $sub.Font = New-Object System.Drawing.Font('Segoe UI', 8.5)
+        $sub.ForeColor = [System.Drawing.Color]::FromArgb(90, 102, 118)
+        $sub.Text = 'Please wait - SekaiRender will reopen automatically.'
+        $f.Controls.Add($sub)
+
+        $pb = New-Object System.Windows.Forms.ProgressBar
+        $pb.Location = New-Object System.Drawing.Point(20, 74)
+        $pb.Size = New-Object System.Drawing.Size(390, 18)
+        $pb.Style = [System.Windows.Forms.ProgressBarStyle]::Marquee
+        $pb.MarqueeAnimationSpeed = 28
+        $f.Controls.Add($pb)
+
+        $f.Show()
+        $f.Activate()
+        [System.Windows.Forms.Application]::DoEvents()
+        $script:statusForm = $f
+        $script:statusLabel = $lbl
+        $script:statusSub = $sub
+    }} catch {{ }}
+}}
+
+function Set-UpdaterStatus([string]$msg, [string]$subText = '') {{
+    if ($script:statusLabel) {{
+        try {{
+            $script:statusLabel.Text = $msg
+            if ($subText -ne '') {{ $script:statusSub.Text = $subText }}
+            [System.Windows.Forms.Application]::DoEvents()
+        }} catch {{ }}
+    }}
+}}
+
+function Close-UpdaterWindow() {{
+    if ($script:statusForm) {{
+        try {{ $script:statusForm.Close(); $script:statusForm.Dispose() }} catch {{ }}
+        $script:statusForm = $null
+        $script:statusLabel = $null
+        $script:statusSub = $null
+    }}
+}}
+
+function Wait-ProcessWithUI($proc, [string]$baseMsg) {{
+    $null = $proc.Handle
+    $t0 = Get-Date
+    while (-not $proc.HasExited) {{
+        $sec = [int]((Get-Date) - $t0).TotalSeconds
+        Set-UpdaterStatus $baseMsg ("Elapsed: " + $sec + "s - do not launch SekaiRender manually.")
+        Start-Sleep -Milliseconds 150
+    }}
+    $proc.WaitForExit()
+}}
+
+function Wait-AppDirUnlocked([string]$dir, [string]$exe) {{
+    $normDir = $dir.TrimEnd('\\') + '\\'
+    for ($i = 0; $i -lt 50; $i++) {{
+        $blocking = @()
+        foreach ($pn in @('SekaiRender', 'SekaiMvPlayer')) {{
+            foreach ($p in (Get-Process -Name $pn -ErrorAction SilentlyContinue)) {{
+                try {{
+                    if ($p.Path -and $p.Path.StartsWith($normDir, [System.StringComparison]::OrdinalIgnoreCase)) {{
+                        $blocking += $p
+                    }}
+                }} catch {{ }}
+            }}
+        }}
+        if ($blocking.Count -eq 0) {{ break }}
+        Set-UpdaterStatus 'Waiting for SekaiRender to finish closing...' ("Closing remaining processes (" + $blocking.Count + ")...")
+        Start-Sleep -Milliseconds 300
+    }}
+    for ($i = 0; $i -lt 40; $i++) {{
+        if (-not (Test-Path -LiteralPath $exe)) {{ return }}
+        try {{
+            $fs = [System.IO.File]::Open($exe, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+            $fs.Close()
+            return
+        }} catch {{
+            Set-UpdaterStatus 'Waiting for Windows to release app files...' 'Almost ready to install...'
+            Start-Sleep -Milliseconds 350
+        }}
+    }}
+}}
+
+$backupExe = Join-Path $dst 'SekaiRender.exe.upd_bak'
+$backupInt = Join-Path $dst '_internal.upd_bak'
+$dstInt = Join-Path $dst '_internal'
+$movedExe = $false
+$movedInt = $false
+
+function Backup-OldAppFiles() {{
+    if (Test-Path -LiteralPath $backupExe) {{ Remove-Item -LiteralPath $backupExe -Force -ErrorAction SilentlyContinue }}
+    if (Test-Path -LiteralPath $backupInt) {{ Remove-Item -LiteralPath $backupInt -Recurse -Force -ErrorAction SilentlyContinue }}
+    for ($try = 1; $try -le 20; $try++) {{
+        try {{
+            if (-not $script:movedExe -and (Test-Path -LiteralPath $exePath)) {{
+                Move-Item -LiteralPath $exePath -Destination $backupExe -Force
+                $script:movedExe = $true
+            }}
+            if (-not $script:movedInt -and (Test-Path -LiteralPath $dstInt)) {{
+                Move-Item -LiteralPath $dstInt -Destination $backupInt -Force
+                $script:movedInt = $true
+            }}
+            Log "Staged old app files cleanly on attempt $try."
+            return
+        }} catch {{
+            Log "Lock wait attempt $try failed: $($_.Exception.Message)"
+            Set-UpdaterStatus 'Waiting for files to unlock...' ("Retry $try/20...")
+            Start-Sleep -Milliseconds 500
+        }}
+    }}
+    throw "Could not unlock SekaiRender.exe or _internal/ after 20 retries. Close any open SekaiRender windows and try again."
+}}
+
+function Restore-OldAppFiles() {{
+    try {{
+        if ($script:movedExe -and (Test-Path -LiteralPath $backupExe)) {{
+            if (Test-Path -LiteralPath $exePath) {{ Remove-Item -LiteralPath $exePath -Force -ErrorAction SilentlyContinue }}
+            Move-Item -LiteralPath $backupExe -Destination $exePath -Force
+            $script:movedExe = $false
+        }}
+        if ($script:movedInt -and (Test-Path -LiteralPath $backupInt)) {{
+            if (Test-Path -LiteralPath $dstInt) {{ Remove-Item -LiteralPath $dstInt -Recurse -Force -ErrorAction SilentlyContinue }}
+            Move-Item -LiteralPath $backupInt -Destination $dstInt -Force
+            $script:movedInt = $false
+        }}
+    }} catch {{
+        Log ("Rollback warning: " + $_.Exception.Message)
+    }}
+}}
+
+function Cleanup-OldAppBackups() {{
+    if (Test-Path -LiteralPath $backupExe) {{ Remove-Item -LiteralPath $backupExe -Force -ErrorAction SilentlyContinue }}
+    if (Test-Path -LiteralPath $backupInt) {{ Remove-Item -LiteralPath $backupInt -Recurse -Force -ErrorAction SilentlyContinue }}
+}}
+
 Set-Content -LiteralPath $logFile -Value ("[" + (Get-Date -Format 'HH:mm:ss') + "] Updater started (kind={kind}, waitPid={pid})")
 try {{
+    Show-UpdaterWindow 'Waiting for SekaiRender to close...'
     $appPid = {pid}
     for ($i = 0; $i -lt 80; $i++) {{
         if (-not (Get-Process -Id $appPid -ErrorAction SilentlyContinue)) {{ break }}
-        Start-Sleep -Milliseconds 300
+        Set-UpdaterStatus 'Waiting for SekaiRender to close...'
+        Start-Sleep -Milliseconds 250
     }}
-    Start-Sleep -Milliseconds 800
-    Log "Parent PID $appPid exited."
+    Start-Sleep -Milliseconds 500
+    Wait-AppDirUnlocked $dst $exePath
+    Log "Parent PID $appPid exited and app files are unlocked."
+"""
+
+        catch_block = """} catch {
+    $errMsg = $_.Exception.Message
+    Log ("ERROR: " + $_.Exception.ToString())
+    Restore-OldAppFiles
+    Close-UpdaterWindow
+    if ($hasWinForms) {
+        try {
+            $detail = "SekaiRender could not finish installing the update automatically:`r`n`r`n$errMsg`r`n`r`nLog: $logFile`r`n`r`nYour previous version was kept intact. You can run the downloaded installer manually from the folder that opens next."
+            [System.Windows.Forms.MessageBox]::Show($detail, 'SekaiRender Update Failed', [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Warning) | Out-Null
+            if (Test-Path -LiteralPath $fallbackOpenTarget) {
+                Start-Process -FilePath 'explorer.exe' -ArgumentList ('/select,"' + $fallbackOpenTarget + '"')
+            }
+        } catch { }
+    }
+    exit 1
+} finally {
+    Close-UpdaterWindow
+}
 """
 
         if kind == "installer_then_patch":
@@ -522,18 +729,24 @@ try {{
 
             # Run silent base NSIS installer first (upgrades Unity player), then overlay latest app patch
             script = wait_block + f"""    $installer = '{_ps_quote(str(installer_path))}'
+    $fallbackOpenTarget = $installer
     $src = '{_ps_quote(str(src_root))}'
-    $dst = '{_ps_quote(app_dir)}'
-    $dstInt = Join-Path $dst '_internal'
+    Backup-OldAppFiles
     Log "Step 1/2: Running silent base installer: $installer /S /D=$dst"
-    $proc = Start-Process -FilePath $installer -ArgumentList ("/S /D=" + $dst) -Wait -PassThru
+    Set-UpdaterStatus 'Installing SekaiRender update (Step 1/2: Unity player)...'
+    $proc = Start-Process -FilePath $installer -ArgumentList ("/S /D=" + $dst) -PassThru
+    Wait-ProcessWithUI $proc 'Installing SekaiRender update (Step 1/2: Unity player)...'
     Log ("Base installer exited with code " + $proc.ExitCode)
     if ($proc.ExitCode -ne 0) {{ throw ("Base installer failed with exit code " + $proc.ExitCode) }}
-    Start-Sleep -Milliseconds 800
+    if (-not (Test-Path -LiteralPath $exePath) -or -not (Test-Path -LiteralPath $dstInt)) {{
+        throw "Base installer finished without writing SekaiRender.exe or _internal/."
+    }}
+    Start-Sleep -Milliseconds 500
     Log "Step 2/2: Applying latest app patch overlay from $src"
+    Set-UpdaterStatus 'Installing SekaiRender update (Step 2/2: App patch)...'
     for ($try = 1; $try -le 10; $try++) {{
         try {{
-            Copy-Item -LiteralPath (Join-Path $src 'SekaiRender.exe') -Destination (Join-Path $dst 'SekaiRender.exe') -Force
+            Copy-Item -LiteralPath (Join-Path $src 'SekaiRender.exe') -Destination $exePath -Force
             if (Test-Path -LiteralPath $dstInt) {{ Remove-Item -LiteralPath $dstInt -Recurse -Force }}
             Copy-Item -LiteralPath (Join-Path $src '_internal') -Destination $dstInt -Recurse -Force
             break
@@ -543,16 +756,14 @@ try {{
             Start-Sleep -Milliseconds 600
         }}
     }}
+    Cleanup-OldAppBackups
     Log "Combined update complete. Relaunching SekaiRender..."
-    Start-Process -FilePath '{_ps_quote(exe_path)}' -WorkingDirectory $dst
+    Set-UpdaterStatus 'Update complete! Relaunching SekaiRender...'
+    Start-Process -FilePath $exePath -WorkingDirectory $dst
     Start-Sleep -Seconds 2
-    Remove-Item -LiteralPath '{_ps_quote(str(stage_root))}' -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $stageRoot -Recurse -Force -ErrorAction SilentlyContinue
     Log "Update complete."
-}} catch {{
-    Log ("ERROR: " + $_.Exception.ToString())
-    exit 1
-}}
-"""
+""" + catch_block
         else:
             pkg_path = stage_root / Path(asset_name).name
             if on_progress:
@@ -581,50 +792,45 @@ try {{
                     return {"ok": False, "error": str(exc)}
 
                 script = wait_block + f"""    $src = '{_ps_quote(str(src_root))}'
-    $dst = '{_ps_quote(app_dir)}'
-    $dstInt = Join-Path $dst '_internal'
-    for ($try = 1; $try -le 10; $try++) {{
-        try {{
-            Copy-Item -LiteralPath (Join-Path $src 'SekaiRender.exe') -Destination (Join-Path $dst 'SekaiRender.exe') -Force
-            if (Test-Path -LiteralPath $dstInt) {{ Remove-Item -LiteralPath $dstInt -Recurse -Force }}
-            Copy-Item -LiteralPath (Join-Path $src '_internal') -Destination $dstInt -Recurse -Force
-            break
-        }} catch {{
-            Log "Retry $try failed: $($_.Exception.Message)"
-            if ($try -eq 10) {{ throw }}
-            Start-Sleep -Milliseconds 600
-        }}
+    Backup-OldAppFiles
+    Set-UpdaterStatus 'Applying SekaiRender update...'
+    Copy-Item -LiteralPath (Join-Path $src 'SekaiRender.exe') -Destination $exePath -Force
+    Copy-Item -LiteralPath (Join-Path $src '_internal') -Destination $dstInt -Recurse -Force
+    if (-not (Test-Path -LiteralPath $exePath) -or -not (Test-Path -LiteralPath $dstInt)) {{
+        throw "App patch copy did not produce SekaiRender.exe or _internal/."
     }}
+    Cleanup-OldAppBackups
     Log "App patch applied to $dst. Relaunching..."
-    Start-Process -FilePath '{_ps_quote(exe_path)}' -WorkingDirectory $dst
+    Set-UpdaterStatus 'Update complete! Relaunching SekaiRender...'
+    Start-Process -FilePath $exePath -WorkingDirectory $dst
     Start-Sleep -Seconds 2
-    Remove-Item -LiteralPath '{_ps_quote(str(stage_root))}' -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $stageRoot -Recurse -Force -ErrorAction SilentlyContinue
     Log "Update complete."
-}} catch {{
-    Log ("ERROR: " + $_.Exception.ToString())
-    exit 1
-}}
-"""
+""" + catch_block
             else:
                 # Full NSIS silent in-place upgrade (updates Unity player + app, preserves output/ and cached bundles)
                 # Note: NSIS requires /D=<path> to be the final, UNQUOTED argument even if path contains spaces.
                 script = wait_block + f"""    $installer = '{_ps_quote(str(pkg_path))}'
-    $dst = '{_ps_quote(app_dir)}'
+    $fallbackOpenTarget = $installer
+    Backup-OldAppFiles
     Log "Running silent installer: $installer /S /D=$dst"
-    $proc = Start-Process -FilePath $installer -ArgumentList ("/S /D=" + $dst) -Wait -PassThru
+    Set-UpdaterStatus 'Installing SekaiRender update...'
+    $proc = Start-Process -FilePath $installer -ArgumentList ("/S /D=" + $dst) -PassThru
+    Wait-ProcessWithUI $proc 'Installing SekaiRender update...'
     Log ("Installer exited with code " + $proc.ExitCode)
     if ($proc.ExitCode -ne 0) {{ throw ("Installer failed with exit code " + $proc.ExitCode) }}
-    Start-Sleep -Milliseconds 600
+    if (-not (Test-Path -LiteralPath $exePath) -or -not (Test-Path -LiteralPath $dstInt)) {{
+        throw "Installer exited 0 without writing SekaiRender.exe or _internal/."
+    }}
+    Cleanup-OldAppBackups
+    Start-Sleep -Milliseconds 400
     Log "Relaunching SekaiRender..."
-    Start-Process -FilePath '{_ps_quote(exe_path)}' -WorkingDirectory $dst
+    Set-UpdaterStatus 'Update complete! Relaunching SekaiRender...'
+    Start-Process -FilePath $exePath -WorkingDirectory $dst
     Start-Sleep -Seconds 2
-    Remove-Item -LiteralPath '{_ps_quote(str(stage_root))}' -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $stageRoot -Recurse -Force -ErrorAction SilentlyContinue
     Log "Update complete."
-}} catch {{
-    Log ("ERROR: " + $_.Exception.ToString())
-    exit 1
-}}
-"""
+""" + catch_block
 
         # UTF-8 with BOM so Windows PowerShell 5.1 preserves non-ASCII Unicode paths/usernames
         helper_ps1.write_text(script, encoding="utf-8-sig")
@@ -633,10 +839,12 @@ try {{
 
         # IMPORTANT: Do NOT combine CREATE_NO_WINDOW with DETACHED_PROCESS — on Windows that
         # combination causes powershell.exe to exit immediately (rc=0) without executing -File.
+        # Pass -STA so System.Windows.Forms progress/error dialogs always run on an STA thread.
         spawn_flags = _NO_WINDOW | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         subprocess.Popen(
             [
-                "powershell",
+                _find_powershell_exe(),
+                "-STA",
                 "-NoProfile",
                 "-ExecutionPolicy",
                 "Bypass",
